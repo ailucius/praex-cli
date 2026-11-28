@@ -30,6 +30,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Typefaces
+
+Hanken Grotesk (`packages/app/public/assets/hanken-grotesk.woff2`, `hanken-grotesk-ext.woff2`) is licensed under the
+SIL Open Font License, version 1.1 (https://openfontlicense.org). The files are the unmodified Latin and Latin Extended
+webfont subsets published by Fontsource. Upstream: https://github.com/marcologous/hanken-grotesk
+
+The PRAEX wordmark in `packages/ui/src/components/logo.tsx` is drawn from the outlines of Marcellus, also under the SIL
+Open Font License, version 1.1. Upstream: https://fonts.google.com/specimen/Marcellus
+
 ## npm dependencies
 
 Bundled npm packages carry their own licenses; see each package's metadata under
