@@ -114,6 +114,6 @@ describe("Npm.add install scripts", () => {
       const npm = yield* Npm.Service
       return yield* npm.add(spec)
     }).pipe(Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
-    expect(await fs.exists(marker)).toBe(false)
+    expect(await Bun.file(marker).exists()).toBe(false)
   })
 })
