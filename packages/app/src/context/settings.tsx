@@ -54,8 +54,10 @@ export const sansDefault = "System Sans"
 export const terminalDefault = "JetBrainsMono Nerd Font Mono"
 export const newLayoutDesignsDefault = import.meta.env.VITE_OPENCODE_CHANNEL !== "prod"
 
+// Geist Mono ships with the app (index.css) for code; a font the user sets in Settings still comes first. The terminal
+// keeps its Nerd Font (terminalFallback) for prompt icons.
 const monoFallback =
-  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
+  '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace'
 // Hanken Grotesk ships with the app (index.css); a font the user sets in Settings still comes first.
 const sansFallback = '"Hanken Grotesk", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
 const terminalFallback =

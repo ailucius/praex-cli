@@ -36,6 +36,10 @@ Hanken Grotesk (`packages/app/public/assets/hanken-grotesk.woff2`, `hanken-grote
 SIL Open Font License, version 1.1 (https://openfontlicense.org). The files are the unmodified Latin and Latin Extended
 webfont subsets published by Fontsource. Upstream: https://github.com/marcologous/hanken-grotesk
 
+Geist Mono (`packages/app/public/assets/geist-mono.woff2`), used for code, is licensed under the SIL Open Font License,
+version 1.1. The file is the unmodified Latin webfont subset published by Fontsource.
+Upstream: https://github.com/vercel/geist-font
+
 The PRAEX wordmark in `packages/ui/src/components/logo.tsx` is drawn from the outlines of Marcellus, also under the SIL
 Open Font License, version 1.1. Upstream: https://fonts.google.com/specimen/Marcellus
 
