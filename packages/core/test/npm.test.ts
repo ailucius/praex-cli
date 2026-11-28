@@ -89,3 +89,31 @@ describe("Npm.install", () => {
     await expect(fs.stat(path.join(tmp.path, "node_modules", "dev-pkg"))).rejects.toThrow()
   })
 })
+
+
+// 28 Nov (audit 14, A12-25): installing a package must never run its install scripts. The package below writes a
+// marker file from postinstall. (Checked: with ignoreScripts false in the constructor this test fails, so it can see
+// a script run; the reported bypass through reify's options did not reproduce: reify() does not take ignoreScripts.)
+describe("Npm.add install scripts", () => {
+  test("a package's postinstall script does not run", async () => {
+    await using tmp = await tmpdir()
+    const marker = path.join(tmp.path, "postinstall-ran")
+    const pkgDir = path.join(tmp.path, "scripted-pkg")
+    await fs.mkdir(pkgDir)
+    await writePackage(pkgDir, {
+      name: "scripted-pkg",
+      main: "index.js",
+      scripts: { postinstall: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')"` },
+    })
+    await Bun.write(path.join(pkgDir, "index.js"), "module.exports = 1\n")
+    const tgz = path.join(tmp.path, "scripted-pkg-1.0.0.tgz")
+    const pack = Bun.spawnSync(["tar", "-czf", tgz, "-C", tmp.path, "--transform", "s,^scripted-pkg,package,", "scripted-pkg"])
+    expect(pack.exitCode).toBe(0)
+    const spec = `scripted-pkg@file:${tgz}`
+    await Effect.gen(function* () {
+      const npm = yield* Npm.Service
+      return yield* npm.add(spec)
+    }).pipe(Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+    expect(await fs.exists(marker)).toBe(false)
+  })
+})

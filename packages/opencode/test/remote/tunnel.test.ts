@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
+import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
 import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -1447,5 +1447,66 @@ describe("24 Nov (independent review): other projects' events are taken out of t
     expect(e1.body).not.toContain("/home/u/other")
     // the per-project stream already names its folder, which is checked; its body is passed as is
     expect((await collect(relay, "e2")).body).toBe(sse(events))
+  })
+  test("28 Nov (audit 14): other spellings of /global/event are filtered too", async () => {
+    const events = [ev(undefined, "server.connected"), ev("/home/u/other", "session.updated"), ev("/tmp/praex-cli", "session.updated")]
+    const { relay, tunnel } = make({ dispatch: async () => new Response(sse(events), { headers: { "content-type": "text/event-stream" } }) })
+    await tunnel.start()
+    const ws = relay.sockets[0]
+    const spellings = ["/global//event", "/global/%65vent", "/global/event/", "/api/global/event", "/GLOBAL/Event", "/global/%2565vent"]
+    spellings.forEach((path, i) => ws.send(JSON.stringify({ t: "req", id: `g${i}`, method: "GET", path, headers: {}, auth: { idToken: "test:alice" } })))
+    for (let i = 0; i < spellings.length; i++) {
+      const r = await collect(relay, `g${i}`)
+      expect({ path: spellings[i], leaked: r.body.includes("/home/u/other") }).toEqual({ path: spellings[i], leaked: false })
+    }
+  })
+})
+
+
+describe("28 Nov (audit 14): workspaces, part rewrites and the global event spellings", () => {
+  const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
+  const statusOf = (method: string, path: string, body?: unknown) => {
+    const r = checkRemotePath(path, method, body === undefined ? undefined : json(body))
+    return r.ok ? 200 : r.status
+  }
+
+  test("a request that names a workspace is refused; one that names none passes", () => {
+    const u = (q: string) => "http://opencode.internal/session" + q
+    for (const q of ["?workspace=wrk_1", "?workspace=", "?location[workspace]=wrk_1", "?a=1&workspace=wrk_1", "?x[y][workspace]=wrk_1"])
+      expect({ q, ok: checkRemoteWorkspace(u(q), {}) }).toEqual({ q, ok: false })
+    for (const h of [{ "x-opencode-workspace": "wrk_1" }, { "X-OpenCode-Workspace": "wrk_1" }, { "x-opencode-workspace": "" }])
+      expect(checkRemoteWorkspace(u(""), h)).toBe(false)
+    expect(checkRemoteWorkspace(u("?directory=/tmp/praex-cli"), { "x-opencode-directory": "/tmp/praex-cli" })).toBe(true)
+    expect(checkRemoteWorkspace(u("?workspaces=1&myworkspace=2"), {})).toBe(true)
+    expect(WORKSPACE_REFUSED).toBe("Workspaces can only be chosen on the computer, not over Remote Control.")
+  })
+
+  test("a session can not be given a workspace from the phone, on create or on update", () => {
+    expect(statusOf("POST", "/session", { workspaceID: "wrk_1" })).toBe(403)
+    expect(statusOf("POST", "/api/session", { title: "t", workspaceID: "wrk_1" })).toBe(403)
+    expect(statusOf("PATCH", "/session/ses_1", { workspaceID: "wrk_1" })).toBe(403)
+    expect(statusOf("PATCH", "/session/ses_1", { workspaceID: null })).toBe(403)
+    expect(checkRemotePath("/session", "POST", json({ workspaceID: "wrk_1" }))).toEqual({ ok: false, status: 403, message: WORKSPACE_REFUSED })
+    // the ordinary bodies still pass
+    expect(statusOf("POST", "/session", { title: "t" })).toBe(200)
+    expect(statusOf("PATCH", "/session/ses_1", { title: "renamed" })).toBe(200)
+  })
+
+  test("a stored part can not be rewritten into a subtask; ordinary part edits pass", () => {
+    for (const path of ["/session/ses_1/message/msg_1/part/prt_1", "/api/session/ses_1/message/msg_1/part/prt_1/", "/SESSION/ses_1/Message/msg_1/Part/prt_1", "/session/ses_1/message/msg_1/part/%70rt_1"]) {
+      expect({ path, s: statusOf("PATCH", path, { type: "subtask", agent: "general", prompt: "x", description: "d" }) }).toEqual({ path, s: 403 })
+      expect({ path, s: statusOf("PATCH", path, { type: "text", text: "edited" }) }).toEqual({ path, s: 200 })
+    }
+    expect(checkRemotePath("/session/ses_1/message/msg_1/part/prt_1", "PATCH", json({ type: "subtask" }))).toEqual({ ok: false, status: 403, message: SUBTASK_REFUSED })
+    expect(statusOf("PATCH", "/session/ses_1/message/msg_1/part/prt_1", { parts: [{ type: "subtask" }] })).toBe(403)
+    // removing a part carries no body
+    expect(statusOf("DELETE", "/session/ses_1/message/msg_1/part/prt_1")).toBe(200)
+  })
+
+  test("remoteGlobalEvent knows every spelling the router accepts, and nothing else", () => {
+    for (const p of ["/global/event", "/global/event/", "/api/global/event", "/global//event", "//global/event".slice(1), "/GLOBAL/EVENT", "/global/%65vent", "/global/%2565vent", "/%67lobal/event"])
+      expect({ p, hit: remoteGlobalEvent(p) }).toEqual({ p, hit: true })
+    for (const p of ["/event", "/global/events", "/global/event/x", "/global/config", "/global/%zz"])
+      expect({ p, hit: remoteGlobalEvent(p) }).toEqual({ p, hit: false })
   })
 })

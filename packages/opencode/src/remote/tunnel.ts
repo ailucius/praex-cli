@@ -192,6 +192,7 @@ const PERMISSION_REFUSED =
 // permission request, and a subagent's session does not carry the manual mode's ask rules. The phone app never
 // sends one; the model can still start a subagent through its task tool, which asks in manual mode.
 export const SUBTASK_REFUSED = "Subagent tasks can not be started over Remote Control."
+export const WORKSPACE_REFUSED = "Workspaces can only be chosen on the computer, not over Remote Control."
 const hasSubtask = (parts: unknown) =>
   Array.isArray(parts) && parts.some((p) => !!p && typeof p === "object" && (p as any).type === "subtask")
 const BODY_RULES: BodyRule[] = [
@@ -204,6 +205,25 @@ const BODY_RULES: BodyRule[] = [
     re: /^\/(api\/)?session\/?$/i,
     refuse: (b) => hasValue(b?.permission) && !narrowingOnly(b.permission),
     message: PERMISSION_REFUSED,
+  },
+  // 28 Nov (audit 14): a session's workspace decides which folder (or which other server) its requests run in, so
+  // it can not be set from the phone: not when a session is created, not on an update (null clears it, also refused).
+  {
+    re: /^\/(api\/)?session\/?$/i,
+    refuse: (b) => !!b && typeof b === "object" && b.workspaceID !== undefined,
+    message: WORKSPACE_REFUSED,
+  },
+  {
+    re: /^\/(api\/)?session\/[^/]+\/?$/i,
+    refuse: (b) => !!b && typeof b === "object" && b.workspaceID !== undefined,
+    message: WORKSPACE_REFUSED,
+  },
+  // 28 Nov (audit 14): a stored part can be rewritten (PATCH /session/:id/message/:messageID/part/:partID). Turning
+  // one into a subtask would start a subagent the same way a subtask prompt part does, so it is refused the same way.
+  {
+    re: /^\/(api\/)?session\/[^/]+\/message\/[^/]+\/part\/[^/]+\/?$/i,
+    refuse: (b) => (!!b && typeof b === "object" && b.type === "subtask") || hasSubtask(b?.parts),
+    message: SUBTASK_REFUSED,
   },
   // session update (PATCH /session/:id); removing one (DELETE) carries no body
   { re: /^\/(api\/)?session\/[^/]+\/?$/i, refuse: (b) => hasValue(b?.permission), message: PERMISSION_REFUSED },
@@ -362,6 +382,22 @@ export function checkRemoteDirectory(
     return inScope(d)
   })
 }
+/**
+ * 28 Nov (audit 14): the server sends a request to whichever workspace it names (?workspace=, any ...[workspace]=
+ * query key, or the x-opencode-workspace header the client library turns into that query), and a workspace can be
+ * another folder or another server. checkRemoteDirectory only looks at directory names, so a workspace name went
+ * around it. Nothing the phone app sends names a workspace, so a request that does is refused.
+ */
+export function checkRemoteWorkspace(url: string, headers: unknown): boolean {
+  try {
+    for (const [k] of new URL(url).searchParams) if (k === "workspace" || /\[workspace\]$/.test(k)) return false
+  } catch {
+    return false
+  }
+  if (headers && typeof headers === "object")
+    for (const k of Object.keys(headers as Record<string, unknown>)) if (k.toLowerCase() === "x-opencode-workspace") return false
+  return true
+}
 // The test both checks share: is this full path one of the roots, inside one, or inside the worktree folder, once
 // symlinks are resolved.
 function scopeTest(roots: string | readonly string[], worktrees: string | undefined) {
@@ -502,6 +538,32 @@ export function keepGlobalEvent(event: unknown, inScope: (full: string) => boole
   return true
 }
 /** The SSE stream with every event that keep() refuses taken out; blocks are cut at blank lines. */
+/**
+ * 28 Nov (audit 14): is this the global event stream, in any spelling the server's router accepts? The router folds
+ * repeated slashes and percent-decodes before it matches, so "/global//event" and "/global/%65vent" reach the same
+ * route; the filter used to test the raw path only and let those through unfiltered. Tested the way checkRemotePath
+ * tests a path: slashes folded, then decoded round by round.
+ */
+export function remoteGlobalEvent(pathname: string): boolean {
+  let current = pathname
+  for (let round = 0; round < 4; round++) {
+    if (GLOBAL_EVENT_ROUTE.test(current.replace(/\/{2,}/g, "/"))) return true
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(current)
+    } catch {
+      return false
+    }
+    if (decoded === current) return false
+    try {
+      current = new URL(ORIGIN + decoded).pathname
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 export function filterEventStream(body: ReadableStream<Uint8Array>, keep: (event: unknown) => boolean): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -960,6 +1022,7 @@ export class RemoteTunnel {
     }
     if (!checkRemoteDirectory(target.url, f.headers, scope.roots, scope.worktrees))
       return this.reply(conn, id, 403, DIRECTORY_REFUSED)
+    if (!checkRemoteWorkspace(target.url, f.headers)) return this.reply(conn, id, 403, WORKSPACE_REFUSED)
     // 22 Nov (audit 13): files a prompt or command attaches by file: url must be in the same folders. Every write
     // with a JSON body is looked at, whatever its route; a body that is not JSON carries no parts the server reads
     // (the prompt and command routes refuse such a body above).
@@ -1015,7 +1078,7 @@ export class RemoteTunnel {
       this.send(conn, { t: "res", id, status: res.status, headers: outHeaders })
       // 24 Nov: other projects' events are taken out of the global event stream (see GLOBAL_EVENT_ROUTE)
       const filtered =
-        res.body && method === "GET" && GLOBAL_EVENT_ROUTE.test(new URL(target.url).pathname)
+        res.body && method === "GET" && remoteGlobalEvent(new URL(target.url).pathname)
           ? filterEventStream(res.body, (event) => keepGlobalEvent(event, scopeTest(scope.roots, scope.worktrees)))
           : res.body
       if (filtered) {
