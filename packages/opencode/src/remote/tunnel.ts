@@ -79,7 +79,8 @@ type Conn = {
 const CHUNK = 64 * 1024
 const WELCOME_MS = 15_000
 const MAX_GRANTS = 32
-// 22 Nov (audit 13): how many sessions the tunnel remembers the applied permission mode for; the oldest is dropped.
+// 22 Nov (audit 13): how many sessions the tunnel remembers something for (now only their folder, see folders);
+// the oldest is dropped. 29 Nov: the applied permission mode is no longer remembered (see applyMode).
 const MAX_MODES = 500
 // 24 Nov: how long a session's folder, once found in scope, is trusted without asking the server again
 const FOLDER_TTL_MS = 5 * 60_000
@@ -642,8 +643,6 @@ export class RemoteTunnel {
   // Sockets still waiting for the relay's welcome; tracked from creation so stop() can cancel them.
   private pending = new Set<Conn>()
   private grants: { grant: string; exp: number }[] = []
-  // 22 Nov (audit 13): the permission mode this tunnel last put on each session (session id to mode), oldest first.
-  private modes = new Map<string, PermissionMode>()
   // 24 Nov: session id -> its folder, for sessions found in scope (sessionFolder)
   private folders = new Map<string, { folder: string; at: number }>()
   private stopped = false
@@ -703,7 +702,6 @@ export class RemoteTunnel {
     for (const c of this.conns) this.closeConn(c, 1000, "remote control off")
     this.conns.clear()
     this.grants = []
-    this.modes.clear()
     this.set({ state: "off" })
   }
 
@@ -941,12 +939,16 @@ export class RemoteTunnel {
    * the tunnel sends its own PATCH /session/<id> with the rules of the computer's current mode, in-process, with the
    * phone request's query string and headers so it reaches the same project. It goes straight to dispatch, not
    * through checkRemotePath, which rightly refuses permission rules from the phone. False (the session could not
-   * be updated, or the update threw) means the phone's request must not be dispatched. Each session gets the
-   * update once per mode; a mode change on the computer sends it again on the next request.
+   * be updated, or the update threw) means the phone's request must not be dispatched.
+   * 29 Nov (audit 14 P1-CLI-NEW-04 c): the tunnel used to remember the mode it last put on each session and skip the
+   * update when the mode had not changed. The TUI also writes modes to the session it shows, so after the user
+   * switched that session to auto and went back to manual on another one, the tunnel still thought "manual" and the
+   * phone drove the session in auto while the computer showed manual. The update is now sent before every request
+   * that makes the model run: it is an in-process call, and a mode's rules replace the earlier mode's on the server
+   * (withPermissionUpdate), so sending the same mode again changes nothing.
    */
   private async applyMode(sessionID: string, url: string, forwarded: Headers, signal: AbortSignal): Promise<boolean> {
     const mode = this.mode()
-    if (this.modes.get(sessionID) === mode) return true
     try {
       const headers = new Headers(forwarded)
       headers.set("content-type", "application/json")
@@ -969,9 +971,6 @@ export class RemoteTunnel {
       this.log(`permission mode not applied to the session: ${error instanceof Error ? error.message : error}`)
       return false
     }
-    this.modes.delete(sessionID)
-    this.modes.set(sessionID, mode)
-    if (this.modes.size > MAX_MODES) this.modes.delete(this.modes.keys().next().value!)
     return true
   }
 

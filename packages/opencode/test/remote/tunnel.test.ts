@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, RESOURCE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
-import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
+import { PERMISSION_MODE_RULES, withPermissionUpdate } from "@opencode-ai/core/permission/mode"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import nodePath from "node:path"
@@ -1111,7 +1111,7 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
       expect({ path, session: remoteModelSession(path) }).toEqual({ path, session: undefined })
   })
 
-  test("the mode is applied once per session, before the phone's request, with the same query and headers", async () => {
+  test("the mode is applied before every request that makes the model run, with the same query and headers", async () => {
     const order: string[] = []
     const { relay, tunnel, seen, applied } = make()
     const inner = (tunnel as any).opts.dispatch
@@ -1139,13 +1139,15 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     // the phone's content-length belongs to the phone's body
     expect(applied[0].headers.get("content-length")).not.toBe("999")
 
-    // the same session again, on every route that makes the model run: nothing more is sent
+    // 29 Nov (audit 14 P1-CLI-NEW-04 c): the same session again, on every route that makes the model run: the mode
+    // goes on again each time (the tunnel no longer trusts its memory of what it last sent)
     send("a2", "POST", "/session/ses_1/message", prompt)
     send("a3", "POST", "/session/ses_1/command", { command: "review", arguments: "" })
     send("a4", "POST", "/session/ses_1/init", { providerID: "p", modelID: "m", messageID: "msg_1" })
     send("a5", "POST", "/session/ses_1/summarize", { providerID: "p", modelID: "m" })
     for (const id of ["a2", "a3", "a4", "a5"]) expect((await collect(relay, id)).status).toBe(200)
-    expect(applied).toHaveLength(1)
+    expect(applied).toHaveLength(5)
+    expect(applied.slice(1).map((a) => a.body)).toEqual(Array(4).fill({ permission: PERMISSION_MODE_RULES.manual }))
     expect(seen).toHaveLength(5)
 
     // another session gets its own, whichever route comes first
@@ -1159,10 +1161,10 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
       send(id, "POST", path, body)
       expect((await collect(relay, id)).status).toBe(200)
     }
-    expect(applied.map((a) => a.path)).toEqual(["/session/ses_1?directory=/tmp/praex-cli", "/session/ses_2", "/session/ses_3", "/session/ses_4", "/session/ses_5"])
+    expect(applied.slice(5).map((a) => a.path)).toEqual(["/session/ses_2", "/session/ses_3", "/session/ses_4", "/session/ses_5"])
   })
 
-  test("a mode change on the computer is applied again on the next request; a mode that throws counts as manual", async () => {
+  test("the computer's mode at the time of each request is applied; a mode that throws counts as manual", async () => {
     let mode: any = "auto"
     const { relay, tunnel, applied } = make({ mode: () => (mode === "throw" ? (() => { throw new Error("no mode") })() : mode) })
     await tunnel.start()
@@ -1173,7 +1175,7 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     }
     await ask("c1")
     await ask("c2")
-    expect(applied.map((a) => a.body)).toEqual([{ permission: PERMISSION_MODE_RULES.auto }])
+    expect(applied.map((a) => a.body)).toEqual([{ permission: PERMISSION_MODE_RULES.auto }, { permission: PERMISSION_MODE_RULES.auto }])
     mode = "manual"
     await ask("c3")
     await ask("c4")
@@ -1182,15 +1184,11 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     mode = "throw"
     await ask("c6")
     await ask("c7")
-    // a value that is not a mode is manual too, which is already on the session
+    // a value that is not a mode is manual too
     mode = "yolo"
     await ask("c8")
-    expect(applied.map((a) => a.body)).toEqual([
-      { permission: PERMISSION_MODE_RULES.auto },
-      { permission: PERMISSION_MODE_RULES.manual },
-      { permission: PERMISSION_MODE_RULES.auto },
-      { permission: PERMISSION_MODE_RULES.manual },
-    ])
+    const { auto, manual } = PERMISSION_MODE_RULES
+    expect(applied.map((a) => a.body.permission)).toEqual([auto, auto, manual, manual, auto, manual, manual, manual])
     expect(PERMISSION_MODE_RULES.auto).toEqual([{ permission: "*", pattern: "*", action: "allow" }, { permission: "destructive", pattern: "*", action: "ask" }])
   })
 
@@ -1276,7 +1274,9 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     expect(applied).toHaveLength(0)
   })
 
-  test("the memory of applied modes is capped, and stop() clears it", async () => {
+  // 29 Nov (audit 14 P1-CLI-NEW-04 c): the tunnel used to remember the mode it last sent per session and skip the
+  // update. Nothing is remembered now: every call sends it.
+  test("the applied mode is not remembered: every call sends the update", async () => {
     let patches = 0
     const { tunnel } = make({
       dispatch: async () => {
@@ -1285,20 +1285,46 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
       },
     })
     const apply = (id: string) => (tunnel as any).applyMode(id, "http://opencode.internal/session/x/message", new Headers(), new AbortController().signal)
-    for (let i = 0; i < 505; i++) expect(await apply(`ses_${i}`)).toBe(true)
-    expect(patches).toBe(505)
-    const modes: Map<string, string> = (tunnel as any).modes
-    expect(modes.size).toBe(500)
-    // the oldest were dropped, so they are applied again; a recent one is not
-    expect(modes.has("ses_0")).toBe(false)
-    expect(modes.has("ses_4")).toBe(false)
-    expect(modes.has("ses_5")).toBe(true)
-    await apply("ses_504")
-    expect(patches).toBe(505)
-    await apply("ses_0")
-    expect(patches).toBe(506)
-    tunnel.stop()
-    expect(modes.size).toBe(0)
+    for (let i = 0; i < 3; i++) expect(await apply("ses_1")).toBe(true)
+    expect(await apply("ses_2")).toBe(true)
+    expect(patches).toBe(4)
+    expect((tunnel as any).modes).toBeUndefined()
+  })
+
+  test("a mode the computer put on the session itself does not leave the phone driving it in the wrong mode", async () => {
+    // A server that keeps each session's rules the way the real update route does (withPermissionUpdate).
+    const rules = new Map<string, unknown[]>()
+    const atPrompt: unknown[][] = []
+    let computer: "manual" | "auto" = "manual"
+    const { relay, tunnel } = make({
+      mode: () => computer,
+      dispatch: async (req) => {
+        const id = new URL(req.url).pathname.split("/")[2]
+        if (req.method === "PATCH") {
+          const body = JSON.parse(await req.text())
+          rules.set(id, withPermissionUpdate((rules.get(id) ?? []) as never[], body.permission))
+          return Response.json(true)
+        }
+        if (req.method === "POST") atPrompt.push(rules.get(id) ?? [])
+        return Response.json(true)
+      },
+    })
+    await tunnel.start()
+    const send = sender(relay.sockets[0])
+    const ask = async (id: string, session: string) => {
+      send(id, "POST", `/session/${session}/prompt_async`, prompt)
+      expect((await collect(relay, id)).status).toBe(200)
+    }
+    // manual on the computer: the phone prompts ses_1
+    await ask("s1", "ses_1")
+    // on the computer the user opens ses_1 and switches to auto (the TUI writes auto to ses_1), then opens ses_2 and
+    // switches back to manual (only ses_2 gets manual)
+    rules.set("ses_1", withPermissionUpdate(rules.get("ses_1") as never[], PERMISSION_MODE_RULES.auto as never[]))
+    rules.set("ses_2", withPermissionUpdate([], PERMISSION_MODE_RULES.manual as never[]))
+    computer = "manual"
+    // the phone prompts ses_1 again: the model must run it in manual mode, as the computer shows
+    await ask("s2", "ses_1")
+    expect(atPrompt).toEqual([PERMISSION_MODE_RULES.manual, PERMISSION_MODE_RULES.manual])
   })
 })
 
