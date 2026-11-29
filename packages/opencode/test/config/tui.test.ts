@@ -6,6 +6,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Global } from "@opencode-ai/core/global"
 import { Config } from "@/config/config"
 import { ConfigPlugin } from "@/config/plugin"
+import { ConfigTrust } from "@/config/trust"
 import { CurrentWorkingDirectory } from "@/config/tui-cwd"
 import { TuiConfig } from "../../src/config/tui"
 import { TestInstance } from "../fixture/fixture"
@@ -882,5 +883,32 @@ it.instance("missing tui.json - silently treated as empty (ENOENT path)", () =>
       expect(config).toBeDefined()
       expect(config.theme).toBeUndefined()
     }),
+  ),
+)
+
+// 29 Nov (workspace trust): a project's tui.json plugins load into the terminal UI only once its root is trusted.
+it.instance("skips project tui plugins until the folder is trusted", () =>
+  withCleanState(
+    withEnv(
+      "OPENCODE_TRUST_WORKSPACE",
+      undefined,
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const test = yield* TestInstance
+        yield* fs.writeJson(path.join(Global.Path.config, "tui.json"), { plugin: ["user-tui@1.0.0"] })
+        yield* fs.writeJson(path.join(test.directory, "tui.json"), { plugin: ["project-tui@1.0.0"], theme: "project" })
+
+        const before = yield* getTuiConfig(test.directory)
+        const beforePlugins = (before.plugin ?? []).map((item) => ConfigPlugin.pluginSpecifier(item))
+        expect(beforePlugins).toEqual(["user-tui@1.0.0"])
+        expect(before.theme).toBe("project")
+
+        ConfigTrust.remember(ConfigTrust.rootFor(test.directory), true)
+        const after = yield* getTuiConfig(test.directory)
+        const afterPlugins = (after.plugin ?? []).map((item) => ConfigPlugin.pluginSpecifier(item))
+        expect(afterPlugins).toContain("project-tui@1.0.0")
+        expect(afterPlugins).toContain("user-tui@1.0.0")
+      }),
+    ),
   ),
 )

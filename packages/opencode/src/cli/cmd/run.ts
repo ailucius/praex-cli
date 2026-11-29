@@ -291,6 +291,25 @@ export const RunCommand = effectCmd({
     const flags = yield* RuntimeFlags.Service
     const localInstance = yield* InstanceRef
     StartupWatch.step("starting the run")
+    // 29 Nov (workspace trust): a run has nobody to ask, so an untrusted folder's own plugins, MCP servers, tools
+    // and permission rules stay off. Say so on stderr (stdout may be JSON) and how to load them in CI.
+    if (localInstance && !args.attach) {
+      const { Config } = yield* Effect.promise(() => import("@/config/config"))
+      const trust = yield* Config.Service.use((svc) => svc.trust()).pipe(
+        Effect.provideService(InstanceRef, localInstance),
+        Effect.catchCause(() => Effect.succeed(undefined)),
+      )
+      if (trust?.status === "restricted") {
+        process.stderr.write(
+          [
+            `!  Restricted folder: skipped this project's own config that would run code or change permissions:`,
+            ...trust.items.map((item) => `   - ${item.text}`),
+            `   Pass --trust-workspace (or set PRAEX_TRUST_WORKSPACE=1) to load it, or trust the folder once in the TUI.`,
+            "",
+          ].join("\n"),
+        )
+      }
+    }
     yield* Effect.promise(async () => {
       const rawMessage = [...args.message, ...(args["--"] || [])].join(" ")
       const thinking = args.interactive ? (args.thinking ?? true) : (args.thinking ?? false)

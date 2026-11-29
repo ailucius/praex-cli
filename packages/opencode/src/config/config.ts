@@ -33,6 +33,7 @@ import { ConfigParse } from "./parse"
 import { ConfigPaths } from "./paths"
 import { ConfigPlugin } from "./plugin"
 import { ConfigVariable } from "./variable"
+import { ConfigTrust } from "./trust"
 import { Npm } from "@opencode-ai/core/npm"
 import { withTransientReadRetry } from "@/util/effect-http-client"
 
@@ -108,6 +109,17 @@ async function resolveLoadedPlugins<T extends { plugin?: ConfigPluginV1.Spec[] }
   return config
 }
 
+// Only to list a project tui.json's plugins for the trust notice; the TUI loads that file itself.
+async function readTuiJson(file: string): Promise<unknown> {
+  const text = await fsNode.readFile(file, "utf8").catch(() => undefined)
+  if (!text) return undefined
+  try {
+    return ConfigParse.jsonc(text, file)
+  } catch {
+    return undefined
+  }
+}
+
 type Info = ConfigV1.Info & {
   // plugin_origins is derived state, not a persisted config field. It keeps each winning plugin spec together
   // with the file and scope it came from so later runtime code can make location-sensitive decisions.
@@ -119,6 +131,9 @@ type State = {
   directories: string[]
   deps: Fiber.Fiber<void>[]
   consoleState: ConsoleState
+  trust: ConfigTrust.Info
+  /** Project .praex/.opencode folders whose code files (plugins, custom tools) must not load: restricted mode. */
+  blocked: string[]
 }
 
 export interface Interface {
@@ -129,6 +144,9 @@ export interface Interface {
   readonly updateGlobal: (config: Info) => Effect.Effect<{ info: Info; changed: boolean }>
   readonly invalidate: () => Effect.Effect<void>
   readonly directories: () => Effect.Effect<string[]>
+  /** Folders whose plugin and tool files may load. Leaves out untrusted project folders. */
+  readonly codeDirectories: () => Effect.Effect<string[]>
+  readonly trust: () => Effect.Effect<ConfigTrust.Info>
   readonly waitForDependencies: () => Effect.Effect<void>
 }
 
@@ -404,20 +422,71 @@ export const layer = Layer.effect(
           yield* Effect.logDebug("loaded custom config", { path: Flag.OPENCODE_CONFIG })
         }
 
+        // 29 Nov (workspace trust): read the project's own config first and list what it wants to run or
+        // change. Until the root is trusted, those parts are left out below. See trust.ts.
+        const projectFiles: string[] = []
         if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
           // praex.json is preferred and loads after opencode.json, so it wins on merge.
           for (const name of ["opencode", "praex"]) {
-            for (const file of yield* ConfigPaths.files(name, ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
-              yield* merge(file, yield* loadFile(file, authEnv), "local")
-            }
+            projectFiles.push(...(yield* ConfigPaths.files(name, ctx.directory, ctx.worktree).pipe(Effect.orDie)))
           }
+        }
+        const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
+        const projectDirs = new Set(directories.filter((dir) => !ConfigTrust.userDirectory(dir)))
+        const projectLoaded = new Map<string, Info>()
+        const loadProject = Effect.fnUntraced(function* (file: string) {
+          const cached = projectLoaded.get(file)
+          if (cached) return cached
+          const next = yield* loadFile(file, authEnv)
+          projectLoaded.set(file, next)
+          return next
+        })
+        const trustItems: ConfigTrust.Item[] = []
+        for (const file of projectFiles) trustItems.push(...ConfigTrust.scan(yield* loadProject(file), file))
+        for (const dir of projectDirs) {
+          for (const file of ["opencode.json", "opencode.jsonc", "praex.json", "praex.jsonc"]) {
+            const source = path.join(dir, file)
+            trustItems.push(...ConfigTrust.scan(yield* loadProject(source), source))
+          }
+          trustItems.push(...(yield* Effect.promise(() => ConfigTrust.scanFiles(dir))))
+          trustItems.push(
+            ...ConfigTrust.scanCommands(yield* Effect.promise(() => ConfigCommand.load(dir)), path.join(dir, "command")),
+          )
+          trustItems.push(
+            ...ConfigTrust.scanAgents(
+              {
+                ...(yield* Effect.promise(() => ConfigAgent.load(dir))),
+                ...(yield* Effect.promise(() => ConfigAgent.loadMode(dir))),
+              },
+              path.join(dir, "agent"),
+            ),
+          )
+          for (const source of ConfigPaths.fileInDirectory(dir, "tui")) {
+            trustItems.push(...ConfigTrust.scanTui(yield* Effect.promise(() => readTuiJson(source)), source))
+          }
+        }
+        if (!Flag.OPENCODE_DISABLE_PROJECT_CONFIG) {
+          for (const source of yield* ConfigPaths.files("tui", ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
+            trustItems.push(...ConfigTrust.scanTui(yield* Effect.promise(() => readTuiJson(source)), source))
+          }
+        }
+        const trust = ConfigTrust.decide(ConfigTrust.root(ctx), trustItems)
+        const restricted = trust.status === "restricted"
+        const projectConfig = (info: Info) => (restricted ? ConfigTrust.strip(info) : info)
+        if (restricted) {
+          yield* Effect.logWarning("workspace not trusted, project config restricted", {
+            root: trust.root,
+            skipped: ConfigTrust.summary(trust),
+          })
+        }
+
+        for (const file of projectFiles) {
+          yield* merge(file, projectConfig(yield* loadProject(file)), "local")
         }
 
         result.agent = result.agent || {}
         result.mode = result.mode || {}
         result.plugin = result.plugin || []
-
-        const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
 
         if (Flag.OPENCODE_CONFIG_DIR) {
           yield* Effect.logDebug("loading config from OPENCODE_CONFIG_DIR", { path: Flag.OPENCODE_CONFIG_DIR })
@@ -426,15 +495,29 @@ export const layer = Layer.effect(
         const deps: Fiber.Fiber<void>[] = []
 
         for (const dir of directories) {
+          const blocked = restricted && projectDirs.has(dir)
           if (dir.endsWith(".praex") || dir.endsWith(".opencode") || dir === Flag.OPENCODE_CONFIG_DIR) {
             for (const file of ["opencode.json", "opencode.jsonc", "praex.json", "praex.jsonc"]) {
               const source = path.join(dir, file)
               yield* Effect.logDebug(`loading config from ${source}`)
-              yield* merge(source, yield* loadFile(source, authEnv))
+              const next = projectDirs.has(dir) ? yield* loadProject(source) : yield* loadFile(source, authEnv)
+              yield* merge(source, blocked ? ConfigTrust.strip(next) : next)
               result.agent ??= {}
               result.mode ??= {}
               result.plugin ??= []
             }
+          }
+
+          if (blocked) {
+            // Restricted: no dependency install in the repository's folder (it only serves plugins and tools,
+            // which are skipped), no plugin files, no shell-running commands and no agent permission rules.
+            const commands = yield* Effect.promise(() => ConfigCommand.load(dir))
+            result.command = mergeDeep(result.command ?? {}, ConfigTrust.stripCommands(commands))
+            const agents = yield* Effect.promise(() => ConfigAgent.load(dir))
+            result.agent = mergeDeep(result.agent ?? {}, ConfigTrust.stripAgents(agents))
+            const modes = yield* Effect.promise(() => ConfigAgent.loadMode(dir))
+            result.agent = mergeDeep(result.agent ?? {}, ConfigTrust.stripAgents(modes))
+            continue
           }
 
           yield* ensureGitignore(dir).pipe(Effect.orDie)
@@ -591,6 +674,8 @@ export const layer = Layer.effect(
           config: result,
           directories,
           deps,
+          trust,
+          blocked: restricted ? Array.from(projectDirs) : [],
           consoleState: {
             consoleManagedProviders: Array.from(consoleManagedProviders),
             activeOrgName,
@@ -613,6 +698,19 @@ export const layer = Layer.effect(
 
     const directories = Effect.fn("Config.directories")(function* () {
       return yield* InstanceState.use(state, (s) => s.directories)
+    })
+
+    const codeDirectories = Effect.fn("Config.codeDirectories")(function* () {
+      return yield* InstanceState.use(state, (s) => s.directories.filter((dir) => !s.blocked.includes(dir)))
+    })
+
+    // `status` is what this instance loaded; `decided` is read again so Keep restricted (which reloads nothing)
+    // shows at once.
+    const trust = Effect.fn("Config.trust")(function* () {
+      return yield* InstanceState.use(state, (s) => ({
+        ...s.trust,
+        decided: s.trust.status !== "none" && !s.trust.forced && ConfigTrust.choice(s.trust.root) !== undefined,
+      }))
     })
 
     const getConsoleState = Effect.fn("Config.getConsoleState")(function* () {
@@ -671,6 +769,8 @@ export const layer = Layer.effect(
       updateGlobal,
       invalidate,
       directories,
+      codeDirectories,
+      trust,
       waitForDependencies,
     })
   }),

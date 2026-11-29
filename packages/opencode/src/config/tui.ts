@@ -13,6 +13,7 @@ import { Global } from "@opencode-ai/core/global"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { CurrentWorkingDirectory } from "./tui-cwd"
 import { ConfigPlugin } from "@/config/plugin"
+import { ConfigTrust } from "@/config/trust"
 import { TuiKeybind } from "@opencode-ai/tui/config/keybind"
 import { PluginSDKVersion } from "@/plugin/sdk-version"
 import { makeRuntime } from "@opencode-ai/core/effect/runtime"
@@ -43,6 +44,12 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/TuiConfig") {}
+
+// The key is removed, not set to undefined: mergeDeep would copy an undefined plugin list over the user's.
+function withoutPlugins<T extends { plugin?: unknown }>(info: T): T {
+  const { plugin: _plugin, ...rest } = info
+  return rest as T
+}
 
 function pluginScope(file: string, ctx: { directory: string }): ConfigPlugin.Scope {
   if (Filesystem.contains(ctx.directory, file)) return "local"
@@ -144,9 +151,14 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
       return yield* load(text, filepath)
     })
 
-  const mergeFile = (acc: Acc, file: string) =>
+  // 29 Nov (workspace trust): a project's own tui.json plugins load only once its root is trusted. See trust.ts.
+  const trusted = ConfigTrust.trusted(ConfigTrust.rootFor(ctx.directory))
+
+  const mergeFile = (acc: Acc, file: string, project = false) =>
     Effect.gen(function* () {
-      const data = yield* loadFile(file)
+      const loaded = yield* loadFile(file)
+      const data = project && !trusted && loaded.plugin?.length ? withoutPlugins(loaded) : loaded
+      if (data !== loaded) yield* Effect.logWarning("workspace not trusted, skipped tui plugins", { path: file })
       if (Object.keys(data).length) {
         appliedOrder += 1
         yield* Effect.logInfo("applying tui config", { path: file, order: appliedOrder })
@@ -192,7 +204,7 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
 
   // 3. Project tui files, applied root-first so the closest file wins.
   for (const file of projectFiles) {
-    yield* mergeFile(acc, file)
+    yield* mergeFile(acc, file, true)
   }
 
   // 4. `.opencode` directories (and OPENCODE_CONFIG_DIR) discovered while
@@ -203,7 +215,7 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   for (const dir of dirs) {
     if (!dir.endsWith(".opencode") && dir !== Flag.OPENCODE_CONFIG_DIR) continue
     for (const file of ConfigPaths.fileInDirectory(dir, "tui")) {
-      yield* mergeFile(acc, file)
+      yield* mergeFile(acc, file, !ConfigTrust.userDirectory(dir))
     }
   }
 
@@ -219,7 +231,8 @@ const loadState = Effect.fn("TuiConfig.loadState")(function* (ctx: { directory: 
   return {
     config: result,
     pluginOrigins: acc.plugin_origins,
-    dirs: result.plugin?.length ? dirs : [],
+    // No dependency install in an untrusted project's folder.
+    dirs: result.plugin?.length ? dirs.filter((dir) => trusted || ConfigTrust.userDirectory(dir)) : [],
   }
 })
 

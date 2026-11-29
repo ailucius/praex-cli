@@ -175,7 +175,8 @@ export const layer = Layer.effect(
           }
         }
 
-        const dirs = yield* config.directories()
+        // 29 Nov: custom tool files in an untrusted project's .praex folder do not load (workspace trust).
+        const dirs = yield* config.codeDirectories()
         const matches = dirs.flatMap((dir) =>
           Glob.scanSync("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
         )

@@ -27,6 +27,7 @@ import { TuiPathsProvider, TuiStartupProvider, TuiTerminalEnvironmentProvider, u
 import { DialogProvider, useDialog } from "./ui/dialog"
 import { DialogProvider as DialogProviderList, usePraexLogin } from "./component/dialog-provider"
 import { usePermissionsDialog } from "./component/dialog-permissions"
+import { useWorkspaceTrust } from "./component/dialog-workspace-trust"
 import { SIGNED_OUT_PREFIX, usePraex } from "./component/use-praex"
 import { ErrorComponent } from "./component/error-component"
 import { PluginRouteMissing } from "./component/plugin-route-missing"
@@ -617,6 +618,15 @@ function App(props: {
   const praex = usePraex()
   const praexLogin = usePraexLogin()
   const permissionsDialog = usePermissionsDialog()
+  // 29 Nov: workspace trust. Once the app is loaded and a model is connected (the provider list goes first),
+  // ask about a project whose own config wants to run code or change permission rules. Asked once per start.
+  const workspaceTrust = useWorkspaceTrust()
+  let trustChecked = false
+  createEffect(() => {
+    if (trustChecked || sync.status !== "complete" || sync.data.provider.length === 0) return
+    trustChecked = true
+    void workspaceTrust.check()
+  })
   const currentWorktreeWorkspace = createMemo(() => {
     const workspaceID = project.workspace.current()
     if (!workspaceID) return
@@ -876,6 +886,15 @@ function App(props: {
         slashName: "permissions",
         run: () => {
           void permissionsDialog()
+        },
+        category: "System",
+      },
+      {
+        name: "workspace.trust",
+        title: "Trust or restrict this folder's own config",
+        slashName: "trust",
+        run: () => {
+          void workspaceTrust.open()
         },
         category: "System",
       },
