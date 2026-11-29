@@ -19,6 +19,12 @@ import {
   signedOutFetch,
   signedOutMessage,
   trustedGateway,
+  isPairCode,
+  newPkce,
+  pkceChallenge,
+  redeemPairCode,
+  signInDeps,
+  tokensFromCallback,
 } from "../../src/plugin/praex-cloud"
 
 const tmpCache = async () => path.join(await fs.mkdtemp(path.join(os.tmpdir(), "praex-lineup-")), "models.json")
@@ -353,3 +359,191 @@ describe("praex-cloud account (10-22)", () => {
   })
 })
 
+// 29 Nov (audit P1-WEB-05c): the browser sign-in redeems a one-time pairing code with a PKCE verifier instead of taking
+// the refresh token from the callback URL. Nothing here opens a browser or reaches praex.ai, the gateway or Google:
+// signInDeps.open and signInDeps.exchange are swapped, and the gateway is a local mock. Synthetic tokens only.
+describe("praex-cloud browser sign-in: one-time pairing code (29 Nov)", () => {
+  // RFC 7636 appendix B
+  const RFC_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+  const RFC_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+  const PAIR = "pxp1_" + "Q".repeat(21) + "z".repeat(22)
+  const OLD_REFRESH = "AMf-vBsynthetic-old-page-refresh-token_0123456789abcdefghijklmnop"
+  const PAIRED_REFRESH = "AMf-vBsynthetic-paired-refresh-token_0123456789abcdefghijklmnop"
+  const tokensFor = (refresh: string) => ({ id_token: `id-for-${refresh.slice(6, 20)}`, refresh_token: `rotated-${refresh.slice(6, 20)}`, expires_in: "3600" })
+
+  // swap the browser opener and the Google exchange for the length of fn; never a real browser or securetoken call
+  async function withDeps<T>(over: Partial<typeof signInDeps>, fn: () => Promise<T>): Promise<T> {
+    const saved = { ...signInDeps }
+    Object.assign(signInDeps, { open: async () => {}, exchange: async () => undefined }, over)
+    try {
+      return await fn()
+    } finally {
+      Object.assign(signInDeps, saved)
+    }
+  }
+  // a mock gateway: /v1/cli-pair/redeem answers the refresh token for codes it knows, once, if S256(verifier) matches
+  function mockGateway() {
+    const codes = new Map<string, { challenge: string; refresh: string }>()
+    const redeems: { code: string; code_verifier: string }[] = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const p = new URL(req.url).pathname
+        if (p !== "/v1/cli-pair/redeem" || req.method !== "POST") return Response.json({ data: [] })
+        const b = (await req.json()) as { code: string; code_verifier: string }
+        redeems.push(b)
+        const rec = codes.get(b.code)
+        if (!rec) return Response.json({ error: { code: "pair_expired" } }, { status: 410 })
+        codes.delete(b.code)
+        if ((await pkceChallenge(b.code_verifier)) !== rec.challenge) return Response.json({ error: { code: "pair_verifier" } }, { status: 400 })
+        return Response.json({ refreshToken: rec.refresh })
+      },
+    })
+    return { server, codes, redeems, base: `http://127.0.0.1:${server.port}/v1` }
+  }
+  async function withGatewayEnv<T>(base: string, fn: () => Promise<T>): Promise<T> {
+    const prev = process.env.PRAEX_GATEWAY_URL
+    process.env.PRAEX_GATEWAY_URL = base
+    try {
+      return await fn()
+    } finally {
+      if (prev === undefined) delete process.env.PRAEX_GATEWAY_URL
+      else process.env.PRAEX_GATEWAY_URL = prev
+    }
+  }
+  // the browser half of a sign-in: authorize() as `praex login` runs it, then whatever the page would send back
+  async function signIn(answer: (link: URL) => Promise<string>) {
+    let opened = ""
+    const hooks = await PraexCloudAuthPlugin({ client: { auth: { set: async () => {} } } } as any)
+    const method = (hooks.auth!.methods as any[])[0]
+    const begun: { url: string; callback: () => Promise<any> } = await withDeps({ open: async (u: string) => void (opened = u) }, () => method.authorize())
+    const link = new URL(begun.url)
+    expect(opened).toBe(begun.url)
+    // as the TUI does: wait on the callback at once, then the browser comes back
+    const done = begun.callback()
+    const code = await answer(link)
+    const page = await fetch(`http://127.0.0.1:${link.searchParams.get("port")}/auth/callback?state=${link.searchParams.get("state")}&code=${encodeURIComponent(code)}`)
+    return { link, page, result: await done }
+  }
+
+  test("PKCE: S256 matches RFC 7636 appendix B; a new pair is a 43 character verifier and its challenge", async () => {
+    expect(await pkceChallenge(RFC_VERIFIER)).toBe(RFC_CHALLENGE)
+    const a = await newPkce()
+    const b = await newPkce()
+    expect(a.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(a.challenge).toBe(await pkceChallenge(a.verifier))
+    expect(a.verifier).not.toBe(b.verifier)
+  })
+
+  test("a pairing code is pxp1_ and 43 base64url characters; a refresh token never reads as one", () => {
+    expect(isPairCode(PAIR)).toBe(true)
+    for (const c of [OLD_REFRESH, "pxp1_short", PAIR + "x", "pxp2_" + PAIR.slice(5), ""]) expect(isPairCode(c)).toBe(false)
+  })
+
+  test("redeemPairCode posts the code and verifier to <gateway>/cli-pair/redeem and returns the refresh token once", async () => {
+    const gw = mockGateway()
+    try {
+      gw.codes.set(PAIR, { challenge: RFC_CHALLENGE, refresh: PAIRED_REFRESH })
+      expect(await redeemPairCode(gw.base + "/", PAIR, RFC_VERIFIER)).toBe(PAIRED_REFRESH)
+      expect(gw.redeems).toEqual([{ code: PAIR, code_verifier: RFC_VERIFIER }])
+      expect(await redeemPairCode(gw.base, PAIR, RFC_VERIFIER)).toBeUndefined() // used
+      gw.codes.set(PAIR, { challenge: RFC_CHALLENGE, refresh: PAIRED_REFRESH })
+      expect(await redeemPairCode(gw.base, PAIR, "x".repeat(43))).toBeUndefined() // wrong verifier
+      expect(await redeemPairCode(DEAD, PAIR, RFC_VERIFIER)).toBeUndefined() // unreachable
+    } finally {
+      gw.server.stop(true)
+    }
+  })
+
+  test("tokensFromCallback: a pairing code is redeemed with the verifier, then exchanged; anything else is an older page's refresh token", async () => {
+    const calls: string[] = []
+    await withDeps(
+      {
+        redeem: async (code, verifier) => (calls.push(`redeem ${code} ${verifier}`), code === PAIR && verifier === RFC_VERIFIER ? PAIRED_REFRESH : undefined),
+        exchange: async (t) => (calls.push(`exchange ${t}`), tokensFor(t)),
+      },
+      async () => {
+        expect(await tokensFromCallback(PAIR, RFC_VERIFIER)).toEqual(tokensFor(PAIRED_REFRESH))
+        expect(calls).toEqual([`redeem ${PAIR} ${RFC_VERIFIER}`, `exchange ${PAIRED_REFRESH}`])
+        calls.length = 0
+        expect(await tokensFromCallback(OLD_REFRESH, RFC_VERIFIER)).toEqual(tokensFor(OLD_REFRESH))
+        expect(calls).toEqual([`exchange ${OLD_REFRESH}`])
+        calls.length = 0
+        expect(await tokensFromCallback(PAIR, "y".repeat(43))).toBeUndefined() // refused: nothing exchanged
+        expect(await tokensFromCallback(PAIR, undefined)).toBeUndefined()
+        expect(calls).toEqual([`redeem ${PAIR} ${"y".repeat(43)}`])
+      },
+    )
+  })
+
+  test("praex login: the link says pair=2 with an S256 challenge, and the code the page sends back signs in", async () => {
+    const gw = mockGateway()
+    try {
+      const exchanged: string[] = []
+      const { link, page, result } = await withGatewayEnv(gw.base, () =>
+        withDeps({ exchange: async (t) => (exchanged.push(t), tokensFor(t)) }, () =>
+          signIn(async (l) => {
+            // what the page and /v1/cli-pair/start do: a code bound to the challenge in the link
+            gw.codes.set(PAIR, { challenge: l.searchParams.get("challenge")!, refresh: PAIRED_REFRESH })
+            return PAIR
+          }),
+        ),
+      )
+      expect(link.origin + link.pathname).toBe("https://praex.ai/cli-auth")
+      expect(link.searchParams.get("pair")).toBe("2")
+      expect(link.searchParams.get("challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/)
+      expect(link.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{32}$/)
+      expect(link.searchParams.has("code_verifier")).toBe(false)
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain("Signed in")
+      // the verifier went to the gateway only, and it is the one behind the link's challenge
+      expect(gw.redeems).toHaveLength(1)
+      expect(await pkceChallenge(gw.redeems[0].code_verifier)).toBe(link.searchParams.get("challenge")!)
+      expect(begunHas(link, gw.redeems[0].code_verifier)).toBe(false)
+      expect(exchanged).toEqual([PAIRED_REFRESH])
+      expect(result).toMatchObject({ type: "success", refresh: tokensFor(PAIRED_REFRESH).refresh_token, access: tokensFor(PAIRED_REFRESH).id_token })
+    } finally {
+      gw.server.stop(true)
+    }
+  })
+
+  test("praex login finished on an older page (the refresh token as code) still signs in, and asks the gateway for nothing", async () => {
+    const gw = mockGateway()
+    try {
+      const exchanged: string[] = []
+      const { page, result } = await withGatewayEnv(gw.base, () =>
+        withDeps({ exchange: async (t) => (exchanged.push(t), tokensFor(t)) }, () => signIn(async () => OLD_REFRESH)),
+      )
+      expect(page.status).toBe(200)
+      expect(gw.redeems).toEqual([])
+      expect(exchanged).toEqual([OLD_REFRESH])
+      expect(result).toMatchObject({ type: "success", refresh: tokensFor(OLD_REFRESH).refresh_token })
+    } finally {
+      gw.server.stop(true)
+    }
+  })
+
+  test("a pairing code the gateway refuses (used, expired, another login's) fails the sign-in on both sides", async () => {
+    const gw = mockGateway()
+    try {
+      const exchanged: string[] = []
+      const { page, result } = await withGatewayEnv(gw.base, () =>
+        withDeps({ exchange: async (t) => (exchanged.push(t), tokensFor(t)) }, () =>
+          signIn(async () => {
+            gw.codes.set(PAIR, { challenge: RFC_CHALLENGE, refresh: PAIRED_REFRESH }) // bound to someone else's challenge
+            return PAIR
+          }),
+        ),
+      )
+      expect(page.status).toBe(400)
+      expect(await page.text()).toContain("Sign-in failed")
+      expect(gw.redeems).toHaveLength(1)
+      expect(exchanged).toEqual([])
+      expect(result).toEqual({ type: "failed" })
+    } finally {
+      gw.server.stop(true)
+    }
+  })
+})
+// the verifier must never appear in the URL the browser was given
+const begunHas = (link: URL, verifier: string) => link.href.includes(verifier)

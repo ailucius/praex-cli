@@ -10,8 +10,10 @@ import { OAUTH_DUMMY_KEY } from "../auth"
 // Praex Cloud — the hosted tier (praex.ai gateway + velox247 fleet).
 // Auth is a Firebase (GCP Identity Platform) ID token, not an API key. Sign-in is the
 // loopback flow: `praex auth login` starts a listener on 127.0.0.1, opens
-// praex.ai/cli-auth?port=…&state=… in the browser, the page signs the user in with
-// Google and redirects back to the listener with the refresh token. A paste-code
+// praex.ai/cli-auth?port=…&state=…&pair=2&challenge=… in the browser, the page signs the user in
+// and redirects back to the listener with a one-time pairing code, which the CLI redeems at the
+// gateway with its PKCE verifier for the refresh token (29 Nov, audit P1-WEB-05c: the page used to
+// put the refresh token itself in that URL, so it stayed in the browser history). A paste-code
 // method remains for SSH/headless boxes. ID tokens live 1h, so the credential is
 // refreshed inside a custom fetch — never stored in apiKey (it's snapshotted into
 // the SDK cache key at load).
@@ -42,6 +44,55 @@ export function expiresAt(tokens: TokenResponse) {
   return Date.now() + Number(tokens.expires_in ?? 3600) * 1000
 }
 
+// ---------- 29 Nov: one-time pairing code (gateway clipair.ts) ----------
+// The CLI keeps a PKCE verifier (RFC 7636) and puts only its S256 challenge in the URL it opens. The page asks the
+// gateway for a code bound to that challenge (2 minutes, works once) and sends just the code back here; the code alone
+// opens nothing, so the browser history keeps nothing reusable. The CLI redeems it with the verifier for the refresh
+// token and then exchanges that as it always has.
+export const PAIR_CODE_RE = /^pxp1_[A-Za-z0-9_-]{43}$/
+export const isPairCode = (code: string) => PAIR_CODE_RE.test(code)
+const base64url = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url")
+export async function pkceChallenge(verifier: string) {
+  return base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
+}
+export async function newPkce() {
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32))) // 43 characters
+  return { verifier, challenge: await pkceChallenge(verifier) }
+}
+/** The refresh token the gateway hands out once for a pairing code and its verifier, or undefined. */
+export async function redeemPairCode(baseURL: string, code: string, verifier: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(`${baseURL.replace(/\/+$/, "")}/cli-pair/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, code_verifier: verifier }),
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (!res.ok) return undefined
+    const j = (await res.json().catch(() => undefined)) as { refreshToken?: unknown } | undefined
+    return typeof j?.refreshToken === "string" && j.refreshToken ? j.refreshToken : undefined
+  } catch {
+    return undefined
+  }
+}
+// What the browser sign-in calls out to; tests swap these so nothing opens a browser or reaches Google.
+export const signInDeps = {
+  open: (url: string) => open(url).then(() => {}),
+  exchange: (refreshToken: string) => exchangeRefreshToken(refreshToken),
+  redeem: async (code: string, verifier: string) => redeemPairCode((await trustedGateway()).baseURL, code, verifier),
+}
+/**
+ * The tokens behind the code the browser sent to the callback. A pairing code is redeemed with this sign-in's verifier.
+ * Anything else is taken as a refresh token, the format pages before 29 Nov sent: kept for one release so a sign-in
+ * finished on an older praex.ai page still works during the rollout.
+ */
+export async function tokensFromCallback(code: string, verifier: string | undefined): Promise<TokenResponse | undefined> {
+  if (!isPairCode(code)) return signInDeps.exchange(code)
+  if (!verifier) return undefined
+  const refresh = await signInDeps.redeem(code, verifier)
+  return refresh ? signInDeps.exchange(refresh) : undefined
+}
+
 const RESULT_PAGE = (body: string) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>Praex</title><style>
   body{background:#0a0a0c;color:#e8e8ec;font:16px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif;
@@ -58,6 +109,7 @@ const HTML_ERROR = (msg: string) => RESULT_PAGE(`<h1>Sign-in failed</h1><p>${msg
 
 interface PendingSignIn {
   state: string
+  verifier: string // this sign-in's PKCE verifier; only its challenge left the machine
   resolve: (tokens: TokenResponse) => void
   reject: (error: Error) => void
 }
@@ -118,8 +170,9 @@ async function startCallbackServer(): Promise<number> {
 
     pendingSignIns.delete(state!)
 
-    // Verify the refresh token works before telling either side it succeeded.
-    const outcome = exchangeRefreshToken(code)
+    // Redeem the pairing code (or take an older page's refresh token) and check the result works before telling
+    // either side it succeeded.
+    const outcome = tokensFromCallback(code, pending.verifier)
       .then((tokens) => {
         if (!tokens) throw new Error("Token exchange failed")
         pending.resolve(tokens)
@@ -162,13 +215,14 @@ function stopCallbackServer() {
   callbackPort = undefined
 }
 
-function waitForCallback(state: string): Promise<TokenResponse> {
+function waitForCallback(state: string, verifier: string): Promise<TokenResponse> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       if (pendingSignIns.delete(state)) reject(new Error("Sign-in timed out"))
     }, SIGNIN_TIMEOUT_MS)
     pendingSignIns.set(state, {
       state,
+      verifier,
       resolve: (tokens) => {
         clearTimeout(timeout)
         resolve(tokens)
@@ -582,9 +636,11 @@ export async function PraexCloudAuthPlugin(input: PluginInput): Promise<Hooks> {
           async authorize() {
             const port = await startCallbackServer()
             const state = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url")
-            const url = `${SIGNIN_URL}?port=${port}&state=${state}`
-            const tokensPromise = waitForCallback(state)
-            open(url).catch(() => {})
+            // 29 Nov: pair=2 tells the page this CLI redeems a one-time code (it sends the refresh token otherwise)
+            const pkce = await newPkce()
+            const url = `${SIGNIN_URL}?port=${port}&state=${state}&pair=2&challenge=${pkce.challenge}`
+            const tokensPromise = waitForCallback(state, pkce.verifier)
+            signInDeps.open(url).catch(() => {})
             return {
               url,
               instructions:
