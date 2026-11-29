@@ -669,6 +669,7 @@ The opencode CLI takes the following global flags.
 | <nobr><code>{"--print-logs"}</code></nobr> |       | Print logs to stderr                 |
 | <nobr><code>{"--log-level"}</code></nobr>  |       | Log level (DEBUG, INFO, WARN, ERROR) |
 | <nobr><code>{"--pure"}</code></nobr>       |       | Run without external plugins         |
+| <nobr><code>{"--trust-workspace"}</code></nobr> |  | Trust this folder's own config for this run without asking (for CI). Not saved. See [Workspace trust](/docs/config#workspace-trust) |
 
 ---
 
@@ -703,6 +704,7 @@ OpenCode can be configured using environment variables.
 | `OPENCODE_SERVER_PASSWORD`            | string  | Enable basic auth for `serve`/`web`               |
 | `OPENCODE_SERVER_USERNAME`            | string  | Override basic auth username (default `opencode`) |
 | `OPENCODE_MODELS_URL`                 | string  | Custom URL for fetching models configuration      |
+| `PRAEX_TRUST_WORKSPACE`               | boolean | Same as `--trust-workspace`: load the project's own plugins, MCP servers, tools and permission rules for this run without asking |
 
 ---
 

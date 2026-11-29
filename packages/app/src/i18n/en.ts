@@ -680,6 +680,18 @@ export const dict = {
   "home.welcome.signIn": "Sign in with Google",
 
   "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.finish.title": "Finish setup",
+  "home.welcome.finish.description": "No model is connected yet. Sign in to Praex or add your own model key to start chatting.",
+  "home.welcome.finish.later": "Not now",
+  "dialog.provider.byok.title": "Use your own model key",
+  "workspace.trust.title": "Trust this folder?",
+  "workspace.trust.intro": "{{root}} has its own Praex config that wants to:",
+  "workspace.trust.note": "These are off until you trust the folder. Reading files and asking before changes work either way.",
+  "workspace.trust.trust": "Trust this folder",
+  "workspace.trust.restrict": "Keep restricted",
+  "workspace.trust.trusted": "Folder trusted. Its plugins, MCP servers and rules are loading.",
+  "workspace.trust.restricted": "Kept restricted. This folder's own code and rules stay off.",
+  "workspace.trust.error": "Couldn't save the choice for this folder.",
 
   "praex.account.plan": "{{plan}} plan",
   "praex.account.left": "{{percent}}% of today's allowance left",

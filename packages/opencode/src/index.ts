@@ -69,12 +69,18 @@ const cli = yargs(args)
     describe: "run without external plugins",
     type: "boolean",
   })
+  .option("trust-workspace", {
+    describe: "trust this folder's own config for this run, for CI (not saved)",
+    type: "boolean",
+  })
   .middleware(async (opts) => {
     if (opts.printLogs) process.env.OPENCODE_PRINT_LOGS = "1"
     if (opts.logLevel) process.env.OPENCODE_LOG_LEVEL = opts.logLevel
     if (opts.pure) {
       process.env.OPENCODE_PURE = "1"
     }
+    // 29 Nov: workspace trust for this run (CI). Set in the environment so the server worker sees it too.
+    if (opts.trustWorkspace) process.env.OPENCODE_TRUST_WORKSPACE = "1"
 
     Heap.start()
 

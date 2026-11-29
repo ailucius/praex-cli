@@ -11,6 +11,9 @@ export function make(overrides: Partial<Config.Interface> = {}) {
     updateGlobal: (config) => Effect.succeed({ info: config, changed: false }),
     invalidate: () => Effect.void,
     directories: () => Effect.succeed([]),
+    // A test that sets only `directories` gets the same list for plugin and tool files (a trusted folder).
+    codeDirectories: overrides.directories ?? (() => Effect.succeed([])),
+    trust: () => Effect.succeed({ root: "/", status: "none" as const, decided: false, forced: false, items: [] }),
     waitForDependencies: () => Effect.void,
     ...overrides,
   })

@@ -38,6 +38,9 @@ process.env["XDG_STATE_HOME"] = path.join(dir, "state")
 process.env["OPENCODE_MODELS_PATH"] = path.join(import.meta.dir, "tool", "fixtures", "models-api.json")
 process.env["OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"] = "true"
 process.env["OPENCODE_EXPERIMENTAL_WORKSPACES"] = "true"
+// 29 Nov: the suite runs like CI with --trust-workspace, so fixtures that put plugins, MCP servers or permission
+// rules in a temp project still load them. test/config/trust.test.ts clears this to test restricted mode.
+process.env["OPENCODE_TRUST_WORKSPACE"] = "1"
 
 // Set test home directory to isolate tests from user's actual home directory
 // This prevents tests from picking up real user configs/skills from ~/.claude/skills

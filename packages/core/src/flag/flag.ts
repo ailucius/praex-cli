@@ -60,6 +60,11 @@ export const Flag = {
 
   // Evaluated at access time (not module load) because tests, the CLI, and
   // external tooling set these env vars at runtime.
+  // 29 Nov: trust the project's own config (plugins, MCP servers, tools, permission rules) for this run
+  // without asking, for CI. Not saved. Set by --trust-workspace too.
+  get OPENCODE_TRUST_WORKSPACE() {
+    return truthy("OPENCODE_TRUST_WORKSPACE") || truthy("PRAEX_TRUST_WORKSPACE")
+  },
   get OPENCODE_DISABLE_PROJECT_CONFIG() {
     return truthy("OPENCODE_DISABLE_PROJECT_CONFIG")
   },

@@ -8,6 +8,7 @@ import { LocalProvider } from "@/context/local"
 import { SDKProvider } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { decode64 } from "@/utils/base64"
+import { WorkspaceTrustNotice } from "@/components/workspace-trust-notice"
 import { Schema } from "effect"
 
 export function DirectoryDataProvider(props: ParentProps<{ directory: string; draftID?: string }>) {
@@ -42,6 +43,7 @@ export function DirectoryDataProvider(props: ParentProps<{ directory: string; dr
       onSessionHref={(sessionID: string) => `/${slug()}/session/${sessionID}`}
     >
       <LocalProvider>{props.children}</LocalProvider>
+      <WorkspaceTrustNotice directory={props.directory} />
     </DataProvider>
   )
 }

@@ -393,6 +393,17 @@ or globs like `~/projects/**`).
 Per-agent `permission:` overrides top-level `permission:`. Plan Mode lives on
 the `plan` agent's permission ruleset (`edit: deny *`).
 
+## Workspace trust
+
+A project's own plugins, `.praex/plugin(s)` and `.praex/tool(s)` files, MCP
+servers, formatter or LSP `command`s, `shell`, permission rules (`permission`,
+`tools`, agent `permission`/`tools`), commands with `` !`...` `` shell blocks,
+providers with `npm`/`baseURL`/`api`, auto sharing and URL instructions load
+only after the user picks "Trust this folder" (or runs `/trust`). Until then
+they are skipped and listed in a notice. If a change you made to project
+config seems to have no effect, check this first. For CI, use
+`--trust-workspace` or `PRAEX_TRUST_WORKSPACE=1` (one run, not saved).
+
 ## Escape hatches
 
 When a user's config is broken and Praex won't start, these env vars help:

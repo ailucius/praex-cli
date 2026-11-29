@@ -120,6 +120,26 @@ When OpenCode starts up, it first looks for a config file in the current directo
 
 This is also safe to be checked into Git and uses the same schema as the global one.
 
+#### Workspace trust
+
+A project's own config can ask Praex to run code or change permissions. The first time Praex opens a project root whose config does that, those parts stay off and Praex shows one notice listing them, with **Trust this folder** and **Keep restricted**. The parts that need trust are:
+
+- plugins (`plugin`, and files in `.praex/plugin` or `.praex/plugins`)
+- custom tools (files in `.praex/tool` or `.praex/tools`)
+- MCP servers (`mcp` entries with a `type`)
+- formatters and language servers with their own `command`
+- `shell`
+- permission rules: `permission`, `tools`, and `permission` or `tools` on an agent (in config or in `.praex/agent/*.md`)
+- commands whose template runs a shell block (`` !`...` ``)
+- providers that load a package (`npm`) or send requests to a set address (`options.baseURL`, `api`)
+- automatic sharing (`share: "auto"`, `autoshare`, `enterprise.url`)
+- instructions downloaded from a URL
+- plugins in a project `tui.json` (these load the next time the terminal UI starts)
+
+Everything else in the project config loads as usual, and so does your own user config. A project config with none of the above loads with no notice.
+
+The choice is kept per project root, with symlinks resolved, in your Praex state folder (`workspace-trust.json`), never in the repository. Run `/trust` in the terminal UI to change it. Where there is nobody to ask (`praex run`, `praex acp`, `praex serve`), the folder stays restricted and the skipped parts are written to the log (and to stderr for `praex run`). In CI, pass `--trust-workspace` or set `PRAEX_TRUST_WORKSPACE=1` to load everything for that run; this is not saved.
+
 ---
 
 ### Custom path

@@ -44,6 +44,7 @@ import {
 } from "@/pages/layout/helpers"
 import { useSessionTabAvatarState } from "@/pages/layout/project-avatar-state"
 import { sessionTitle } from "@/utils/session-title"
+import { onboardingComplete, onboardingView, readReturning, writeOnboardingComplete } from "@/pages/home-onboarding"
 import { pathKey } from "@/utils/path-key"
 import { useGlobal } from "@/context/global"
 import { useCommand } from "@/context/command"
@@ -1160,31 +1161,33 @@ function groupSessions(records: HomeSessionRecord[], language: ReturnType<typeof
   ].filter((group) => group.sessions.length > 0)
 }
 
-const WELCOME_KEY = "praex.welcome.dismissed"
-function readWelcomeDismissed() {
-  try {
-    return localStorage.getItem(WELCOME_KEY) === "1"
-  } catch {
-    return false
-  }
-}
-function writeWelcomeDismissed() {
-  try {
-    localStorage.setItem(WELCOME_KEY, "1")
-  } catch {}
-}
-
 function LegacyHome() {
   const sync = useServerSync()
   const dialog = useDialog()
   const language = useLanguage()
 
   // First run: no Praex account and no other provider connected -> welcome before the chat.
+  // 29 Nov: onboarding completes only when a provider is connected; see home-onboarding.ts.
   const praex = createMemo(() => sync().data.provider.all.get("praex-cloud"))
   const praexSignedIn = createMemo(() => (praex()?.options as Record<string, unknown> | undefined)?.signedIn === true)
   const otherConnected = createMemo(() => sync().data.provider.connected.some((id) => id !== "praex-cloud"))
-  const [welcomeDismissed, setWelcomeDismissed] = createSignal(readWelcomeDismissed())
-  const showWelcome = createMemo(() => !!praex() && !praexSignedIn() && !otherConnected() && !welcomeDismissed())
+  const returning = readReturning()
+  const [skipped, setSkipped] = createSignal(false)
+  const view = createMemo(() =>
+    onboardingView({
+      praexAvailable: !!praex(),
+      praexSignedIn: praexSignedIn(),
+      otherConnected: otherConnected(),
+      returning,
+      skipped: skipped(),
+    }),
+  )
+  const showWelcome = createMemo(() => view() !== "chat")
+  createEffect(() => {
+    if (!sync().ready) return
+    if (onboardingComplete({ praexSignedIn: praexSignedIn(), otherConnected: otherConnected() }))
+      writeOnboardingComplete()
+  })
   const tiers = createMemo(() => {
     const models = Object.values(praex()?.models ?? {})
     const rank = (name: string) => {
@@ -1198,16 +1201,13 @@ function LegacyHome() {
       })
       .sort((a, b) => a.rank - b.rank)
   })
-  const dismissWelcome = () => {
-    writeWelcomeDismissed()
-    setWelcomeDismissed(true)
-  }
   // 28 Nov: the second button said "Continue without signing in" and led to a chat that answered
   // the first message with a sign-in card. Without a Praex account the app needs the person's
   // own model key, so the button says that and opens the provider list.
+  // 29 Nov: it no longer marks the welcome as done. The welcome goes away when the key is saved and the
+  // provider shows as connected; Escape or closing the list comes back here. Praex is left out of that list.
   const ownKey = () => {
-    dismissWelcome()
-    dialog.show(() => <DialogSelectProvider />)
+    dialog.show(() => <DialogSelectProvider byok />)
   }
   const signIn = () => openPraexSignIn(dialog)
 
@@ -1219,6 +1219,14 @@ function LegacyHome() {
           <div class="size-full overflow-y-auto">
             <div class="mx-auto flex min-h-full w-full max-w-[400px] flex-col items-center justify-center gap-6 px-4 py-12 text-center">
               <Logo class="w-[min(10rem,60%)]" />
+              <Show when={view() === "finish-setup"}>
+                <div class="flex flex-col gap-1">
+                  <div class="text-16-medium text-text-strong">{language.t("home.welcome.finish.title")}</div>
+                  <div class="text-14-regular text-text-weak max-w-[360px] [text-wrap:pretty]">
+                    {language.t("home.welcome.finish.description")}
+                  </div>
+                </div>
+              </Show>
               <div class="text-15-regular text-text-weak max-w-[360px] [text-wrap:pretty]">{language.t("home.welcome.tagline")}</div>
               <div class="flex w-full flex-col rounded-xl border border-border-weak-base bg-background-stronger text-left">
                 <div class="px-4 pt-3 pb-1 text-12-regular text-text-weaker">{language.t("home.welcome.tiers")}</div>
@@ -1238,6 +1246,16 @@ function LegacyHome() {
                 <Button size="large" variant="ghost" class="w-full justify-center text-text-weak" onClick={ownKey}>
                   {language.t("home.welcome.skip")}
                 </Button>
+                <Show when={view() === "finish-setup"}>
+                  <Button
+                    size="large"
+                    variant="ghost"
+                    class="w-full justify-center text-text-weaker"
+                    onClick={() => setSkipped(true)}
+                  >
+                    {language.t("home.welcome.finish.later")}
+                  </Button>
+                </Show>
               </div>
             </div>
           </div>

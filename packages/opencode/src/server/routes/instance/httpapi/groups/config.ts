@@ -1,6 +1,7 @@
 import { Config } from "@/config/config"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { Provider } from "@/provider/provider"
+import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "../middleware/authorization"
 import { InstanceContextMiddleware } from "../middleware/instance-context"
@@ -8,6 +9,21 @@ import { WorkspaceRoutingMiddleware, WorkspaceRoutingQuery } from "../middleware
 import { described } from "./metadata"
 
 const root = "/config"
+
+// 29 Nov: workspace trust. What the project's own config wants to run or change, and the saved choice.
+export const WorkspaceTrustItem = Schema.Struct({
+  kind: Schema.String,
+  text: Schema.String,
+  source: Schema.String,
+}).annotate({ identifier: "WorkspaceTrustItem" })
+export const WorkspaceTrust = Schema.Struct({
+  root: Schema.String,
+  status: Schema.Literals(["none", "trusted", "restricted"]),
+  decided: Schema.Boolean,
+  forced: Schema.Boolean,
+  items: Schema.Array(WorkspaceTrustItem),
+}).annotate({ identifier: "WorkspaceTrust" })
+const WorkspaceTrustChoice = Schema.Struct({ trust: Schema.Boolean })
 
 export const ConfigApi = HttpApi.make("config")
   .add(
@@ -33,6 +49,29 @@ export const ConfigApi = HttpApi.make("config")
             identifier: "config.update",
             summary: "Update configuration",
             description: "Update Praex configuration settings and preferences.",
+          }),
+        ),
+        HttpApiEndpoint.get("trust", `${root}/trust`, {
+          query: WorkspaceRoutingQuery,
+          success: described(WorkspaceTrust, "Workspace trust for the current project root"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "config.trust",
+            summary: "Get workspace trust",
+            description:
+              "What the project's own config wants to run or change, and whether those parts are loaded (trusted) or skipped (restricted).",
+          }),
+        ),
+        HttpApiEndpoint.post("trustDecide", `${root}/trust`, {
+          query: WorkspaceRoutingQuery,
+          payload: WorkspaceTrustChoice,
+          success: described(WorkspaceTrust, "Workspace trust after the choice"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "config.trustDecide",
+            summary: "Trust or restrict the project",
+            description:
+              "Save Trust this folder (true) or Keep restricted (false) for the canonical project root. The instance reloads when the result changes.",
           }),
         ),
         HttpApiEndpoint.get("providers", `${root}/providers`, {
