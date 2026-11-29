@@ -1065,7 +1065,7 @@ describe("session HttpApi", () => {
         expect(last.permission).toEqual(fresh.permission)
 
         // rules that are not a mode's stay, and an update that is not a mode is added after them as before
-        const switchOff = [{ permission: "webfetch", pattern: "*", action: "deny" }]
+        const switchOff: PermissionV1.Rule[] = [{ permission: "webfetch", pattern: "*", action: "deny" }]
         const withDeny = yield* update(toggled, switchOff)
         expect(withDeny.permission).toEqual([...PERMISSION_MODE_RULES.manual, ...switchOff])
         expect((yield* setMode(toggled, "auto")).permission).toEqual([...switchOff, ...PERMISSION_MODE_RULES.auto])

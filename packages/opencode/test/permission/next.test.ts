@@ -621,26 +621,29 @@ describe("withSession - a narrow deny in the config does not switch manual mode 
     expect(act("bash", "rm -rf build", auto)).toBe("deny")
   })
 
-  test("edit, task and webfetch behave the same way", () => {
+  test("edit, task and the web tools behave the same way", () => {
     const edit = Permission.withSession(build({ edit: { "*": "allow", "secrets/*": "deny" } }), MANUAL)
     expect(act("edit", "src/a.ts", edit)).toBe("ask")
     expect(act("edit", "secrets/prod.key", edit)).toBe("deny")
     const task = Permission.withSession(build({ task: { "*": "allow", general: "deny" } }), MANUAL)
     expect(act("task", "explore", task)).toBe("ask")
     expect(act("task", "general", task)).toBe("deny")
-    const web = Permission.withSession(build({ webfetch: { "*": "allow", "*evil.example*": "deny" } }), MANUAL)
+    // the config takes only one action for webfetch and websearch, so patterns for them come under a wildcard key
+    const web = Permission.withSession(build({ "web*": { "*": "allow", "*evil.example*": "deny" } }), MANUAL)
     expect(act("webfetch", "https://example.com/", web)).toBe("ask")
+    expect(act("websearch", "weather", web)).toBe("ask")
     expect(act("webfetch", "https://evil.example/x", web)).toBe("deny")
   })
 
   test("the order of the keys and wildcards that match everything make no difference", () => {
-    for (const bash of [
+    const cases: Array<Record<string, "allow" | "ask" | "deny">> = [
       { "rm -rf *": "deny", "*": "allow" },
       { "rm -rf *": "deny", "**": "allow" },
       { "rm -rf *": "deny", "?*": "allow" },
       { "*": "deny", "**": "allow" },
       { "*": "allow", "rm -rf *": "deny", "git *": "allow" },
-    ] as const) {
+    ]
+    for (const bash of cases) {
       const rules = Permission.withSession(build({ bash }), MANUAL)
       expect({ bash, npm: act("bash", "npm install", rules), git: act("bash", "git push", rules) }).toEqual({
         bash,
@@ -667,10 +670,7 @@ describe("withSession - a narrow deny in the config does not switch manual mode 
       { permission: "websearch", pattern: "*", action: "deny" },
       { permission: "webfetch", pattern: "*", action: "deny" },
     ]
-    const agent = build({
-      webfetch: { "*": "allow", "*evil.example*": "deny" },
-      websearch: { "*": "allow", "*casino*": "deny" },
-    })
+    const agent = build({ "web*": { "*": "allow", "*evil.example*": "deny", "*casino*": "deny" } })
     const rules = Permission.withSession(agent, off)
     expect(act("webfetch", "https://example.com/", rules)).toBe("deny")
     expect(act("websearch", "weather", rules)).toBe("deny")
