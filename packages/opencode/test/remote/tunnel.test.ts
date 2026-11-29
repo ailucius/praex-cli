@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
+import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, RESOURCE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
 import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -1508,5 +1508,57 @@ describe("28 Nov (audit 14): workspaces, part rewrites and the global event spel
       expect({ p, hit: remoteGlobalEvent(p) }).toEqual({ p, hit: true })
     for (const p of ["/event", "/global/events", "/global/event/x", "/global/config", "/global/%zz"])
       expect({ p, hit: remoteGlobalEvent(p) }).toEqual({ p, hit: false })
+  })
+})
+
+describe("29 Nov (audit 14): MCP resources are not read over Remote Control", () => {
+  const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
+  const statusOf = (method: string, path: string, body?: unknown) => {
+    const r = checkRemotePath(path, method, body === undefined ? undefined : json(body))
+    return r.ok ? 200 : r.status
+  }
+  const resource = {
+    type: "file",
+    mime: "text/plain",
+    filename: "notes",
+    url: "data:,",
+    source: { type: "resource", clientName: "files", uri: "file:///home/u/.ssh/id_ed25519", text: { value: "", start: 0, end: 0 } },
+  }
+  const text = { type: "text", text: "hi" }
+
+  test("a part that reads an MCP resource is refused on the prompt and command routes; other parts pass", () => {
+    for (const path of ["/session/ses_1/message", "/session/ses_1/prompt_async", "/session/ses_1/command", "/session/ses_1/message/", "/api/session/ses_1/message", "/SESSION/ses_1/Prompt_Async", "/%73ession/ses_1/message", "/session/ses_1/%63ommand", "/session//ses_1/prompt_async"]) {
+      expect({ path, s: statusOf("POST", path, { parts: [resource] }) }).toEqual({ path, s: 403 })
+      expect({ path, s: statusOf("POST", path, { noReply: true, parts: [text, resource] }) }).toEqual({ path, s: 403 })
+      expect({ path, s: statusOf("POST", path, { command: "review", arguments: "", parts: [resource] }) }).toEqual({ path, s: 403 })
+      // pasted images, text and in-project file parts the app sends still pass
+      expect({ path, s: statusOf("POST", path, { parts: [text, { type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }] }) }).toEqual({ path, s: 200 })
+      expect({ path, s: statusOf("POST", path, { parts: [{ type: "file", mime: "text/plain", url: "file:///tmp/praex-cli/a.ts", source: { type: "file", path: "a.ts", text: { value: "@a.ts", start: 0, end: 5 } } }] }) }).toEqual({ path, s: 200 })
+    }
+    expect(checkRemotePath("/session/ses_1/prompt_async", "POST", json({ parts: [resource] }))).toEqual({ ok: false, status: 403, message: RESOURCE_REFUSED })
+    expect(RESOURCE_REFUSED).toBe("MCP resources can only be attached on the computer, not over Remote Control.")
+    // duplicate keys: JSON.parse keeps the last one, as the server does
+    expect(checkRemotePath("/session/ses_1/message", "POST", new TextEncoder().encode(`{"parts":[],"parts":[${JSON.stringify(resource)}]}`)).ok).toBe(false)
+  })
+
+  test("a stored part can not be rewritten into one that reads an MCP resource", () => {
+    for (const path of ["/session/ses_1/message/msg_1/part/prt_1", "/api/session/ses_1/message/msg_1/part/prt_1/", "/SESSION/ses_1/Message/msg_1/Part/prt_1"]) {
+      expect({ path, s: statusOf("PATCH", path, { id: "prt_1", messageID: "msg_1", sessionID: "ses_1", ...resource }) }).toEqual({ path, s: 403 })
+      expect({ path, s: statusOf("PATCH", path, { type: "text", text: "edited" }) }).toEqual({ path, s: 200 })
+    }
+    expect(checkRemotePath("/session/ses_1/message/msg_1/part/prt_1", "PATCH", json(resource))).toEqual({ ok: false, status: 403, message: RESOURCE_REFUSED })
+  })
+
+  test("over the tunnel such a prompt is refused before anything reaches the session", async () => {
+    const { relay, tunnel, seen, applied } = make()
+    await tunnel.start()
+    const ws = relay.sockets[0]
+    const body = Buffer.from(JSON.stringify({ noReply: true, parts: [resource] })).toString("base64")
+    ws.send(JSON.stringify({ t: "req", id: "r1", method: "POST", path: "/session/ses_1/message", headers: { "content-type": "application/json" }, body, auth: { idToken: "test:alice" } }))
+    const r = await collect(relay, "r1")
+    expect(r.status).toBe(403)
+    expect(JSON.parse(r.body)).toEqual({ error: RESOURCE_REFUSED })
+    expect(seen).toHaveLength(0)
+    expect(applied).toHaveLength(0)
   })
 })

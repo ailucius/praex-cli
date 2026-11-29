@@ -195,6 +195,16 @@ export const SUBTASK_REFUSED = "Subagent tasks can not be started over Remote Co
 export const WORKSPACE_REFUSED = "Workspaces can only be chosen on the computer, not over Remote Control."
 const hasSubtask = (parts: unknown) =>
   Array.isArray(parts) && parts.some((p) => !!p && typeof p === "object" && (p as any).type === "subtask")
+// 29 Nov (audit 14 P1-CLI-NEW-04 b): a file part whose source is an MCP resource ({ type: "resource", clientName,
+// uri }) is read on the computer from that MCP server (src/session/prompt.ts), with no permission request, and with
+// noReply the content comes straight back. checkRemoteParts looks only at file: urls, so such a part (with a data:
+// url) went around the folder scope to anything the user's MCP servers can read. The computer asks nothing for it
+// either (the user attaching a resource is the user), so there is no ask to forward; the phone app never sends one,
+// so it is refused.
+export const RESOURCE_REFUSED = "MCP resources can only be attached on the computer, not over Remote Control."
+const isResource = (part: unknown) =>
+  !!part && typeof part === "object" && !!(part as any).source && (part as any).source.type === "resource"
+const hasResource = (parts: unknown) => Array.isArray(parts) && parts.some(isResource)
 const BODY_RULES: BodyRule[] = [
   { re: /^\/(api\/)?project\/[^/]+\/?$/i, refuse: (b) => !!b?.commands && Object.values(b.commands).some(nonEmpty) },
   { re: /^\/(api\/)?experimental\/worktree\/?$/i, refuse: (b) => nonEmpty(b?.startCommand) },
@@ -238,6 +248,18 @@ const BODY_RULES: BodyRule[] = [
     re: /^\/(api\/)?session\/[^/]+\/(message|prompt_async|command)\/?$/i,
     refuse: (b) => hasSubtask(b?.parts),
     message: SUBTASK_REFUSED,
+  },
+  // 29 Nov (audit 14 P1-CLI-NEW-04 b): a part that reads an MCP resource, on the prompt and command routes and when a
+  // stored part is rewritten (see RESOURCE_REFUSED)
+  {
+    re: /^\/(api\/)?session\/[^/]+\/(message|prompt_async|command)\/?$/i,
+    refuse: (b) => hasResource(b?.parts),
+    message: RESOURCE_REFUSED,
+  },
+  {
+    re: /^\/(api\/)?session\/[^/]+\/message\/[^/]+\/part\/[^/]+\/?$/i,
+    refuse: (b) => isResource(b) || hasResource(b?.parts),
+    message: RESOURCE_REFUSED,
   },
 ]
 
