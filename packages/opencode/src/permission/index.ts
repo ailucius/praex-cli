@@ -371,7 +371,7 @@ function within(rule: PermissionV1.Rule, opening: PermissionV1.Rule): Permission
 
 // A tool is left out when every call to it is denied: its last "*" rule is a deny and only denies come after it.
 // 29 Nov (audit 14 P1-CLI-NEW-01): only the very last rule used to count, so a narrow deny from the config after a
-// session's "*" deny (the web search switch next to webfetch: { "*evil*": "deny" }) kept a switched-off tool listed.
+// session's "*" deny (the web search switch next to "web*": { "*evil*": "deny" }) kept a switched-off tool listed.
 export function disabled(tools: string[], ruleset: PermissionV1.Ruleset): Set<string> {
   const edits = ["edit", "write", "apply_patch"]
   return new Set(
