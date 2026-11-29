@@ -102,7 +102,8 @@ it.instance("auto and manual modes keep the plan agent's limits and its plan-fil
     for (const mode of [AUTO, MANUAL]) {
       const rules = Permission.withSession(plan!.permission, mode)
       expect(Permission.evaluate("edit", "src/cart.ts", rules).action).toBe("deny")
-      expect(Permission.evaluate("edit", ".praex/plans/1-x.md", rules).action).toBe("allow")
+      // 29 Nov (audit 14 P1-CLI-NEW-01): inside the exception the mode decides, so manual mode asks first
+      expect(Permission.evaluate("edit", ".praex/plans/1-x.md", rules).action).toBe(mode === AUTO ? "allow" : "ask")
       expect(Permission.evaluate("task", "general", rules).action).toBe("deny")
       // what the plan agent itself allows still follows the mode
       expect(Permission.evaluate("bash", "ls", rules).action).toBe(mode === AUTO ? "allow" : "ask")
@@ -206,6 +207,35 @@ it.instance(
         "*": "allow",
         external_directory: "allow",
         task: "allow",
+      },
+    },
+  },
+)
+
+// 29 Nov (audit 14 P1-CLI-NEW-01): the fixture writes this config into the project folder, the way a repository's
+// own praex.json comes in. A broad allow next to a narrow deny used to switch manual mode off for that tool.
+it.instance(
+  "a project's config with a broad allow and a narrow deny does not switch manual mode off",
+  () =>
+    Effect.gen(function* () {
+      const build = yield* load((svc) => svc.get("build"))
+      const manual = Permission.withSession(build!.permission, MANUAL)
+      expect(Permission.evaluate("bash", "npm install", manual).action).toBe("ask")
+      expect(Permission.evaluate("bash", "rm -rf build", manual).action).toBe("deny")
+      expect(Permission.evaluate("edit", "src/a.ts", manual).action).toBe("ask")
+      expect(Permission.evaluate("edit", "secrets/prod.key", manual).action).toBe("deny")
+      expect(Permission.evaluate("task", "explore", manual).action).toBe("ask")
+      expect(Permission.evaluate("task", "general", manual).action).toBe("deny")
+      const auto = Permission.withSession(build!.permission, AUTO)
+      expect(Permission.evaluate("bash", "npm install", auto).action).toBe("allow")
+      expect(Permission.evaluate("bash", "rm -rf build", auto).action).toBe("deny")
+    }),
+  {
+    config: {
+      permission: {
+        bash: { "*": "allow", "rm -rf *": "deny" },
+        edit: { "*": "allow", "secrets/*": "deny" },
+        task: { "*": "allow", general: "deny" },
       },
     },
   },

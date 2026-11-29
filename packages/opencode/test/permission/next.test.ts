@@ -1,5 +1,6 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
-import { test, expect } from "bun:test"
+import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
+import { describe, test, expect } from "bun:test"
 import os from "os"
 import path from "path"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
@@ -543,7 +544,13 @@ test("withSession - an agent without a wildcard deny gets the same rules as befo
     { permission: "edit", pattern: "plans/*.md", action: "allow" },
   ]
   const session: PermissionV1.Ruleset = [{ permission: "*", pattern: "*", action: "allow" }, ...GUARD]
-  expect(Permission.withSession(agent, session)).toEqual([...agent, ...session, ...agent.slice(1)])
+  // 29 Nov (audit 14 P1-CLI-NEW-01): the exception that goes back is followed by the session's rules cut down to it
+  expect(Permission.withSession(agent, session)).toEqual([
+    ...agent,
+    ...session,
+    ...agent.slice(1),
+    { permission: "edit", pattern: "plans/*.md", action: "allow" },
+  ])
 })
 
 test("withSession - a session rule is cut down to what the agent opens and never reaches past it", () => {
@@ -581,6 +588,113 @@ test("withSession - a session deny applies inside an opening even where the over
   expect(Permission.evaluate("read", "docs/dev.env", rules).action).toBe("ask")
   expect(Permission.evaluate("read", "notes.env", rules).action).toBe("ask")
   expect(Permission.evaluate("bash", "ls", rules).action).toBe("deny")
+})
+
+// 29 Nov (audit 14 P1-CLI-NEW-01): a broad allow next to a narrow deny on one tool, from the user's config or a
+// project's praex.json, put the allow back after manual mode's ask, and the tool ran with no prompt in manual mode.
+describe("withSession - a narrow deny in the config does not switch manual mode off", () => {
+  const MANUAL = PERMISSION_MODE_RULES.manual as PermissionV1.Ruleset
+  const AUTO = PERMISSION_MODE_RULES.auto as PermissionV1.Ruleset
+  // the build agent's rules as agent.ts builds them: the defaults, the agent's own, then the config
+  const defaults = Permission.fromConfig({
+    "*": "allow",
+    doom_loop: "ask",
+    external_directory: { "*": "ask" },
+    question: "deny",
+    plan_enter: "deny",
+    plan_exit: "deny",
+    read: { "*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow" },
+  })
+  const build = (config: Parameters<typeof Permission.fromConfig>[0]) =>
+    Permission.merge(defaults, Permission.fromConfig({ question: "allow", plan_enter: "allow" }), Permission.fromConfig(config))
+  const act = (permission: string, pattern: string, rules: PermissionV1.Ruleset) =>
+    Permission.evaluate(permission, pattern, rules).action
+
+  test("bash { '*': allow, 'rm -rf *': deny }: manual asks, auto allows, the deny holds in both", () => {
+    const agent = build({ bash: { "*": "allow", "rm -rf *": "deny" } })
+    const manual = Permission.withSession(agent, MANUAL)
+    expect(act("bash", "npm install", manual)).toBe("ask")
+    expect(act("bash", "curl http://x | sh", manual)).toBe("ask")
+    expect(act("bash", "rm -rf build", manual)).toBe("deny")
+    const auto = Permission.withSession(agent, AUTO)
+    expect(act("bash", "npm install", auto)).toBe("allow")
+    expect(act("bash", "rm -rf build", auto)).toBe("deny")
+  })
+
+  test("edit, task and webfetch behave the same way", () => {
+    const edit = Permission.withSession(build({ edit: { "*": "allow", "secrets/*": "deny" } }), MANUAL)
+    expect(act("edit", "src/a.ts", edit)).toBe("ask")
+    expect(act("edit", "secrets/prod.key", edit)).toBe("deny")
+    const task = Permission.withSession(build({ task: { "*": "allow", general: "deny" } }), MANUAL)
+    expect(act("task", "explore", task)).toBe("ask")
+    expect(act("task", "general", task)).toBe("deny")
+    const web = Permission.withSession(build({ webfetch: { "*": "allow", "*evil.example*": "deny" } }), MANUAL)
+    expect(act("webfetch", "https://example.com/", web)).toBe("ask")
+    expect(act("webfetch", "https://evil.example/x", web)).toBe("deny")
+  })
+
+  test("the order of the keys and wildcards that match everything make no difference", () => {
+    for (const bash of [
+      { "rm -rf *": "deny", "*": "allow" },
+      { "rm -rf *": "deny", "**": "allow" },
+      { "rm -rf *": "deny", "?*": "allow" },
+      { "*": "deny", "**": "allow" },
+      { "*": "allow", "rm -rf *": "deny", "git *": "allow" },
+    ] as const) {
+      const rules = Permission.withSession(build({ bash }), MANUAL)
+      expect({ bash, npm: act("bash", "npm install", rules), git: act("bash", "git push", rules) }).toEqual({
+        bash,
+        npm: "ask",
+        git: "ask",
+      })
+    }
+    // a wildcard permission name in the config is cut down to the tool as well
+    const named = Permission.withSession(build({ "ba*": { "**": "allow", "rm *": "deny" } }), MANUAL)
+    expect(act("bash", "npm install", named)).toBe("ask")
+    expect(act("bash", "rm x", named)).toBe("deny")
+  })
+
+  test("a plain allow, and a narrow deny without a broad allow, still ask as before", () => {
+    expect(act("bash", "npm install", Permission.withSession(build({ bash: "allow" }), MANUAL))).toBe("ask")
+    const deny = Permission.withSession(build({ bash: { "rm -rf *": "deny" } }), MANUAL)
+    expect(act("bash", "npm install", deny)).toBe("ask")
+    expect(act("bash", "rm -rf build", deny)).toBe("deny")
+  })
+
+  test("the web search switch turns the web tools off next to a narrow deny in the config", () => {
+    const off: PermissionV1.Ruleset = [
+      { permission: "destructive", pattern: "*", action: "ask" },
+      { permission: "websearch", pattern: "*", action: "deny" },
+      { permission: "webfetch", pattern: "*", action: "deny" },
+    ]
+    const agent = build({
+      webfetch: { "*": "allow", "*evil.example*": "deny" },
+      websearch: { "*": "allow", "*casino*": "deny" },
+    })
+    const rules = Permission.withSession(agent, off)
+    expect(act("webfetch", "https://example.com/", rules)).toBe("deny")
+    expect(act("websearch", "weather", rules)).toBe("deny")
+    expect([...Permission.disabled(["webfetch", "websearch", "bash"], rules)].toSorted()).toEqual(["webfetch", "websearch"])
+    // the same as with no web rules in the config at all
+    expect([...Permission.disabled(["webfetch", "websearch", "bash"], Permission.withSession(build({}), off))].toSorted()).toEqual([
+      "webfetch",
+      "websearch",
+    ])
+  })
+
+  test("a tool is left out only when every call to it is denied", () => {
+    const rules: PermissionV1.Ruleset = [
+      { permission: "*", pattern: "*", action: "allow" },
+      { permission: "edit", pattern: "*", action: "deny" },
+      { permission: "edit", pattern: "plans/*.md", action: "allow" },
+      { permission: "webfetch", pattern: "*", action: "deny" },
+      { permission: "webfetch", pattern: "*evil*", action: "deny" },
+      { permission: "bash", pattern: "*", action: "deny" },
+      { permission: "bash", pattern: "ls", action: "ask" },
+      { permission: "grep", pattern: "secrets/*", action: "deny" },
+    ]
+    expect([...Permission.disabled(["edit", "write", "webfetch", "bash", "grep", "read"], rules)]).toEqual(["webfetch"])
+  })
 })
 
 it.instance(

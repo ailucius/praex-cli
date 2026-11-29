@@ -304,6 +304,14 @@ export function merge(...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule[] 
 // lost the same way). A rule that opens a permission inside a wildcard deny the agent keeps now goes back too, in the
 // agent's order, followed by the session's rules narrowed to what it opens: inside the opening a mode's ask, the web
 // search switch and auto mode's allow apply as they do for any agent; outside it the agent's deny stays the last word.
+//
+// 29 Nov (audit 14 P1-CLI-NEW-01): the agent's allow and ask rules of a permission it limits used to go back after
+// the session's as they were. A config with a broad allow and a narrow deny on one tool (bash: { "*": "allow",
+// "rm -rf *": "deny" }, from the user's own config or a project's praex.json) therefore put "*": allow after manual
+// mode's ask, and the tool ran with no prompt in manual mode; a session deny (the web search switch) was lost the same
+// way. Every non-deny rule that goes back is now followed by the session's rules cut down to it, the same as a rule
+// that opens a wildcard deny: inside it the mode decides (manual asks, auto allows), and only the agent's denies are
+// the last word. So the plan agent asks before writing its plan file in manual mode, and still writes it in auto.
 export function withSession(agent: PermissionV1.Ruleset, session: PermissionV1.Ruleset = []): PermissionV1.Rule[] {
   if (!session.length) return [...agent]
   const limited = new Set<string>()
@@ -318,17 +326,24 @@ export function withSession(agent: PermissionV1.Ruleset, session: PermissionV1.R
     ...agent,
     ...session,
     ...agent.flatMap((rule, i): PermissionV1.Rule[] => {
-      if (limited.has(rule.permission)) return [rule]
-      const opens = agent
-        .slice(0, i)
-        .some(
-          (earlier) =>
-            earlier.action === "deny" &&
-            limited.has(earlier.permission) &&
-            Wildcard.match(rule.permission, earlier.permission),
-        )
+      const opens =
+        limited.has(rule.permission) ||
+        agent
+          .slice(0, i)
+          .some(
+            (earlier) =>
+              earlier.action === "deny" &&
+              limited.has(earlier.permission) &&
+              Wildcard.match(rule.permission, earlier.permission),
+          )
       if (!opens) return []
       if (rule.action === "deny") return [rule]
+      // a later "*" deny of the same permission overrides this rule and whatever would follow it, so it stays out
+      // (the defaults' "*": allow in front of Chat's "*": deny would only repeat the session's rules)
+      const overridden = agent
+        .slice(i + 1)
+        .some((later) => later.permission === rule.permission && later.pattern === "*" && later.action === "deny")
+      if (overridden) return []
       return [rule, ...session.flatMap((own) => within(own, rule))]
     }),
   ]
@@ -354,13 +369,17 @@ function within(rule: PermissionV1.Rule, opening: PermissionV1.Rule): Permission
   return [{ ...rule, permission, pattern }]
 }
 
+// A tool is left out when every call to it is denied: its last "*" rule is a deny and only denies come after it.
+// 29 Nov (audit 14 P1-CLI-NEW-01): only the very last rule used to count, so a narrow deny from the config after a
+// session's "*" deny (the web search switch next to webfetch: { "*evil*": "deny" }) kept a switched-off tool listed.
 export function disabled(tools: string[], ruleset: PermissionV1.Ruleset): Set<string> {
   const edits = ["edit", "write", "apply_patch"]
   return new Set(
     tools.filter((tool) => {
       const permission = edits.includes(tool) ? "edit" : tool
-      const rule = ruleset.findLast((rule) => Wildcard.match(permission, rule.permission))
-      return rule?.pattern === "*" && rule.action === "deny"
+      const rules = ruleset.filter((rule) => Wildcard.match(permission, rule.permission))
+      const last = rules.findLastIndex((rule) => rule.pattern === "*")
+      return last >= 0 && rules.slice(last).every((rule) => rule.action === "deny")
     }),
   )
 }
