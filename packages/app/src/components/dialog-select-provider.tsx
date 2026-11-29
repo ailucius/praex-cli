@@ -8,10 +8,13 @@ import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { DialogConnectProvider } from "./dialog-connect-provider"
 import { useLanguage } from "@/context/language"
 import { DialogCustomProvider } from "./dialog-custom-provider"
+import { byokProviders, showRecommended } from "@/pages/home-onboarding"
 
 const CUSTOM_ID = "_custom"
 
-export const DialogSelectProvider: Component = () => {
+// 29 Nov: `byok` is the first-run "Use my own model key" path. Praex is the other button on that screen, so it
+// is left out here and nothing is tagged Recommended; back navigation from the next dialogs keeps the flag.
+export const DialogSelectProvider: Component<{ byok?: boolean }> = (props) => {
   const dialog = useDialog()
   const providers = useProviders()
   const language = useLanguage()
@@ -26,7 +29,7 @@ export const DialogSelectProvider: Component = () => {
   }
 
   return (
-    <Dialog title={language.t("command.provider.connect")} transition>
+    <Dialog title={language.t(props.byok ? "dialog.provider.byok.title" : "command.provider.connect")} transition>
       <List
         class="px-3"
         search={{ placeholder: language.t("dialog.provider.search.placeholder"), autofocus: true }}
@@ -35,7 +38,8 @@ export const DialogSelectProvider: Component = () => {
         key={(x) => x?.id}
         items={() => {
           language.locale()
-          return [{ id: CUSTOM_ID, name: customLabel() }, ...providers.all().values()]
+          const all = [...providers.all().values()]
+          return [{ id: CUSTOM_ID, name: customLabel() }, ...(props.byok ? byokProviders(all) : all)]
         }}
         filterKeys={["id", "name"]}
         groupBy={(x) => (popularProviders.includes(x.id) ? popularGroup() : otherGroup())}
@@ -55,10 +59,10 @@ export const DialogSelectProvider: Component = () => {
         onSelect={(x) => {
           if (!x) return
           if (x.id === CUSTOM_ID) {
-            dialog.show(() => <DialogCustomProvider back="providers" />)
+            dialog.show(() => <DialogCustomProvider back="providers" byok={props.byok} />)
             return
           }
-          dialog.show(() => <DialogConnectProvider provider={x.id} />)
+          dialog.show(() => <DialogConnectProvider provider={x.id} byok={props.byok} />)
         }}
       >
         {(i) => (
@@ -68,7 +72,7 @@ export const DialogSelectProvider: Component = () => {
             <Show when={i.id === CUSTOM_ID}>
               <Tag>{language.t("settings.providers.tag.custom")}</Tag>
             </Show>
-            <Show when={i.id === "praex-cloud"}>
+            <Show when={showRecommended(i.id, props.byok)}>
               <Tag>{language.t("dialog.provider.tag.recommended")}</Tag>
             </Show>
             <Show when={note(i.id)}>{(value) => <div class="text-14-regular text-text-weak">{value()}</div>}</Show>

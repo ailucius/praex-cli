@@ -680,6 +680,10 @@ export const dict = {
   "home.welcome.signIn": "Sign in with Google",
 
   "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.finish.title": "Finish setup",
+  "home.welcome.finish.description": "No model is connected yet. Sign in to Praex or add your own model key to start chatting.",
+  "home.welcome.finish.later": "Not now",
+  "dialog.provider.byok.title": "Use your own model key",
 
   "praex.account.plan": "{{plan}} plan",
   "praex.account.left": "{{percent}}% of today's allowance left",

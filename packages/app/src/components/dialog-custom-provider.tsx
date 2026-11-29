@@ -17,6 +17,8 @@ import { DialogSelectProvider } from "./dialog-select-provider"
 
 type Props = {
   back?: "providers" | "close"
+  /** The first-run own-key path; going back keeps Praex out of the list. */
+  byok?: boolean
 }
 
 export function DialogCustomProvider(props: Props) {
@@ -40,7 +42,7 @@ export function DialogCustomProvider(props: Props) {
       dialog.close()
       return
     }
-    dialog.show(() => <DialogSelectProvider />)
+    dialog.show(() => <DialogSelectProvider byok={props.byok} />)
   }
 
   const addModel = () => {
