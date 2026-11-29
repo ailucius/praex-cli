@@ -1,4 +1,6 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
+import { Permission } from "../../src/permission"
 import { afterEach, describe, expect } from "bun:test"
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -1007,5 +1009,75 @@ describe("session HttpApi", () => {
         })
       }),
     { git: true, config: { formatter: false, lsp: false } },
+  )
+
+  // 29 Nov (audit 14 P1-CLI-01): the TUI and the Remote Control tunnel switch modes with PATCH /session/:id, and the
+  // update used to add the new mode's rules after the old ones: auto's "*": allow stayed on a session switched back
+  // to manual. The config asks for one MCP server's tools, as a user would set it; manual mode itself asks for edits,
+  // shell commands, subagents and the web tools only.
+  it.instance(
+    "a mode change replaces the earlier mode's rules, so manual after auto is a fresh manual session",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const headers = { "x-opencode-directory": test.directory, "content-type": "application/json" }
+        const create = () =>
+          requestJson<Session.Info>(SessionPaths.create, { method: "POST", headers, body: JSON.stringify({ title: "mode" }) })
+        const update = (sessionID: string, permission: unknown) =>
+          requestJson<Session.Info>(pathFor(SessionPaths.update, { sessionID }), {
+            method: "PATCH",
+            headers,
+            body: JSON.stringify({ permission }),
+          })
+        const setMode = (sessionID: string, mode: "manual" | "auto") => update(sessionID, PERMISSION_MODE_RULES[mode])
+
+        const fresh = yield* setMode((yield* create()).id, "manual")
+        const toggled = (yield* create()).id
+        yield* setMode(toggled, "auto")
+        const back = yield* setMode(toggled, "manual")
+        expect(back.permission).toEqual(fresh.permission)
+        expect(back.permission).toEqual(PERMISSION_MODE_RULES.manual)
+
+        const agents = yield* requestJson<Array<{ name: string; permission: PermissionV1.Ruleset }>>("/agent", { headers })
+        const build = agents.find((agent) => agent.name === "build")!.permission
+        const act = (rules: PermissionV1.Ruleset, permission: string, pattern: string) =>
+          Permission.evaluate(permission, pattern, Permission.withSession(build, rules)).action
+        for (const [permission, pattern] of [
+          ["external_directory", "/home/someone/.ssh/*"],
+          ["read", path.join(test.directory, ".env")],
+          ["github_create_issue", "*"],
+          ["bash", "npm install"],
+          ["edit", "src/a.ts"],
+        ] as const) {
+          expect({ permission, fresh: act(fresh.permission ?? [], permission, pattern) }).toEqual({ permission, fresh: "ask" })
+          expect({ permission, toggled: act(back.permission ?? [], permission, pattern) }).toEqual({ permission, toggled: "ask" })
+        }
+        // auto mode itself is unchanged: everything but the guard's list runs
+        const auto = yield* setMode(toggled, "auto")
+        expect(auto.permission).toEqual(PERMISSION_MODE_RULES.auto)
+        expect(act(auto.permission ?? [], "github_create_issue", "*")).toBe("allow")
+
+        // the rule list does not grow with toggles
+        let last = auto
+        for (let i = 0; i < 10; i++) last = yield* setMode(toggled, i % 2 ? "auto" : "manual")
+        expect(last.permission).toEqual(PERMISSION_MODE_RULES.auto)
+        last = yield* setMode(toggled, "manual")
+        expect(last.permission).toEqual(fresh.permission)
+
+        // rules that are not a mode's stay, and an update that is not a mode is added after them as before
+        const switchOff = [{ permission: "webfetch", pattern: "*", action: "deny" }]
+        const withDeny = yield* update(toggled, switchOff)
+        expect(withDeny.permission).toEqual([...PERMISSION_MODE_RULES.manual, ...switchOff])
+        expect((yield* setMode(toggled, "auto")).permission).toEqual([...switchOff, ...PERMISSION_MODE_RULES.auto])
+        expect((yield* setMode(toggled, "manual")).permission).toEqual([...switchOff, ...PERMISSION_MODE_RULES.manual])
+        // a session the desktop app created with the guard rule ends with one guard rule, not two
+        const desktop = yield* requestJson<Session.Info>(SessionPaths.create, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ permission: [{ permission: "destructive", pattern: "*", action: "ask" }] }),
+        })
+        expect((yield* setMode(desktop.id, "manual")).permission).toEqual(PERMISSION_MODE_RULES.manual)
+      }),
+    { git: true, config: { formatter: false, lsp: false, permission: { "github_*": "ask" } } },
   )
 })

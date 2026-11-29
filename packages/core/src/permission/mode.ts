@@ -32,6 +32,31 @@ export const PERMISSION_MODE_RULES = {
   auto: [{ permission: "*", pattern: "*", action: "allow" as const }, GUARD],
 }
 
+type Rule = { permission: string; pattern: string; action: string }
+const same = (a: Rule, b: Rule) => a.permission === b.permission && a.pattern === b.pattern && a.action === b.action
+const MODE_RULES: readonly Rule[] = [...PERMISSION_MODE_RULES.manual, ...PERMISSION_MODE_RULES.auto]
+
+/** True when `rules` is exactly one mode's rules, as the TUI and the Remote Control tunnel send them. */
+export function isPermissionModeRules(rules: readonly Rule[]): boolean {
+  return Object.values(PERMISSION_MODE_RULES).some(
+    (mode) => mode.length === rules.length && mode.every((rule, i) => same(rule, rules[i])),
+  )
+}
+
+/**
+ * A session's rules after an update that sends `next` (PATCH /session/:id).
+ * 29 Nov (audit 14 P1-CLI-01): an update used to add its rules after the session's own, so switching to auto and
+ * back to manual left auto's "*": allow on the session: manual's asks cover only a few tools, and reads outside the
+ * project, .env reads and MCP tools then ran without asking. Every switch also added the mode's rules again. When
+ * `next` is a mode's rules, the rules of every mode are taken out first, so a mode replaces the one before it and a
+ * session in manual mode carries exactly what a new manual session carries. Other rules (the web search switch's
+ * denies, a subagent's denies) stay where they are, and any other update adds its rules after them as before.
+ */
+export function withPermissionUpdate<R extends Rule>(current: readonly R[], next: readonly R[]): R[] {
+  if (!isPermissionModeRules(next)) return [...current, ...next]
+  return [...current.filter((rule) => !MODE_RULES.some((own) => same(own, rule))), ...next]
+}
+
 // A stored mode from kv.json: anything but "auto" (missing, old or hand-edited values) is manual.
 export function permissionModeOf(value: unknown): PermissionMode {
   return value === "auto" ? "auto" : "manual"
