@@ -28,18 +28,25 @@ jobs:
       fail-fast: false
       matrix:
         settings:
+          # smoke_app is the packaged app's executable for the smoke test. electron-builder names
+          # the folder <platform><-arch unless x64>, plus "-unpacked" except on macOS; the
+          # executable is the product name ("Praex"), on Linux linux.executableName (the app id).
           - host: ubuntu-24.04
             name: linux-x64
             platform_flag: --linux
+            smoke_app: dist/linux-unpacked/ai.praex.desktop
           - host: macos-15
             name: mac-arm64
             platform_flag: --mac --arm64
+            smoke_app: dist/mac-arm64/Praex.app/Contents/MacOS/Praex
           - host: macos-15-intel
             name: mac-x64
             platform_flag: --mac --x64
+            smoke_app: dist/mac/Praex.app/Contents/MacOS/Praex
           - host: windows-2025
             name: win-x64
             platform_flag: --win
+            smoke_app: dist/win-unpacked/Praex.exe
     runs-on: ${{ matrix.settings.host }}
     timeout-minutes: 60
     env:
@@ -61,9 +68,10 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install rpm tooling (Linux)
+      # rpm builds the .rpm target; xvfb gives the smoke test a display to open the app on.
+      - name: Install rpm tooling and a virtual display (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm xvfb xauth
 
       - name: Fetch the Electron runtime
         # bun does not run electron's postinstall (not in trustedDependencies), so the
@@ -88,12 +96,30 @@ jobs:
         working-directory: packages/desktop
         run: npx electron-builder ${{ matrix.settings.platform_flag }} --publish never --config electron-builder.config.ts
 
+      # Starts the packaged app and checks it over the DevTools protocol (scripts/smoke.mjs): the
+      # Electron major, the first screen, the preload API, the sidecar, no console errors. macOS
+      # and Windows are not tested by hand, so a failing smoke test fails the job. The artifacts
+      # are still uploaded below, so a failing build can be inspected.
+      - name: Smoke test the packaged app
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          SMOKE_APP: ${{ matrix.settings.smoke_app }}
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run --auto-servernum node scripts/smoke.mjs "$SMOKE_APP"
+          else
+            node scripts/smoke.mjs "$SMOKE_APP"
+          fi
+
       - name: List artifacts
+        if: ${{ !cancelled() }}
         working-directory: packages/desktop/dist
         shell: bash
         run: ls -la
 
       - name: Upload artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: praex-desktop-${{ matrix.settings.name }}
