@@ -1,20 +1,23 @@
 import { MainLogger } from "electron-log"
 import log from "electron-log/main.js"
 import { app, crashReporter, netLog, shell } from "electron"
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { ZipWriter, BlobWriter, BlobReader } from "@zip.js/zip.js"
 import { dirname, join } from "node:path"
 import { homedir } from "node:os"
+import { createNetLog } from "./net-log"
 
 const MAX_LOG_AGE_DAYS = 7
 const TAIL_LINES = 1000
 const EXPORT_WINDOW = 24 * 60 * 60 * 1000
 const MAX_EXPORT_FILE_SIZE = 50 * 1024 * 1024
 const NET_LOG_SIZE = 20 * 1024 * 1024
+const NET_LOG_CHECK = 60 * 1000
 
 let root = ""
 let run = ""
 let netLogPath: string | undefined
+let netLogCap: NodeJS.Timeout | undefined
 
 let logger: MainLogger
 export const getLogger = () => logger
@@ -41,11 +44,27 @@ export function initCrashReporter() {
   write("crash", "crash reporter started", { path: dir })
 }
 
+const appNetLog = createNetLog({
+  netLog,
+  limit: NET_LOG_SIZE,
+  size: (path) => (existsSync(path) ? statSync(path).size : undefined),
+  rename: renameSync,
+  log: (message, extra, level) => write("network", message, extra, level),
+})
+
 export async function startNetLog() {
   if (netLog.currentlyLogging) return
   netLogPath = join(run, "network.netlog")
-  await netLog.startLogging(netLogPath, { captureMode: "default", maxFileSize: NET_LOG_SIZE })
-  write("network", "net log started", { path: netLogPath })
+  await appNetLog.start(netLogPath)
+  if (netLogCap) return
+  netLogCap = setInterval(
+    () =>
+      void appNetLog
+        .cap()
+        .catch((error) => write("network", "failed to cap net log", { error: String(error) }, "warn")),
+    NET_LOG_CHECK,
+  )
+  netLogCap.unref()
 }
 
 export async function exportDebugLogs() {
@@ -154,9 +173,7 @@ function serverLogRoots() {
   const xdgData = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
   const userData = app.getPath("userData")
   return [
-    ...new Set(
-      ["praex", "opencode"].flatMap((name) => [join(xdgData, name, "log"), join(userData, name, "log")]),
-    ),
+    ...new Set(["praex", "opencode"].flatMap((name) => [join(xdgData, name, "log"), join(userData, name, "log")])),
   ]
 }
 

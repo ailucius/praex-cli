@@ -15,7 +15,7 @@ import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
 import { CHANNEL } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
-import { forwardInitializationFailure } from "./initialization"
+import { forwardInitializationFailure, optionalStartupStep } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { createMenu } from "./menu"
@@ -283,16 +283,16 @@ const main = Effect.gen(function* () {
     recordFatalRendererError: (error) => writeLog("renderer", "fatal renderer error", { ...error }, "error"),
   })
   registerWslIpcHandlers(wslServers)
-  void updater.start()
+  // Not awaited and never fatal: a failed check ends in the updater's own error state.
+  void updater.start().catch((error) => logger.warn("update check could not start", error))
   const updateTimer = setInterval(() => void updater.check(), 10 * 60 * 1000)
   updateTimer.unref()
   app.once("will-quit", () => clearInterval(updateTimer))
-  yield* Effect.promise(() => startNetLog()).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        logger.warn("failed to start net log", error)
-      }),
-    ),
+  // The net log is diagnostics only. Its start is refused on macOS under Electron 45 (net-log.ts
+  // falls back), and whatever else goes wrong with it must not keep the app from starting.
+  yield* optionalStartupStep(
+    () => startNetLog(),
+    (error) => logger.warn("failed to start net log", error),
   )
 
   const port = yield* Effect.gen(function* () {
@@ -396,9 +396,13 @@ function startupFailed(error: unknown) {
     logger?.error("startup failed", detail)
   } catch {}
   if (mainWindow) return
-  try {
-    dialog.showErrorBox("Praex could not start", error instanceof Error ? error.message : String(error))
-  } catch {}
+  // The box is modal: it holds the main thread until someone clicks it. Under the smoke test
+  // (scripts/smoke.mjs sets PRAEX_SMOKE) nobody can, so there the failure is the exit code.
+  if (process.env.PRAEX_SMOKE !== "1") {
+    try {
+      dialog.showErrorBox("Praex could not start", error instanceof Error ? error.message : String(error))
+    } catch {}
+  }
   app.exit(1)
 }
 
