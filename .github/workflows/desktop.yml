@@ -99,12 +99,16 @@ jobs:
       # Starts the packaged app and checks it over the DevTools protocol (scripts/smoke.mjs): the
       # Electron major, the first screen, the preload API, the sidecar, no console errors. macOS
       # and Windows are not tested by hand, so a failing smoke test fails the job. The artifacts
-      # are still uploaded below, so a failing build can be inspected.
+      # are still uploaded below, so a failing build can be inspected. The script ends itself after
+      # 4 minutes at most and stops the app's process tree; the step timeout is a second net.
       - name: Smoke test the packaged app
         working-directory: packages/desktop
         shell: bash
+        timeout-minutes: 8
         env:
           SMOKE_APP: ${{ matrix.settings.smoke_app }}
+          # macOS: on a failed check the script saves what is on the screen (uploaded below)
+          SMOKE_SCREENSHOT: dist/smoke-failure.png
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run --auto-servernum node scripts/smoke.mjs "$SMOKE_APP"
@@ -133,3 +137,4 @@ jobs:
             packages/desktop/dist/*.exe
             packages/desktop/dist/*.blockmap
             packages/desktop/dist/latest*.yml
+            packages/desktop/dist/smoke-failure.png
