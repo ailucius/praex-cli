@@ -1,7 +1,18 @@
 import { execFile } from "node:child_process"
 import { stat } from "node:fs/promises"
 import { basename } from "node:path"
-import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, screen, shell } from "electron"
+import {
+  app,
+  BrowserWindow,
+  Notification,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  ipcMain,
+  nativeImage,
+  screen,
+  shell,
+} from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 
@@ -220,12 +231,20 @@ export function registerIpcHandlers(deps: Deps) {
     }
   })
 
-  ipc.handle("read-clipboard-image", () => {
-    const image = clipboard.readImage()
-    if (image.isEmpty()) return null
-    const buffer = image.toPNG().buffer
-    const size = image.getSize()
-    return { buffer, width: size.width, height: size.height }
+  // Electron 44 removed clipboard.readImage(): the clipboard is read as MIME-keyed items now.
+  // The renderer still gets a PNG, whatever image type was on the clipboard.
+  ipc.handle("read-clipboard-image", async () => {
+    const items = await clipboard.read()
+    for (const type of ["image/png", "image/jpeg"] as const) {
+      const item = items.find((entry) => entry.types.includes(type))
+      if (!item) continue
+      const blob = await item.getType(type)
+      const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
+      if (image.isEmpty()) continue
+      const size = image.getSize()
+      return { buffer: image.toPNG().buffer, width: size.width, height: size.height }
+    }
+    return null
   })
 
   ipc.on("show-notification", (_event: IpcMainEvent, title: string, body?: string) => {
