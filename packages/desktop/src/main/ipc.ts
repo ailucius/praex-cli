@@ -20,6 +20,7 @@ import type { FatalRendererError, ServerReadyData, TitlebarTheme } from "../prel
 import { runDesktopMenuAction } from "./desktop-menu-actions"
 import { assertAttachmentBudget, createPickedFileAuthorizations } from "./attachment-picker"
 import { planOpenPath, safeExternalUrl } from "./external"
+import { createFolderPickerStart } from "./folder-picker"
 import { guardIpc } from "./ipc-trust"
 import { write as writeLog } from "./logging"
 import { getStore } from "./store"
@@ -33,6 +34,7 @@ const pickerFilters = (ext?: string[]) => {
 }
 
 const pickedFiles = createPickedFileAuthorizations()
+const folderPickerStart = createFolderPickerStart(() => app.getPath("home"))
 
 type Deps = {
   killSidecar: () => Promise<void> | void
@@ -127,9 +129,10 @@ export function registerIpcHandlers(deps: Deps) {
       const result = await dialog.showOpenDialog({
         properties: ["openDirectory", ...(opts?.multiple ? ["multiSelections" as const] : []), "createDirectory"],
         title: opts?.title ?? "Choose a folder",
-        defaultPath: opts?.defaultPath,
+        defaultPath: folderPickerStart.path(opts?.defaultPath),
       })
       if (result.canceled) return null
+      folderPickerStart.picked(result.filePaths)
       return opts?.multiple ? result.filePaths : result.filePaths[0]
     },
   )
