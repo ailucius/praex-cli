@@ -77,6 +77,11 @@ const getBase = (appId: string): Configuration => ({
     : [],
   mac: {
     category: "public.app-category.developer-tools",
+    // Electron 44 and newer need macOS 13. This goes into Info.plist (LSMinimumSystemVersion), so
+    // an older Mac says the app needs macOS 13 instead of failing to start. It is not written to
+    // latest-mac.yml: electron-updater compares its minimumSystemVersion with the Darwin kernel
+    // version (22.0.0 for macOS 13), and that line has to be added when the manifest is published.
+    minimumSystemVersion: "13.0",
     icon: `resources/icons/icon.icns`,
     identity: macCert ? undefined : "-",
     hardenedRuntime: macCert,

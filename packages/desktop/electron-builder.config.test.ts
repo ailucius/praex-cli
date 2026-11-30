@@ -35,6 +35,11 @@ test("prod updates come from praex.ai static files, never GitHub", async () => {
   expect(config.deb?.fpm).toBeUndefined()
 })
 
+test("macOS builds declare the macOS 13 minimum that Electron 44 and newer need", async () => {
+  const config = await load("prod", "macmin")
+  expect(config.mac?.minimumSystemVersion).toBe("13.0")
+})
+
 test("dev builds never publish", async () => {
   const config = await load("dev", "nopublish")
   expect(config.publish).toBeUndefined()
