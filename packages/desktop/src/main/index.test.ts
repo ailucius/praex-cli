@@ -21,6 +21,23 @@ describe("optional start-up steps", () => {
     expect(seen).toEqual([refused])
   })
 
+  test("an optional step that never finishes is given up after its limit", async () => {
+    const seen: unknown[] = []
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        yield* optionalStartupStep(
+          () => new Promise(() => {}),
+          (error) => seen.push(error),
+          20,
+        )
+        return "window created"
+      }),
+    )
+
+    expect(Exit.isSuccess(exit) && exit.value).toBe("window created")
+    expect(seen).toHaveLength(1)
+  })
+
   test("Effect.promise with a catch does not do that: the rejection ends the pipeline", async () => {
     // What start-up did before: on macOS under Electron 45 the net log start rejected, the catch
     // never ran, and the app ended in its "could not start" box.
