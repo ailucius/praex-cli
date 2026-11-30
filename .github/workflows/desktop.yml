@@ -109,6 +109,8 @@ jobs:
           SMOKE_APP: ${{ matrix.settings.smoke_app }}
           # macOS: on a failed check the script saves what is on the screen (uploaded below)
           SMOKE_SCREENSHOT: dist/smoke-failure.png
+          # keep the app's start-up lines in the job log of a passing run too
+          SMOKE_SHOW_OUTPUT: "1"
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run --auto-servernum node scripts/smoke.mjs "$SMOKE_APP"

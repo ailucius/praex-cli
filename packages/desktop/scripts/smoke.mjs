@@ -22,6 +22,7 @@
 // SMOKE_TIMEOUT_MS       how long the app gets to come up (default 120000)
 // SMOKE_HARD_TIMEOUT_MS  hard deadline for the whole run (default 240000)
 // SMOKE_SCREENSHOT       macOS: where to save a screenshot of the screen when a check fails
+// SMOKE_SHOW_OUTPUT      "1": print what the app wrote even when every check passed
 
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
@@ -88,7 +89,8 @@ const port = await new Promise((done, fail) => {
 })
 
 const home = process.platform === "linux" ? mkdtempSync(join(tmpdir(), "praex-smoke-")) : undefined
-const env = { ...process.env }
+// PRAEX_SMOKE: a start-up failure exits with an error instead of opening a modal box (main/index.ts)
+const env = { ...process.env, PRAEX_SMOKE: "1" }
 if (home) {
   env.HOME = home
   for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) delete env[name]
@@ -209,6 +211,11 @@ const logFiles = () =>
     )
     .filter((file) => statSync(file).size > 0)
 
+const printOutput = () => {
+  console.log(`last ${output.length} lines the app wrote to stdout and stderr:`)
+  for (const line of output) console.log(`     ${short(redact(line), 300)}`)
+}
+
 const diagnostics = async () => {
   console.log("--- diagnostics")
   const targets = await getJson("/json/list")
@@ -223,8 +230,7 @@ const diagnostics = async () => {
         : `DevTools /json/list: no answer in ${REQUEST_MS / 1000} s. The app's main process is running but not serving DevTools requests.`,
     )
 
-  console.log(`last ${output.length} lines the app wrote to stdout and stderr:`)
-  for (const line of output) console.log(`     ${short(redact(line), 300)}`)
+  printOutput()
 
   const files = logFiles()
   if (files.length === 0)
@@ -292,6 +298,7 @@ const finish = (reason) =>
     for (const id of CHECKS) if (!results.has(id)) report(id, false, `not checked: ${reason}`)
     const failed = [...results.values()].filter((ok) => !ok).length
     if (failed > 0) await diagnostics().catch((error) => console.log(`diagnostics failed: ${short(error)}`))
+    if (failed === 0 && process.env.SMOKE_SHOW_OUTPUT === "1") printOutput()
     await stop()
     console.log(
       `smoke: ${results.size - failed} passed, ${failed} failed in ${Math.round((Date.now() - started) / 1000)} s`,
