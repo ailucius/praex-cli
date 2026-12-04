@@ -43,12 +43,13 @@ describe("plugin.openai.ws", () => {
   test("surfaces websocket upgrade rejection messages", async () => {
     await using server = await createRejectingWebSocketServer(() => {})
 
+    // Under Bun, "ws" is Bun's built-in module. Older Bun said "Expected 101 status code" here; 1.4.5 names the status.
     await expect(
       OpenAIWebSocket.connectResponsesWebSocket({
         url: server.wsUrl,
         headers: {},
       }),
-    ).rejects.toThrow("Expected 101 status code")
+    ).rejects.toThrow("Unexpected server response: 401")
   })
 
   test("enforces websocket send idle timeout", async () => {
