@@ -55,7 +55,7 @@ export function nudgeReason(finish: string | undefined, text: string): NudgeReas
 // finished-but-wrong answers; that agent asks the model to confirm completion once more before grading. A
 // headless run (`praex run`, nobody watching) now gets one hidden check at the end of a turn that used tools.
 export const VERIFY_TEXT =
-  "Before you finish, check your work against the original request. Re-read it and list each requirement (file paths, names, formats, values, commands the user will run, things that must keep running). Verify each one with your tools against the real files and outputs, and run the code or tests again if you changed anything. Fix whatever does not match. Then reply with a short summary of what you checked."
+  "Before you finish, check your work against the original request. Re-read it and list each requirement (file paths, names, formats, values, commands the user will run, things that must keep running). Verify each one with your tools against the real files and outputs, and run the code or tests again if you changed anything. Fix whatever does not match. Then write your final reply to the user, not a report of this check: open with the result in one sentence (what works now and the command that showed it), then the catch if there is one (an assumption, a risk, something left over), then anything you did not do. A few lines at most."
 
 export const isHeadless = () => process.env.PRAEX_HEADLESS === "1"
 
