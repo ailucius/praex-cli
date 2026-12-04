@@ -42,23 +42,25 @@ export const layer = Layer.effect(
 
     const update = Effect.fn("Todo.update")(function* (input: { sessionID: SessionID; todos: Info[] }) {
       yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.delete(TodoTable).where(eq(TodoTable.session_id, input.sessionID)).run()
-            if (input.todos.length === 0) return
-            yield* tx
-              .insert(TodoTable)
-              .values(
-                input.todos.map((todo, position) => ({
-                  session_id: input.sessionID,
-                  content: todo.content,
-                  status: todo.status,
-                  priority: todo.priority,
-                  position,
-                })),
-              )
-              .run()
-          }),
+        .transaction(
+          (tx) =>
+            Effect.gen(function* () {
+              yield* tx.delete(TodoTable).where(eq(TodoTable.session_id, input.sessionID)).run()
+              if (input.todos.length === 0) return
+              yield* tx
+                .insert(TodoTable)
+                .values(
+                  input.todos.map((todo, position) => ({
+                    session_id: input.sessionID,
+                    content: todo.content,
+                    status: todo.status,
+                    priority: todo.priority,
+                    position,
+                  })),
+                )
+                .run()
+            }),
+          { behavior: "immediate" },
         )
         .pipe(Effect.orDie)
       yield* events.publish(Event.Updated, input)

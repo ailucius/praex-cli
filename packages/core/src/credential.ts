@@ -113,22 +113,24 @@ export const layer = Layer.effect(
           value: input.value,
         })
         yield* db
-          .transaction((tx) =>
-            Effect.gen(function* () {
-              yield* tx
-                .delete(CredentialTable)
-                .where(eq(CredentialTable.integration_id, credential.integrationID))
-                .run()
-              yield* tx
-                .insert(CredentialTable)
-                .values({
-                  id: credential.id,
-                  integration_id: credential.integrationID,
-                  label: credential.label,
-                  value: credential.value,
-                })
-                .run()
-            }),
+          .transaction(
+            (tx) =>
+              Effect.gen(function* () {
+                yield* tx
+                  .delete(CredentialTable)
+                  .where(eq(CredentialTable.integration_id, credential.integrationID))
+                  .run()
+                yield* tx
+                  .insert(CredentialTable)
+                  .values({
+                    id: credential.id,
+                    integration_id: credential.integrationID,
+                    label: credential.label,
+                    value: credential.value,
+                  })
+                  .run()
+              }),
+            { behavior: "immediate" },
           )
           .pipe(Effect.orDie)
         return credential

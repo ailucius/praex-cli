@@ -260,23 +260,26 @@ export const layer = Layer.effect(
       )
       const removed = checked.filter((item) => !item.exists).map((item) => item.directory)
       const result = yield* db
-        .transaction((tx) =>
-          Effect.all({
-            updated: Effect.forEach(discovered, (item) =>
-              directories.create(
-                {
-                  projectID: input.projectID,
-                  directory: item.directory,
-                  strategy: item.strategy,
-                  behavior: "replace",
-                },
-                tx,
+        .transaction(
+          (tx) =>
+            Effect.all({
+              updated: Effect.forEach(discovered, (item) =>
+                directories.create(
+                  {
+                    projectID: input.projectID,
+                    directory: item.directory,
+                    strategy: item.strategy,
+                    behavior: "replace",
+                  },
+                  tx,
+                ),
               ),
-            ),
-            removed: Effect.forEach(removed, (directory) =>
-              directories.remove({ projectID: input.projectID, directory }, tx),
-            ),
-          }),
+              removed: Effect.forEach(removed, (directory) =>
+                directories.remove({ projectID: input.projectID, directory }, tx),
+              ),
+            }),
+          // with something to write, wait for the write lock at the start (see database/busy.ts)
+          discovered.length + removed.length > 0 ? { behavior: "immediate" } : undefined,
         )
         .pipe(Effect.orDie)
       const changes = {

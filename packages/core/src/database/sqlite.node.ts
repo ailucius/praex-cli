@@ -13,6 +13,7 @@ import * as Client from "effect/unstable/sql/SqlClient"
 import type { Connection } from "effect/unstable/sql/SqlConnection"
 import { classifySqliteError, SqlError } from "effect/unstable/sql/SqlError"
 import * as Statement from "effect/unstable/sql/Statement"
+import { DatabaseBusy } from "./busy"
 import { Sqlite } from "./sqlite"
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name"
@@ -53,19 +54,17 @@ const make = (options: Config) =>
       ? Statement.defaultTransforms(options.transformResultNames).array
       : undefined
 
+    // `isTransaction` is missing on older Node: without it a busy statement is not asked again
+    const inTransaction = () => (native as { isTransaction?: boolean }).isTransaction ?? true
+
     const run = (query: string, params: ReadonlyArray<unknown> = []) =>
       Effect.withFiber<Array<Record<string, unknown>>, SqlError>((fiber) => {
         const statement = native.prepare(query)
         statement.setReadBigInts(Context.get(fiber.context, Client.SafeIntegers))
-        try {
-          return Effect.succeed(statement.all(...(params as SQLInputValue[])) as Array<Record<string, unknown>>)
-        } catch (cause) {
-          return Effect.fail(
-            new SqlError({
-              reason: classifySqliteError(cause, { message: "Failed to execute statement", operation: "execute" }),
-            }),
-          )
-        }
+        return DatabaseBusy.execute({
+          inTransaction,
+          run: () => statement.all(...(params as SQLInputValue[])) as Array<Record<string, unknown>>,
+        })
       })
 
     const runValues = (query: string, params: ReadonlyArray<unknown> = []) =>
@@ -73,17 +72,10 @@ const make = (options: Config) =>
         const statement = native.prepare(query)
         statement.setReadBigInts(Context.get(fiber.context, Client.SafeIntegers))
         statement.setReturnArrays(true)
-        try {
-          return Effect.succeed(
-            statement.all(...(params as SQLInputValue[])) as unknown as ReadonlyArray<ReadonlyArray<unknown>>,
-          )
-        } catch (cause) {
-          return Effect.fail(
-            new SqlError({
-              reason: classifySqliteError(cause, { message: "Failed to execute statement", operation: "execute" }),
-            }),
-          )
-        }
+        return DatabaseBusy.execute({
+          inTransaction,
+          run: () => statement.all(...(params as SQLInputValue[])) as unknown as ReadonlyArray<ReadonlyArray<unknown>>,
+        })
       })
 
     const connection = identity<SqliteConnection>({
@@ -156,7 +148,15 @@ const nativeLayer = (config: Config) =>
         open: true,
       })
       yield* Effect.addFinalizer(() => Effect.sync(() => native.close()))
-      if (config.disableWAL !== true && config.readonly !== true) native.exec("PRAGMA journal_mode = WAL;")
+      // First of all: until it is set, a statement fails at once when another process holds a lock.
+      native.exec(`PRAGMA busy_timeout = ${DatabaseBusy.TIMEOUT_MS};`)
+      // Switching a new database to WAL needs the file exclusively. Processes that create the store at the same
+      // moment get SQLITE_BUSY without a wait there, so the switch asks again.
+      if (config.disableWAL !== true && config.readonly !== true)
+        yield* DatabaseBusy.execute({
+          inTransaction: () => (native as { isTransaction?: boolean }).isTransaction ?? true,
+          run: () => native.exec("PRAGMA journal_mode = WAL;"),
+        }).pipe(Effect.orDie)
       return native
     }),
   )

@@ -84,15 +84,17 @@ export const layer = Layer.effect(
 
     const remove = Effect.fn("AccountRepo.remove")((accountID: AccountID) =>
       query(
-        db.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .update(AccountStateTable)
-              .set({ active_account_id: null, active_org_id: null })
-              .where(eq(AccountStateTable.active_account_id, accountID))
-              .run()
-            yield* tx.delete(AccountTable).where(eq(AccountTable.id, accountID)).run()
-          }),
+        db.transaction(
+          (tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(AccountStateTable)
+                .set({ active_account_id: null, active_org_id: null })
+                .where(eq(AccountStateTable.active_account_id, accountID))
+                .run()
+              yield* tx.delete(AccountTable).where(eq(AccountTable.id, accountID)).run()
+            }),
+          { behavior: "immediate" },
         ),
       ).pipe(Effect.asVoid),
     )
@@ -123,33 +125,35 @@ export const layer = Layer.effect(
 
     const persistAccount = Effect.fn("AccountRepo.persistAccount")((input) =>
       query(
-        db.transaction((tx) =>
-          Effect.gen(function* () {
-            const url = normalizeServerUrl(input.url)
+        db.transaction(
+          (tx) =>
+            Effect.gen(function* () {
+              const url = normalizeServerUrl(input.url)
 
-            yield* tx
-              .insert(AccountTable)
-              .values({
-                id: input.id,
-                email: input.email,
-                url,
-                access_token: input.accessToken,
-                refresh_token: input.refreshToken,
-                token_expiry: input.expiry,
-              })
-              .onConflictDoUpdate({
-                target: AccountTable.id,
-                set: {
+              yield* tx
+                .insert(AccountTable)
+                .values({
+                  id: input.id,
                   email: input.email,
                   url,
                   access_token: input.accessToken,
                   refresh_token: input.refreshToken,
                   token_expiry: input.expiry,
-                },
-              })
-              .run()
-            yield* state(input.id, input.orgID)
-          }),
+                })
+                .onConflictDoUpdate({
+                  target: AccountTable.id,
+                  set: {
+                    email: input.email,
+                    url,
+                    access_token: input.accessToken,
+                    refresh_token: input.refreshToken,
+                    token_expiry: input.expiry,
+                  },
+                })
+                .run()
+              yield* state(input.id, input.orgID)
+            }),
+          { behavior: "immediate" },
         ),
       ).pipe(Effect.asVoid),
     )
