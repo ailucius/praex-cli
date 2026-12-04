@@ -27,6 +27,7 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { LLMAISDK } from "./llm/ai-sdk"
+import { ToolRepair } from "./tool-repair"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
 
@@ -301,11 +302,26 @@ const live: Layer.Layer<
                 toolName: lower,
               }
             }
+            // Another agent's tool or argument names (read_file with path, run_command with cmd): route the call
+            // to the tool that was meant, when the result has everything that tool requires.
+            const names = Object.keys(prepared.tools)
+            const fixed = ToolRepair.repair(failed.toolCall.toolName, failed.toolCall.input, names)
+            if (fixed) {
+              return {
+                ...failed.toolCall,
+                toolName: fixed.toolName,
+                input: fixed.input,
+              }
+            }
             return {
               ...failed.toolCall,
               input: JSON.stringify({
                 tool: failed.toolCall.toolName,
-                error: failed.error.message,
+                // an unknown name gets a plain sentence with the tool that was meant; bad arguments keep the
+                // validator's own message
+                error: prepared.tools[failed.toolCall.toolName]
+                  ? failed.error.message
+                  : ToolRepair.explain(failed.toolCall.toolName, names),
               }),
               toolName: "invalid",
             }

@@ -26,6 +26,11 @@ import { INTERACTIVE_INPUT_ERROR, resolveInteractiveStdin } from "./run/runtime.
 import { StartupWatch } from "./run/startup-watch"
 import { isSignedOutMessage } from "@/plugin/praex-cloud"
 
+// What the model is told when a call needs approval in a run nobody is watching.
+const HEADLESS_REFUSAL =
+  "This run is not interactive, so nobody can approve this call. Do not stop: carry on with the job another way, " +
+  "with the read, glob, grep, edit and write tools or with a plainer command."
+
 type ModelInput = Parameters<OpencodeClient["session"]["prompt"]>[0]["model"]
 
 function pick(value: string | undefined): ModelInput | undefined {
@@ -889,9 +894,11 @@ export const RunCommand = effectCmd({
                   UI.Style.TEXT_NORMAL +
                     `permission requested: ${permission.permission} (${permission.patterns.join(", ")}); auto-rejecting`,
                 )
+                // a refusal without a message ends the turn; with one the model is told why and carries on
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "reject",
+                  message: HEADLESS_REFUSAL,
                 })
               }
             }

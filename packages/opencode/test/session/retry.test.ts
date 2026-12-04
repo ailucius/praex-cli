@@ -258,6 +258,10 @@ describe("session.retry.retryable", () => {
       gateway("Some other quota answer", 429),
     ]
     for (const e of final) expect(SessionRetry.retryable(e, "praex-cloud")).toBeUndefined()
+    // the busy refusal clears when one of the user's own requests ends: retried although it names no time
+    expect(
+      SessionRetry.retryable(gateway("Too many of your requests are running at once. Let one finish first.", 429), "praex-cloud"),
+    ).toBeDefined()
     // a 429 that says when to come back (fleet restart) keeps retrying
     expect(SessionRetry.retryable(gateway("Restarting, back in a minute.", 429, { "retry-after": "60" }), "praex-cloud")).toBeDefined()
     // 5xx keeps retrying (bounded by the policy)

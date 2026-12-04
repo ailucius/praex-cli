@@ -27,6 +27,9 @@ export type GuardContext = {
   // 10-28: the system temp folders. Writing or deleting files INSIDE them is scratch work and does not stop auto mode
   // (founder: auto mode asked for /tmp/praex/validate_config.mjs); the folders themselves stay guarded.
   scratch?: readonly string[]
+  // 4 Dec: a Python virtual environment is active (the CLI was started in one, or the command activates one):
+  // `pip install` then lands in it and is ordinary work
+  venv?: boolean
 }
 
 export function scratchDirs(home = os.homedir()): string[] {
@@ -500,6 +503,55 @@ function checkChmod(args: Command, ctx: GuardContext) {
   return
 }
 
+// 4 Dec (roadmap stage 0, item 6): an install that changes the machine outside the project. Auto mode ran
+// `pip install pytest` without asking (seen on 2 Dec in manual mode as a question, which was right). Installs into
+// the project stay ordinary work: node_modules, a virtual environment (the one that is active, one the command
+// activates, or one whose own pip or python is called), a --target folder inside the project.
+function checkInstall(words: Command, ctx: GuardContext): string | undefined {
+  const head = name(words[0])
+  const args = words.slice(1)
+  const list = operands(args).map((word) => word.text)
+  const { short, long } = flags(args)
+  const local = (raw: string) =>
+    !ctx.unknownCwd && ctx.roots.some((root) => inside(path.resolve(ctx.cwd, expandHome(raw, ctx.home)), root))
+
+  // pip, pip3, pip3.12, python -m pip, uv pip --system
+  const module = args.findIndex((word) => word.text === "-m")
+  const viaPython = /^python(\d+(\.\d+)?)?$/.test(head) && module !== -1 && args[module + 1]?.text === "pip"
+  const viaUv = head === "uv" && list[0] === "pip" && long.has("--system")
+  const pip = /^pip(\d+(\.\d+)?)?$/.test(head)
+  if ((pip && list[0] === "install") || ((viaPython || viaUv) && list[1] === "install")) {
+    if (long.has("--dry-run") || long.has("--help")) return
+    if (ctx.venv && !viaUv) return
+    // .venv/bin/pip, ./venv/bin/python -m pip: the environment's own program
+    const program = words[0]!.text
+    if (program.includes("/") && local(program)) return
+    for (let i = 0; i < args.length; i++) {
+      const text = args[i]!.text
+      const named = text.match(/^--(?:target|prefix|root)=(.*)$/)
+      const value = named ? named[1]! : ["-t", "--target", "--prefix", "--root"].includes(text) ? args[i + 1]?.text : undefined
+      if (value !== undefined && local(value)) return
+    }
+    return "Installs a Python package outside the project (pip without a virtual environment)"
+  }
+
+  // npm -g, pnpm -g, bun -g, yarn global
+  const global = short.has("g") || long.has("--global") || args.some((word) => word.text === "--location=global")
+  if (["npm", "pnpm", "bun"].includes(head) && /^(install|i|add)$/.test(list[0] ?? "") && global)
+    return `Installs a package for the whole machine (${head} -g)`
+  if (head === "yarn" && list[0] === "global" && list[1] === "add") return "Installs a package for the whole machine (yarn global)"
+
+  if (head === "brew" && /^(install|reinstall)$/.test(list[0] ?? "")) return "Installs a program on this machine (brew)"
+  if (head === "pipx" && list[0] === "install") return "Installs a program on this machine (pipx)"
+  if (head === "gem" && list[0] === "install") return "Installs a package on this machine (gem)"
+  // `cargo install --path .` and `go install ./...` build the project's own programs; a crate or module from the
+  // network is the install
+  if (head === "cargo" && list[0] === "install" && !long.has("--path")) return "Installs a program on this machine (cargo install)"
+  if (head === "go" && list[0] === "install" && list.slice(1).some((item) => item.includes("@")))
+    return "Installs a program on this machine (go install)"
+  return
+}
+
 function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | undefined {
   if (depth > MAX_DEPTH) return "Runs commands nested too deeply to check"
   // what runs inside $(...), `...` and <(...) runs too
@@ -569,7 +621,7 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
   if (DISK.test(head)) return "Formats or partitions a disk"
   if (SHELLS.has(head) && args.some((word) => /[$<]\((curl|wget)\b|`(curl|wget)\b/.test(word.text)))
     return "Runs a script downloaded from the internet"
-  return
+  return checkInstall(words, ctx)
 }
 
 // Returns a one-line reason when a shell command is destructive or hard to undo.
@@ -584,6 +636,11 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
       if (DOWNLOADERS.has(head)) downloaded = true
       const reason = checkCommand(command, ctx, depth)
       if (reason) return reason
+      // "source .venv/bin/activate && pip install -r requirements.txt": later installs land in that environment
+      const first = words[1]?.text ?? ""
+      if ((head === "source" || head === ".") && /(^|\/)activate(\.(sh|fish|csh))?$/.test(first)) ctx = { ...ctx, venv: true }
+      if ((head === "conda" || head === "mamba" || head === "micromamba") && first === "activate" && words[2] && words[2].text !== "base")
+        ctx = { ...ctx, venv: true }
       // "cd ~ && rm -rf Documents": later relative paths start from the new folder
       if (head === "cd" || head === "pushd") {
         const target = operands(words.slice(1))[0]
@@ -647,7 +704,10 @@ export const evaluate = Effect.fn("Permission.guard")(function* (
   const instance = yield* InstanceRef
   if (!instance) return
   const roots = [instance.directory, ...(instance.worktree && instance.worktree !== "/" ? [instance.worktree] : [])]
-  const verdict = check(request, { cwd: instance.directory, roots, home: os.homedir(), scratch: scratchDirs() })
+  // the shell tool runs commands in the CLI's own environment: an active virtual environment is where pip installs
+  const venv =
+    Boolean(process.env.VIRTUAL_ENV) || (Boolean(process.env.CONDA_PREFIX) && process.env.CONDA_DEFAULT_ENV !== "base")
+  const verdict = check(request, { cwd: instance.directory, roots, home: os.homedir(), scratch: scratchDirs(), venv })
   if (!verdict) return
   const rule = rules.findLast((rule) => Wildcard.match(verdict.pattern, rule.pattern))
   if (!rule || rule.action === "allow") return

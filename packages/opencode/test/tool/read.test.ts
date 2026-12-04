@@ -145,6 +145,69 @@ const asks = () => {
   }
 }
 
+describe("tool.read path repair", () => {
+  it.live("reads the file when the working folder was written with slashes for its dashes", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const dir = path.join(root, "praex-next-level-2026-12", "repo-praex")
+      yield* put(path.join(dir, "calc.py"), "def mean(xs):\n    return sum(xs) / len(xs)\n")
+
+      const { items, next } = asks()
+      const wrong = path.join(root, "praex/next-level/2026-12/repo-praex/calc.py")
+      const result = yield* exec(dir, { filePath: wrong }, next)
+
+      expect(result.output).toContain("def mean(xs):")
+      expect(result.output).toContain(`Note: ${wrong} does not exist.`)
+      expect(result.output).toContain(`${full(path.join(dir, "calc.py"))} was used instead.`)
+      expect(result.output).toContain(`The working folder is ${dir}.`)
+      expect(items.find((item) => item.permission === "external_directory")).toBeUndefined()
+    }),
+  )
+
+  it.live("reads the only file of that name when a bare name is given", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      yield* put(path.join(dir, "src", "app", "calc.py"), "VALUE = 1\n")
+
+      const result = yield* exec(dir, { filePath: "calc.py" })
+      expect(result.output).toContain("VALUE = 1")
+      expect(result.output).toContain("Note: calc.py does not exist.")
+    }),
+  )
+
+  it.live("a file that exists is read as before, without a note", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      yield* put(path.join(dir, "calc.py"), "VALUE = 1\n")
+
+      const result = yield* exec(dir, { filePath: "calc.py" })
+      expect(result.output).toContain("VALUE = 1")
+      expect(result.output).not.toContain("Note:")
+    }),
+  )
+
+  it.live("a path in a folder that does not exist fails with the working folder named, and asks nothing", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const { items, next } = asks()
+
+      const err = yield* fail(dir, { filePath: "/definitely/not/a/folder/calc.py" }, next)
+      expect(err.message).toContain("File not found: /definitely/not/a/folder/calc.py")
+      expect(err.message).toContain(`The working folder is ${dir}.`)
+      expect(items).toEqual([])
+    }),
+  )
+
+  it.live("a missing file inside the working folder names the working folder too", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped({ git: true })
+      const err = yield* fail(dir, { filePath: "nothing-of-that-name.py" })
+      expect(err.message).toContain("File not found:")
+      expect(err.message).toContain(`The working folder is ${dir}.`)
+    }),
+  )
+})
+
 describe("tool.read external_directory permission", () => {
   it.live("allows reading absolute path inside project directory", () =>
     Effect.gen(function* () {

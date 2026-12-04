@@ -273,4 +273,35 @@ describe("tool.write", () => {
       }),
     )
   })
+
+  describe("path repair", () => {
+    it.instance("a new file under a mis-copied working folder is written into the real one", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const base = path.basename(test.directory)
+        const wrong = path.join(path.dirname(test.directory), `${base[0]}-${base.slice(1)}`, "pkg", "new.py")
+
+        const result = yield* run({ filePath: wrong, content: "VALUE = 1\n" })
+
+        const fs = yield* FSUtil.Service
+        expect(yield* fs.readFileString(path.join(test.directory, "pkg", "new.py"))).toBe("VALUE = 1\n")
+        expect(result.output).toContain(`Note: ${wrong} does not exist.`)
+        expect(result.output).toContain("Wrote file successfully.")
+      }),
+    )
+
+    it.instance("a bare name is written in the working folder even when a file of that name lies deeper", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const fs = yield* FSUtil.Service
+        yield* fs.writeWithDirs(path.join(test.directory, "src", "calc.py"), "OLD\n")
+
+        const result = yield* run({ filePath: "calc.py", content: "NEW\n" })
+
+        expect(yield* fs.readFileString(path.join(test.directory, "calc.py"))).toBe("NEW\n")
+        expect(yield* fs.readFileString(path.join(test.directory, "src", "calc.py"))).toBe("OLD\n")
+        expect(result.output).not.toContain("Note:")
+      }),
+    )
+  })
 })

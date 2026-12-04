@@ -6,7 +6,9 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { LSP } from "@/lsp/lsp"
 import DESCRIPTION from "./read.txt"
 import { InstanceState } from "@/effect/instance-state"
+import { containsPath } from "../project/instance-context"
 import { assertExternalDirectoryEffect } from "./external-directory"
+import { PathRepair } from "./path-repair"
 import { Instruction } from "../session/instruction"
 import { isPdfAttachment, sniffAttachmentMime } from "@/util/media"
 
@@ -73,7 +75,7 @@ export const ReadTool = Tool.define<
     const lsp = yield* LSP.Service
     const scope = yield* Scope.Scope
 
-    const miss = Effect.fn("ReadTool.miss")(function* (filepath: string) {
+    const miss = Effect.fn("ReadTool.miss")(function* (filepath: string, directory: string) {
       const dir = path.dirname(filepath)
       const base = path.basename(filepath)
       const items = yield* fs.readDirectory(dir).pipe(
@@ -91,11 +93,13 @@ export const ReadTool = Tool.define<
 
       if (items.length > 0) {
         return yield* Effect.fail(
-          new Error(`File not found: ${filepath}\n\nDid you mean one of these?\n${items.join("\n")}`),
+          new Error(
+            `File not found: ${filepath}\n\nDid you mean one of these?\n${items.join("\n")}\n\n${PathRepair.hint(directory)}`,
+          ),
         )
       }
 
-      return yield* Effect.fail(new Error(`File not found: ${filepath}`))
+      return yield* Effect.fail(new Error(`File not found: ${filepath}\n\n${PathRepair.hint(directory)}`))
     })
 
     const list = Effect.fn("ReadTool.list")(function* (filepath: string) {
@@ -226,15 +230,24 @@ export const ReadTool = Tool.define<
       return nonPrintableCount / bytes.length > 0.3
     }
 
-    const run = Effect.fn("ReadTool.execute")(function* (
+    const run = Effect.fn("ReadTool.run")(function* (
+      params: Schema.Schema.Type<typeof Parameters>,
+      ctx: Tool.Context<Metadata>,
+    ) {
+      // a path that does not exist is mapped back into the working folder when there is exactly one answer
+      const instance = yield* InstanceState.context
+      const fixed = yield* Effect.sync(() => PathRepair.existing(params.filePath, instance.directory))
+      const result = yield* at(fixed.path, params, ctx)
+      return fixed.note ? { ...result, output: `${fixed.note}\n\n${result.output}` } : result
+    })
+
+    const at = Effect.fn("ReadTool.execute")(function* (
+      given: string,
       params: Schema.Schema.Type<typeof Parameters>,
       ctx: Tool.Context<Metadata>,
     ) {
       const instance = yield* InstanceState.context
-      let filepath = params.filePath
-      if (!path.isAbsolute(filepath)) {
-        filepath = path.resolve(instance.directory, filepath)
-      }
+      let filepath = given
       if (process.platform === "win32") {
         filepath = FSUtil.normalizePath(filepath)
       }
@@ -246,6 +259,12 @@ export const ReadTool = Tool.define<
           () => Effect.succeed(undefined),
         ),
       )
+
+      // nothing there, not in the working folder, and the folder itself does not exist: say so instead of asking
+      // for access to a folder that does not exist
+      if (!stat && !containsPath(filepath, instance) && PathRepair.nowhere(filepath)) {
+        return yield* Effect.fail(new Error(`File not found: ${filepath}\n\n${PathRepair.hint(instance.directory)}`))
+      }
 
       yield* assertExternalDirectoryEffect(ctx, filepath, {
         bypass: Boolean(ctx.extra?.["bypassCwdCheck"]),
@@ -259,7 +278,7 @@ export const ReadTool = Tool.define<
         metadata: {},
       })
 
-      if (!stat) return yield* miss(filepath)
+      if (!stat) return yield* miss(filepath, instance.directory)
 
       if (stat.type === "Directory") {
         const items = yield* list(filepath)

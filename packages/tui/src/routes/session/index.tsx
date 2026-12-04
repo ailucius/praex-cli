@@ -46,7 +46,7 @@ import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util
 import { queuedMessageIDs } from "../../util/queue"
 import { groupWork, type WorkGroup } from "../../util/work-groups"
 import { createStore } from "solid-js/store"
-import { webSearchProviderLabel } from "../../util/tool-display"
+import { toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
 import { useEditorContext } from "../../context/editor"
@@ -2142,6 +2142,9 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
         <Match when={display() === "skill"}>
           <Skill {...toolprops} />
         </Match>
+        <Match when={display() === "invalid"}>
+          <Invalid {...toolprops} />
+        </Match>
         <Match when={true}>
           <GenericTool {...toolprops} />
         </Match>
@@ -2157,6 +2160,23 @@ type ToolProps = {
   output?: string
   part: ToolPart
 }
+// The model asked for a tool that does not exist, or with arguments that could not be read. The harness has
+// already told the model; the screen says it in plain words instead of the raw `invalid [tool=…, error=…]` row.
+function Invalid(props: ToolProps) {
+  const name = createMemo(() => stringValue(props.input.tool) || "a tool")
+  return (
+    <InlineTool
+      icon="✕"
+      pending="Calling a tool"
+      complete={true}
+      part={props.part}
+      error={stringValue(props.input.error) || "The call could not be read."}
+    >
+      Call to {name()} could not be run
+    </InlineTool>
+  )
+}
+
 function GenericTool(props: ToolProps) {
   const { theme } = useTheme()
   const ctx = use()
@@ -2218,6 +2238,8 @@ function InlineTool(props: {
   subagent?: boolean
   children: JSX.Element
   part: ToolPart
+  /** a failure the part itself does not carry (the `invalid` tool finishes as completed) */
+  error?: string
   onClick?: () => void
 }) {
   const { theme } = useTheme()
@@ -2233,7 +2255,9 @@ function InlineTool(props: {
     return callID === props.part.callID
   })
 
-  const error = createMemo(() => (props.part.state.status === "error" ? props.part.state.error : undefined))
+  const error = createMemo(
+    () => props.error ?? (props.part.state.status === "error" ? props.part.state.error : undefined),
+  )
 
   const denied = createMemo(
     () =>
@@ -2268,6 +2292,7 @@ function InlineTool(props: {
       failed={failed()}
       denied={Boolean(denied())}
       error={error()}
+      errorBrief={toolFailureLine(error())}
       errorExpanded={errorExpanded()}
       complete={props.complete}
       pending={props.pending}
@@ -2300,6 +2325,8 @@ export function InlineToolRow(props: {
   failed?: boolean
   denied?: boolean
   error?: string
+  /** one plain line shown under a failed row while the full error is closed */
+  errorBrief?: string
   errorExpanded?: boolean
   complete: unknown
   pending: string
@@ -2365,9 +2392,10 @@ export function InlineToolRow(props: {
           </Show>
         </Match>
       </Switch>
-      <Show when={props.failed && props.errorExpanded}>
+      {/* A failed call always says so under its row; a click opens the full error. */}
+      <Show when={props.failed && (props.errorExpanded || props.errorBrief)}>
         <box paddingLeft={INLINE_TOOL_ICON_WIDTH}>
-          <text fg={props.errorColor}>{props.error}</text>
+          <text fg={props.errorColor}>{props.errorExpanded ? props.error : props.errorBrief}</text>
         </box>
       </Show>
     </box>
@@ -2976,6 +3004,7 @@ const toolDisplays = new Set([
   "todowrite",
   "question",
   "skill",
+  "invalid",
 ])
 
 export function toolDisplay(tool: string) {

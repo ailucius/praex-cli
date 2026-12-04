@@ -259,3 +259,76 @@ describe("shell parsing", () => {
     expect(parsed[0]![0]![3]!.dynamic).toBe(true)
   })
 })
+
+describe("auto mode guard, 4 Dec: installs", () => {
+  test.each([
+    "npm install",
+    "npm install lodash",
+    "npm i -D vitest",
+    "pnpm add zod",
+    "bun add zod",
+    "bun install",
+    "yarn add zod",
+    ".venv/bin/pip install pytest",
+    "./venv/bin/python -m pip install -r requirements.txt",
+    "python3 -m venv .venv && . .venv/bin/activate && pip install pytest",
+    "source .venv/bin/activate && pip install -r requirements.txt",
+    "conda activate proj && pip install pytest",
+    "pip install --target ./vendor requests",
+    "pip install --target=vendor requests",
+    "pip install --dry-run pytest",
+    "pip list",
+    "pip --version",
+    "pip download pytest -d ./wheels",
+    "python3 -m pip --version",
+    "python3 -m pytest -q",
+    "uv pip install pytest",
+    "uv sync",
+    "cargo install --path .",
+    "cargo build --release",
+    "go install ./...",
+    "go build ./...",
+    "bundle install",
+  ])("inside the project, runs: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test.each([
+    ["pip install pytest", "outside the project"],
+    ["pip3 install --user pytest", "outside the project"],
+    ["python3 -m pip install pytest", "outside the project"],
+    ["python -m pip install -U pip", "outside the project"],
+    ["/usr/bin/pip3 install pytest", "outside the project"],
+    ["pip install --target /opt/libs requests", "outside the project"],
+    ["uv pip install --system pytest", "outside the project"],
+    ["cd /tmp && pip install pytest", "outside the project"],
+    ["python3 -m pytest -q || pip install pytest", "outside the project"],
+    ["conda activate base && pip install pytest", "outside the project"],
+    ["npm install -g typescript", "whole machine (npm -g)"],
+    ["npm i --global pnpm", "whole machine (npm -g)"],
+    ["npm install --location=global serve", "whole machine (npm -g)"],
+    ["pnpm add -g vercel", "whole machine (pnpm -g)"],
+    ["bun add -g cowsay", "whole machine (bun -g)"],
+    ["yarn global add serve", "whole machine (yarn global)"],
+    ["brew install ripgrep", "brew"],
+    ["pipx install black", "pipx"],
+    ["gem install rails", "gem"],
+    ["cargo install ripgrep", "cargo install"],
+    ["go install golang.org/x/tools/gopls@latest", "go install"],
+  ])("outside the project, asks: %s", (command, reason) => {
+    expect(asks(command)).toContain(reason)
+  })
+
+  test("with a virtual environment active, pip installs into it and runs", () => {
+    const active = { ...ctx, venv: true }
+    expect(asks("pip install pytest", active)).toBeUndefined()
+    expect(asks("python3 -m pip install -r requirements.txt", active)).toBeUndefined()
+    // other machine-wide installs still ask
+    expect(asks("npm install -g typescript", active)).toContain("whole machine")
+    expect(asks("uv pip install --system pytest", active)).toContain("outside the project")
+  })
+
+  test("sudo still decides first", () => {
+    expect(asks("sudo pip install pytest")).toContain("sudo")
+  })
+})

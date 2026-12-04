@@ -16,6 +16,8 @@ import { Format } from "../format"
 import { InstanceState } from "@/effect/instance-state"
 import { Snapshot } from "@/snapshot"
 import { assertExternalDirectoryEffect } from "./external-directory"
+import { PathRepair } from "./path-repair"
+import { containsPath } from "../project/instance-context"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import * as Bom from "@/util/bom"
 
@@ -77,9 +79,19 @@ export const EditTool = Tool.define(
           }
 
           const instance = yield* InstanceState.context
-          const filePath = path.isAbsolute(params.filePath)
-            ? params.filePath
-            : path.join(instance.directory, params.filePath)
+          // a path that does not exist is mapped back into the working folder when there is exactly one answer;
+          // a new file (empty oldString) only when the working folder itself was written wrongly
+          const fixed = yield* Effect.sync(() =>
+            params.oldString === ""
+              ? PathRepair.target(params.filePath, instance.directory)
+              : PathRepair.existing(params.filePath, instance.directory),
+          )
+          const filePath = fixed.path
+          // nothing to edit there, not in the working folder, and the folder itself does not exist: say so
+          // instead of asking for access to a folder that does not exist
+          if (params.oldString !== "" && !containsPath(filePath, instance) && PathRepair.nowhere(filePath)) {
+            throw new Error(`File ${filePath} not found\n\n${PathRepair.hint(instance.directory)}`)
+          }
           yield* assertExternalDirectoryEffect(ctx, filePath)
 
           let diff = ""
@@ -121,7 +133,7 @@ export const EditTool = Tool.define(
               }
 
               const info = yield* afs.stat(filePath).pipe(Effect.catch(() => Effect.succeed(undefined)))
-              if (!info) throw new Error(`File ${filePath} not found`)
+              if (!info) throw new Error(`File ${filePath} not found\n\n${PathRepair.hint(instance.directory)}`)
               if (info.type === "Directory") throw new Error(`Path is a directory, not a file: ${filePath}`)
               const source = yield* Bom.readFile(afs, filePath)
               contentOld = source.text
@@ -193,7 +205,7 @@ export const EditTool = Tool.define(
             },
           })
 
-          let output = "Edit applied successfully."
+          let output = fixed.note ? `${fixed.note}\n\nEdit applied successfully.` : "Edit applied successfully."
           yield* lsp.touchFile(filePath, "document")
           const diagnostics = yield* lsp.diagnostics()
           const normalizedFilePath = FSUtil.normalizePath(filePath)

@@ -80,6 +80,9 @@ export function delay(attempt: number, error?: SessionV1.APIError) {
 const PRAEX_FINAL =
   /\bcould not start\b|used (?:this month's|today's) capacity|allowance reached|trial limit reached|sign in required/i
 const PRAEX_WAKE = /\b(?:waking|warming) up\b/i
+// "Too many of your requests are running at once" clears as soon as one of them ends (a second window, a
+// subagent fan-out, a title call), so it is worth waiting for although the gateway sends no retry-after with it.
+const PRAEX_BUSY = /requests are running at once/i
 // Machine codes that need the user (start a new chat, fix the payment, sign in), whatever the status.
 const FINAL_CODES = new Set([
   "context_length_exceeded",
@@ -107,7 +110,8 @@ export function retryable(error: Err, provider: string): Retryable | undefined {
     if (code && FINAL_CODES.has(code)) return undefined
     // The gateway sends retry-after on every 429 that is worth waiting for (fleet restart, plan
     // lookup); one without it is a quota answer.
-    if (provider === "praex-cloud" && status === 429 && !retryHint(error)) return undefined
+    if (provider === "praex-cloud" && status === 429 && !retryHint(error) && !PRAEX_BUSY.test(error.data.message))
+      return undefined
     // 5xx errors are transient server failures and should always be retried,
     // even when the provider SDK doesn't explicitly mark them as retryable.
     if (!error.data.isRetryable && !(status !== undefined && status >= 500)) return undefined

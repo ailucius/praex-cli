@@ -223,6 +223,11 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
       </Match>
       <Match when={store.stage === "reject"}>
         <RejectPrompt
+          hint={
+            session()?.parentID
+              ? undefined
+              : "Say what to do instead and Praex carries on. Leave it empty to stop the turn."
+          }
           onConfirm={(message) => {
             void sdk.client.permission.reply({
               reply: "reject",
@@ -468,16 +473,8 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                   return
                 }
                 if (option === "reject") {
-                  if (session()?.parentID) {
-                    setStore("stage", "reject")
-                    return
-                  }
-                  void sdk.client.permission.reply({
-                    reply: "reject",
-                    requestID: props.request.id,
-                    directory: props.directory,
-                    workspace: project.workspace.current(),
-                  })
+                  // Reject opens the note: with a note the model carries on with it, without one the turn stops
+                  setStore("stage", "reject")
                   return
                 }
                 void sdk.client.permission.reply({
@@ -497,7 +494,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
   )
 }
 
-function RejectPrompt(props: { onConfirm: (message: string) => void; onCancel: () => void }) {
+function RejectPrompt(props: { hint?: string; onConfirm: (message: string) => void; onCancel: () => void }) {
   let input: TextareaRenderable
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
@@ -540,7 +537,7 @@ function RejectPrompt(props: { onConfirm: (message: string) => void; onCancel: (
           <text fg={theme.text}>Reject permission</text>
         </box>
         <box paddingLeft={1}>
-          <text fg={theme.textMuted}>Tell Praex what to do differently</text>
+          <text fg={theme.textMuted}>{props.hint ?? "Tell Praex what to do differently"}</text>
         </box>
       </box>
       <box

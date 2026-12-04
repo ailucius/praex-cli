@@ -606,4 +606,60 @@ describe("tool.edit", () => {
       }),
     )
   })
+
+  describe("path repair", () => {
+    // the working folder with one separator too many: same letters and digits, a folder that does not exist
+    const miscopied = (directory: string, ...rest: string[]) => {
+      const base = path.basename(directory)
+      return path.join(path.dirname(directory), `${base[0]}-${base.slice(1)}`, ...rest)
+    }
+
+    it.instance("edits the file when the working folder was mis-copied", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const filepath = path.join(test.directory, "calc.py")
+        yield* put(filepath, "return sum(xs) / len(xs)\n")
+        const wrong = miscopied(test.directory, "calc.py")
+
+        const result = yield* run({ filePath: wrong, oldString: "sum(xs) / len(xs)", newString: "0" })
+
+        expect(yield* load(filepath)).toBe("return 0\n")
+        expect(result.output).toContain(`Note: ${wrong} does not exist.`)
+        expect(result.output).toContain("Edit applied successfully.")
+      }),
+    )
+
+    it.instance("edits the only file of that name when a bare name is given", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const filepath = path.join(test.directory, "src", "calc.py")
+        yield* put(filepath, "VALUE = 1\n")
+
+        const result = yield* run({ filePath: "calc.py", oldString: "VALUE = 1", newString: "VALUE = 2" })
+
+        expect(yield* load(filepath)).toBe("VALUE = 2\n")
+        expect(result.output).toContain("Note: calc.py does not exist.")
+      }),
+    )
+
+    it.instance("a new file under a mis-copied working folder is created in the real one", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const wrong = miscopied(test.directory, "pkg", "new.py")
+
+        yield* run({ filePath: wrong, oldString: "", newString: "VALUE = 1\n" })
+
+        expect(yield* load(path.join(test.directory, "pkg", "new.py"))).toBe("VALUE = 1\n")
+      }),
+    )
+
+    it.instance("a file in a folder that does not exist fails with the working folder named", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const err = yield* fail({ filePath: "/definitely/not/a/folder/calc.py", oldString: "a", newString: "b" })
+        expect(err.message).toContain("File /definitely/not/a/folder/calc.py not found")
+        expect(err.message).toContain(`The working folder is ${test.directory}.`)
+      }),
+    )
+  })
 })

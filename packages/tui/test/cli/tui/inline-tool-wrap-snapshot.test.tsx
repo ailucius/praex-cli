@@ -214,6 +214,7 @@ describe("TUI inline tool wrapping", () => {
   test("falls back for unknown tool names", () => {
     expect(toolDisplay("bash")).toBe("bash")
     expect(toolDisplay("plugin_tool")).toBe("generic")
+    expect(toolDisplay("invalid")).toBe("invalid")
   })
 
   test("replaces pending copy when a tool fails before completion", async () => {
@@ -226,6 +227,33 @@ describe("TUI inline tool wrapping", () => {
     const frame = await renderFrame(() => <FailedCompleteToolFixture />, { width: 72, height: 3 })
     expect(frame).toContain("Read src/index.ts")
     expect(frame).not.toContain("Read failed")
+  })
+
+  test("a failed tool says so under its row, and a click's worth of detail replaces the line", async () => {
+    const error = "File not found: /w/praex/next-level/calc.py\n\nThe working folder is /w/praex-next-level."
+    const row = (expanded: boolean) => () => (
+      <InlineToolRow
+        icon="→"
+        complete={true}
+        pending="Reading a file"
+        failed={true}
+        error={error}
+        errorBrief="Failed: File not found: /w/praex/next-level/calc.py"
+        errorExpanded={expanded}
+      >
+        Read /w/praex/next-level/calc.py
+      </InlineToolRow>
+    )
+
+    const closed = await renderFrame(row(false), { width: 72, height: 6 })
+    expect(closed).toContain("Read /w/praex/next-level/calc.py")
+    expect(closed).toContain("Failed: File not found: /w/praex/next-level/calc.py")
+    expect(closed).not.toContain("The working folder is")
+    testSetup?.renderer.destroy()
+
+    const open = await renderFrame(row(true), { width: 72, height: 6 })
+    expect(open).toContain("The working folder is /w/praex-next-level.")
+    expect(open).not.toContain("Failed:")
   })
 
   test("filters malformed nested tool wire data", () => {
