@@ -9,6 +9,11 @@ export function readJson<T>(filePath: string) {
   return Bun.file(filePath).json() as Promise<T>
 }
 
+// 4 Dec: a state file that was never written (first start) is not a failure worth logging; a broken one is.
+export function isMissingFile(error: unknown) {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT"
+}
+
 export async function writeText(filePath: string, content: string) {
   await mkdir(path.dirname(filePath), { recursive: true })
   await Bun.write(filePath, content)
