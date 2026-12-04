@@ -64,6 +64,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   agent: Agent.Info
   model: Provider.Model
   session: Session.Info
+  permission?: Effect.Effect<PermissionV1.Ruleset | undefined, unknown>
   processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
   bypassAgentCheck: boolean
   messages: SessionV1.WithParts[]
@@ -85,6 +86,13 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const registry = yield* ToolRegistry.Service
   const mcp = yield* MCP.Service
   const truncate = yield* Truncate.Service
+  // 4 Dec: the session's rules are read when a tool asks, not when the step starts (`permission`, given by the loop,
+  // reads them). The rules of `session` were used for the whole step, so a mode switched while it ran (shift+tab)
+  // did not reach the next tool call: auto still asked, manual still did not. If the read fails, the rules the step
+  // started with are used, so a failed read loosens nothing.
+  const rules: Effect.Effect<PermissionV1.Ruleset | undefined> = input.permission
+    ? input.permission.pipe(Effect.catchCause(() => Effect.succeed(input.session.permission)))
+    : Effect.succeed(input.session.permission)
 
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
@@ -109,14 +117,17 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
         }
       }),
     ask: (req) =>
-      inWorkspace(
-        permission.ask({
-          ...req,
-          sessionID: input.session.id,
-          tool: { messageID: input.processor.message.id, callID: options.toolCallId },
-          ruleset: Permission.withSession(input.agent.permission, input.session.permission),
-        }),
-      ).pipe(
+      rules.pipe(
+        Effect.flatMap((current) =>
+          inWorkspace(
+            permission.ask({
+              ...req,
+              sessionID: input.session.id,
+              tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+              ruleset: Permission.withSession(input.agent.permission, current),
+            }),
+          ),
+        ),
         Effect.catchTag("PermissionDeniedError", (error) => workspaceDenied(input.agent, req.permission, error)),
         Effect.orDie,
       ),

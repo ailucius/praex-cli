@@ -55,11 +55,11 @@ import { Format } from "../../src/format"
 import { provideInstanceEffect, TestInstance } from "../fixture/fixture"
 import { Global } from "@opencode-ai/core/global"
 import { awaitWithTimeout, pollWithTimeout, testEffect } from "../lib/effect"
-import { reply, TestLLMServer } from "../lib/llm-server"
+import { raw, reply, TestLLMServer } from "../lib/llm-server"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
-import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
+import { PERMISSION_MODE_RULES, withPermissionUpdate } from "@opencode-ai/core/permission/mode"
 
 const summary = Layer.succeed(
   SessionSummary.Service,
@@ -2929,5 +2929,277 @@ unix(
         }).pipe(provideInstanceEffect(workspace))
       }),
     ),
+  30_000,
+)
+
+// 4 Dec: a mode switched while a turn runs (shift+tab in the TUI, which sends PATCH /session/:id) applies to the rest
+// of that turn: to the next step, and to the next tool call of the step that is running. The loop used to keep the
+// rules it loaded before the first step, so the footer said "auto mode on" and the next edit still asked, and a
+// switch to manual did not ask until the next turn.
+const updateRules = (sessionID: SessionID, rules: NonNullable<Session.Info["permission"]>) =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const current = yield* sessions.get(sessionID)
+    // what the PATCH handler does with the rules it is sent (src/server/routes/instance/httpapi/handlers/session.ts)
+    yield* sessions.setPermission({ sessionID, permission: withPermissionUpdate(current.permission ?? [], rules) })
+  })
+
+const switchMode = (sessionID: SessionID, mode: keyof typeof PERMISSION_MODE_RULES) =>
+  updateRules(sessionID, PERMISSION_MODE_RULES[mode])
+
+// what a running turn does next: it stops at a permission request, or it ends without one
+const askedOrEnded = (sessionID: SessionID, fiber: Fiber.Fiber<unknown, unknown>) =>
+  pollWithTimeout(
+    Effect.gen(function* () {
+      const permission = yield* Permission.Service
+      const request = (yield* permission.list()).find((item) => item.sessionID === sessionID)
+      if (request) return { request }
+      return fiber.pollUnsafe() ? { request: undefined } : undefined
+    }),
+    `the turn of session ${sessionID} neither asked nor ended`,
+    "10 seconds",
+  )
+
+// One model reply with two write calls (a.txt, then b.txt). The second call is held back until `gate` opens: the
+// provider hands a call over as soon as its arguments are complete, so the first runs while the reply still streams.
+const twoWrites = (gate: PromiseLike<unknown>) => {
+  const chunk = (delta: Record<string, unknown>, finish?: string) => ({
+    id: "chatcmpl-test",
+    object: "chat.completion.chunk",
+    choices: [{ delta, ...(finish ? { finish_reason: finish } : {}) }],
+  })
+  const write = (index: number, file: string) =>
+    chunk({
+      tool_calls: [
+        {
+          index,
+          id: `call_${index + 1}`,
+          type: "function",
+          function: { name: "write", arguments: JSON.stringify({ filePath: file, content: file }) },
+        },
+      ],
+    })
+  return raw({
+    head: [chunk({ role: "assistant" }), write(0, "a.txt")],
+    wait: gate,
+    tail: [write(1, "b.txt"), chunk({}, "tool_calls")],
+  })
+}
+
+// the tools each model call of a turn was sent
+const toolLists = (bodies: Record<string, unknown>[]) =>
+  bodies
+    .filter((body) => Array.isArray(body.tools))
+    .map((body) => (body.tools as { function?: { name?: string } }[]).map((item) => String(item.function?.name)))
+
+it.instance(
+  "4 Dec: a switch to auto while a turn runs stops the asking from the next step on",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const chat = yield* sessions.create({ title: "Manual to auto", permission: PERMISSION_MODE_RULES.manual })
+      yield* user(chat.id, "write two files")
+      yield* llm.tool("write", { filePath: "a.txt", content: "a" })
+      yield* llm.tool("write", { filePath: "b.txt", content: "b" })
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      // step 1 is judged under manual mode: the write asks
+      const first = yield* pendingRequest(chat.id)
+      expect(first.permission).toBe("edit")
+      expect(existsSync(path.join(dir, "a.txt"))).toBe(false)
+
+      yield* switchMode(chat.id, "auto")
+      yield* permission.reply({ requestID: first.id, reply: "once" })
+
+      // step 2 is judged under auto mode: its write runs with no request
+      const next = yield* askedOrEnded(chat.id, fiber)
+      if (next.request) yield* prompt.cancel(chat.id)
+      yield* Fiber.await(fiber)
+      expect(next.request).toBeUndefined()
+      expect(existsSync(path.join(dir, "a.txt"))).toBe(true)
+      expect(existsSync(path.join(dir, "b.txt"))).toBe(true)
+      expect(yield* llm.calls).toBe(3)
+    }),
+  30_000,
+)
+
+it.instance(
+  "4 Dec: a switch to manual while a turn runs makes the next step's tool call ask",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const chat = yield* sessions.create({ title: "Auto to manual", permission: PERMISSION_MODE_RULES.auto })
+      yield* user(chat.id, "write two files")
+      const gate = defer<void>()
+      yield* llm.tool("write", { filePath: "a.txt", content: "a" })
+      // the model's second reply is held back until the mode has been switched
+      yield* llm.push(reply().wait(gate.promise).tool("write", { filePath: "b.txt", content: "b" }))
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      // step 1 ran under auto mode: the file is written with no request, and the model has been called again
+      yield* llm.wait(2)
+      expect(existsSync(path.join(dir, "a.txt"))).toBe(true)
+      expect((yield* permission.list()).filter((item) => item.sessionID === chat.id)).toHaveLength(0)
+
+      yield* switchMode(chat.id, "manual")
+      gate.resolve()
+
+      // step 2 is judged under manual mode: its write asks, and a rejection writes nothing
+      const next = yield* askedOrEnded(chat.id, fiber)
+      if (next.request) yield* permission.reply({ requestID: next.request.id, reply: "reject" })
+      yield* Fiber.await(fiber)
+      expect(next.request?.permission).toBe("edit")
+      expect(existsSync(path.join(dir, "b.txt"))).toBe(false)
+    }),
+  30_000,
+)
+
+it.instance(
+  "4 Dec: a switch to auto between two tool calls of one step stops the asking for the second",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const chat = yield* sessions.create({ title: "To auto, one step", permission: PERMISSION_MODE_RULES.manual })
+      yield* user(chat.id, "write two files")
+      const gate = defer<void>()
+      yield* llm.push(twoWrites(gate.promise))
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      // the first call of the step is judged under manual mode: it asks
+      const first = yield* pendingRequest(chat.id)
+      expect(first.permission).toBe("edit")
+      expect(yield* llm.calls).toBe(1)
+
+      yield* switchMode(chat.id, "auto")
+      yield* permission.reply({ requestID: first.id, reply: "once" })
+      // the second call of the same reply arrives after the switch: it runs with no request
+      gate.resolve()
+
+      const next = yield* askedOrEnded(chat.id, fiber)
+      if (next.request) yield* prompt.cancel(chat.id)
+      yield* Fiber.await(fiber)
+      expect(next.request).toBeUndefined()
+      expect(existsSync(path.join(dir, "a.txt"))).toBe(true)
+      expect(existsSync(path.join(dir, "b.txt"))).toBe(true)
+      // one model call carried both tool calls, the second one closed the turn
+      expect(yield* llm.calls).toBe(2)
+    }),
+  30_000,
+)
+
+it.instance(
+  "4 Dec: a switch to manual between two tool calls of one step makes the second ask",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const chat = yield* sessions.create({ title: "To manual, one step", permission: PERMISSION_MODE_RULES.auto })
+      yield* user(chat.id, "write two files")
+      const gate = defer<void>()
+      yield* llm.push(twoWrites(gate.promise))
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      // the first call of the step is judged under auto mode: the file is written with no request
+      yield* pollWithTimeout(
+        Effect.sync(() => (existsSync(path.join(dir, "a.txt")) ? (true as const) : undefined)),
+        "the first write of the step did not run",
+      )
+      expect((yield* permission.list()).filter((item) => item.sessionID === chat.id)).toHaveLength(0)
+      expect(yield* llm.calls).toBe(1)
+
+      yield* switchMode(chat.id, "manual")
+      // the second call of the same reply arrives after the switch: it asks, and a rejection writes nothing
+      gate.resolve()
+
+      const next = yield* askedOrEnded(chat.id, fiber)
+      if (next.request) yield* permission.reply({ requestID: next.request.id, reply: "reject" })
+      yield* Fiber.await(fiber)
+      expect(next.request?.permission).toBe("edit")
+      expect(existsSync(path.join(dir, "b.txt"))).toBe(false)
+    }),
+  30_000,
+)
+
+it.instance(
+  "4 Dec: a rule added while a turn runs shapes the tools the next step is sent",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const permission = yield* Permission.Service
+      const chat = yield* sessions.create({ title: "Deny mid-turn", permission: PERMISSION_MODE_RULES.manual })
+      yield* user(chat.id, "write a file")
+      yield* llm.tool("write", { filePath: "a.txt", content: "a" })
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      const first = yield* pendingRequest(chat.id)
+      yield* updateRules(chat.id, [{ permission: "bash", pattern: "*", action: "deny" }])
+      yield* permission.reply({ requestID: first.id, reply: "once" })
+      yield* Fiber.await(fiber)
+
+      const steps = toolLists(yield* llm.inputs)
+      expect(steps).toHaveLength(2)
+      expect(steps[0]).toContain("bash")
+      expect(steps[0]).toContain("write")
+      // the step that started after the rule was added no longer offers the denied tool
+      expect(steps[1]).not.toContain("bash")
+      expect(steps[1]).toContain("write")
+    }),
+  30_000,
+)
+
+// The prompt entry turns a tool off with a deny after the session's rules (17 Nov, audit 12). A mode switched while
+// that turn runs puts the mode's rules after the deny (withPermissionUpdate), where they would win: the turn must
+// still keep the tool off.
+it.instance(
+  "4 Dec: a tool the prompt turned off stays off for the turn when the mode is switched while it runs",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ title: "Edit off", permission: PERMISSION_MODE_RULES.auto })
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        noReply: true,
+        tools: { edit: false },
+        parts: [{ type: "text", text: "look around" }],
+      })
+      const gate = defer<void>()
+      yield* llm.push(reply().wait(gate.promise).tool("glob", { pattern: "*.md" }))
+      yield* llm.text("done")
+
+      const fiber = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+      yield* llm.wait(1)
+      yield* switchMode(chat.id, "manual")
+      gate.resolve()
+      yield* Fiber.await(fiber)
+
+      const steps = toolLists(yield* llm.inputs)
+      expect(steps).toHaveLength(2)
+      for (const step of steps) {
+        expect(step).toContain("glob")
+        expect(step).not.toContain("write")
+        expect(step).not.toContain("edit")
+      }
+    }),
   30_000,
 )

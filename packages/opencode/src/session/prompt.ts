@@ -1197,7 +1197,7 @@ export const layer = Layer.effect(
         let emptySteps = 0
         let nudges = 0
         let verified = false
-        const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
+        let session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         while (true) {
           yield* status.set(sessionID, { type: "busy" })
@@ -1214,6 +1214,24 @@ export const layer = Layer.effect(
           const realUserID =
             msgs.findLast((m) => m.info.role === "user" && m.parts.some((p) => !(p.type === "text" && p.synthetic)))?.info.id ??
             lastUser.id
+
+          // 4 Dec: the session is read again at every step. It was read once, before the first step, so rules that
+          // changed while the turn ran (shift+tab switches the mode and the TUI sends the new rules at once) only
+          // applied to the next turn: the footer said "auto mode on" and the next edit still asked, and a switch to
+          // manual did not ask. If the read fails the step keeps the session it had, so a failed read loosens nothing.
+          // A tool the prompt itself turned off (`tools: { x: false }`, kept on its user message; prompt() stores the
+          // deny after the session's rules) stays off for the whole turn: a mode sent while the turn runs is stored
+          // after that deny (withPermissionUpdate) and would win, so the turn's own denies are put last again here.
+          const realUser = msgs.find((m) => m.info.id === realUserID)?.info
+          const switches = realUser?.role === "user" ? realUser.tools : undefined
+          const off: PermissionV1.Rule[] = Object.entries(switches ?? {})
+            .filter(([, enabled]) => enabled === false)
+            .map(([permission]) => ({ permission, pattern: "*", action: "deny" as const }))
+          const turnRules = (rules: Session.Info["permission"]) => (off.length > 0 ? [...(rules ?? []), ...off] : rules)
+          session = yield* sessions.get(sessionID).pipe(
+            Effect.map((fresh) => ({ ...fresh, permission: turnRules(fresh.permission) })),
+            Effect.catchCause(() => Effect.succeed(session)),
+          )
 
           const lastAssistantMsg = msgs.findLast(
             (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
@@ -1445,6 +1463,8 @@ export const layer = Layer.effect(
             const tools = yield* SessionTools.resolve({
               agent,
               session,
+              // 4 Dec: each tool call asks under the rules the session has at that moment (see SessionTools.resolve)
+              permission: sessions.get(sessionID).pipe(Effect.map((fresh) => turnRules(fresh.permission))),
               model,
               processor: handle,
               bypassAgentCheck,
