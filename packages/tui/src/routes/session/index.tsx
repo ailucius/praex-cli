@@ -44,9 +44,9 @@ import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
 import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util/status-line"
 import { queuedMessageIDs } from "../../util/queue"
-import { groupWork, type WorkGroup } from "../../util/work-groups"
-import { createStore } from "solid-js/store"
-import { toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
+import { groupActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
+import { runReceipt } from "../../util/receipt"
+import { toolDenied, toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
 import { useEditorContext } from "../../context/editor"
@@ -132,6 +132,7 @@ const sessionBindingCommands = [
   "session.toggle.timestamps",
   "session.toggle.thinking",
   "session.toggle.actions",
+  "session.toggle.activity",
   "session.toggle.scrollbar",
   "session.toggle.generic_tool_output",
   "session.first",
@@ -168,9 +169,10 @@ const context = createContext<{
   showTimestamps: () => boolean
   showDetails: () => boolean
   showGenericToolOutput: () => boolean
-  // Folded runs of routine work (see util/work-groups): the group a step belongs to, whether
-  // the user opened it, and the toggle.
-  workGroup: (messageID: string) => WorkGroup | undefined
+  // Grouped activity lines and merged thinking rows (see util/work-groups): the groups, whether
+  // everything is expanded, whether one group is, and the toggle for one group.
+  activity: () => Activity
+  activityOpen: () => boolean
   groupOpen: (groupID: string) => boolean
   toggleGroup: (groupID: string) => void
   userMessageIDs: () => ReadonlySet<string>
@@ -279,11 +281,14 @@ export function Session() {
   const [diffWrapMode] = kv.signal<"word" | "none">("diff_wrap_mode", "word")
   const [_animationsEnabled, _setAnimationsEnabled] = kv.signal("animations_enabled", true)
   const [showGenericToolOutput, setShowGenericToolOutput] = kv.signal("generic_tool_output_visibility", false)
-  const [openGroups, setOpenGroups] = createStore<Record<string, boolean>>({})
-  const workGroups = createMemo(() => {
-    if (!showDetails()) return new Map<string, WorkGroup>()
-    const idle = (sync.data.session_status?.[route.sessionID]?.type ?? "idle") === "idle"
-    return groupWork(messages(), sync.data.part, idle)
+  // One key expands every activity line into its full rows and folds them again; a click does
+  // the same for one line and holds until the key is pressed.
+  const [activityOpen, setActivityOpen] = createSignal(false)
+  const [openGroups, setOpenGroups] = createSignal<Record<string, boolean>>({})
+  const activity = createMemo(() => {
+    // Calls after an undo point are not on screen, so they are not counted either.
+    const cut = session()?.revert?.messageID
+    return groupActivity(cut ? messages().filter((message) => message.id < cut) : messages(), sync.data.part)
   })
 
   const wide = createMemo(() => dimensions().width > 120)
@@ -747,6 +752,18 @@ export function Session() {
       },
     },
     {
+      title: activityOpen() ? "Fold activity lines" : "Expand activity lines",
+      value: "session.toggle.activity",
+      category: "Session",
+      run: () => {
+        batch(() => {
+          setActivityOpen((prev) => !prev)
+          setOpenGroups({})
+        })
+        dialog.clear()
+      },
+    },
+    {
       title: "Toggle session scrollbar",
       value: "session.toggle.scrollbar",
       category: "Session",
@@ -1187,9 +1204,11 @@ export function Session() {
           showTimestamps,
           showDetails,
           showGenericToolOutput,
-          workGroup: (messageID: string) => workGroups().get(messageID),
-          groupOpen: (groupID: string) => openGroups[groupID] === true,
-          toggleGroup: (groupID: string) => setOpenGroups(groupID, (value) => !value),
+          activity,
+          activityOpen,
+          groupOpen: (groupID: string) => openGroups()[groupID] ?? activityOpen(),
+          toggleGroup: (groupID: string) =>
+            setOpenGroups((open) => ({ ...open, [groupID]: !(open[groupID] ?? activityOpen()) })),
           userMessageIDs,
           diffWrapMode,
           providers,
@@ -1717,106 +1736,110 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     )
   })
 
-  // Folded routine work (util/work-groups): the run's first step shows one line for all of it.
-  const groupID = createMemo(() => ctx.workGroup(props.message.id)?.id)
-  const groupSummary = createMemo(() => ctx.workGroup(props.message.id)?.summary ?? "")
-  const folded = createMemo(() => !!groupID() && !ctx.groupOpen(groupID()!))
+  // The run receipt (util/receipt) under the closing reply of a finished turn: what the turn
+  // changed, ran, could not run and installed, worked out from its tool calls.
+  const receipt = createMemo(() => {
+    if (!final() || props.message.error) return []
+    const list = messages()
+    const first = firstStep()?.id ?? props.message.id
+    const from = list.findLast((x) => x.role === "user" && x.id < first)?.id ?? first
+    const turn = list.filter((x) => x.id >= from && x.id <= props.message.id)
+    const parts = (role: string) => turn.flatMap((x) => (x.role === role ? (sync.data.part[x.id] ?? []) : []))
+    const asked = parts("user").flatMap((part) => (part.type === "text" && !part.synthetic ? part.text : []))
+    return runReceipt(parts("assistant"), asked.join("\n"))
+  })
 
   return (
     <>
-      <Show when={groupID() === props.message.id}>
-        <InlineToolRow
-          id={`tool-inline-group-${props.message.id}`}
-          icon={folded() ? "▸" : "▾"}
-          color={theme.textMuted}
-          complete={true}
-          pending=""
-          separateAfter={(id) => id !== undefined && ctx.userMessageIDs().has(id)}
-          onMouseUp={() => ctx.toggleGroup(groupID()!)}
-        >
-          {groupSummary()}
-        </InlineToolRow>
+      <For each={props.parts}>
+        {(part, index) => {
+          const component = createMemo(() => PART_MAPPING[part.type as keyof typeof PART_MAPPING])
+          return (
+            <Show when={component()}>
+              <Dynamic
+                last={index() === props.parts.length - 1}
+                component={component()}
+                part={part as any}
+                message={props.message}
+              />
+            </Show>
+          )
+        }}
+      </For>
+      <Show when={taskActive()}>
+        <box paddingTop={1} paddingLeft={3}>
+          <text fg={theme.text}>
+            {childShortcut()}
+            <span style={{ fg: theme.textMuted }}> view subagents</span>
+            <Show
+              when={props.parts.some(
+                (x) =>
+                  x.type === "tool" &&
+                  x.tool === "task" &&
+                  x.state.status === "running" &&
+                  x.state.metadata?.background !== true,
+              )}
+            >
+              <span style={{ fg: theme.textMuted }}> · </span>
+              {backgroundShortcut()}
+              <span style={{ fg: theme.textMuted }}> send to background</span>
+            </Show>
+          </text>
+        </box>
       </Show>
-      <Show when={!folded()}>
-        <For each={props.parts}>
-          {(part, index) => {
-            const component = createMemo(() => PART_MAPPING[part.type as keyof typeof PART_MAPPING])
-            return (
-              <Show when={component()}>
-                <Dynamic
-                  last={index() === props.parts.length - 1}
-                  component={component()}
-                  part={part as any}
-                  message={props.message}
-                />
-              </Show>
-            )
-          }}
-        </For>
-        <Show when={taskActive()}>
-          <box paddingTop={1} paddingLeft={3}>
-            <text fg={theme.text}>
-              {childShortcut()}
-              <span style={{ fg: theme.textMuted }}> view subagents</span>
-              <Show
-                when={props.parts.some(
-                  (x) =>
-                    x.type === "tool" &&
-                    x.tool === "task" &&
-                    x.state.status === "running" &&
-                    x.state.metadata?.background !== true,
-                )}
-              >
-                <span style={{ fg: theme.textMuted }}> · </span>
-                {backgroundShortcut()}
-                <span style={{ fg: theme.textMuted }}> send to background</span>
-              </Show>
-            </text>
-          </box>
-        </Show>
-        <Show when={empty()}>
-          <box paddingLeft={3} marginTop={1}>
-            <text fg={theme.textMuted}>
-              {historyShortcut()
-                ? `No reply. Press ${historyShortcut()} then enter to retry.`
-                : "No reply. Send your message again to retry."}
-            </text>
-          </box>
-        </Show>
-        <Show when={props.message.error && props.message.error.name !== "MessageAbortedError"}>
-          <box
-            id={`assistant-error-${props.message.id}`}
-            marginLeft={3}
-            marginTop={1}
-            border={["left"]}
-            paddingLeft={1}
-            customBorderChars={HairlineGutter}
-            borderColor={tint(theme.borderSubtle, theme.error, 0.7)}
-          >
-            <text fg={theme.textMuted}>
-              {/* 10-22: the signed-out text leaves the how to the client; here it is /login */}
-              {String(props.message.error?.data.message ?? "").startsWith(SIGNED_OUT_PREFIX)
-                ? `Not signed in to Praex. Type /login to use ${praex.freeName()} for free, or pick another model with /models.`
-                : props.message.error?.data.message}
-            </text>
-          </box>
-        </Show>
-        <Show when={summary()}>
-          {(line) => (
-            <box id={`assistant-summary-${props.message.id}`} paddingLeft={3}>
-              <text marginTop={1} wrapMode="none">
-                <span style={{ fg: line().color }}>{line().glyph} </span>
-                <span style={{ fg: theme.textMuted }}>{line().text}</span>
-                <Show when={props.last && backgroundAgents() > 0}>
-                  <span style={{ fg: theme.textMuted }}>
-                    {" "}
-                    · {backgroundAgents()} background {backgroundAgents() === 1 ? "agent" : "agents"} still running
-                  </span>
-                </Show>
+      <Show when={empty()}>
+        <box paddingLeft={3} marginTop={1}>
+          <text fg={theme.textMuted}>
+            {historyShortcut()
+              ? `No reply. Press ${historyShortcut()} then enter to retry.`
+              : "No reply. Send your message again to retry."}
+          </text>
+        </box>
+      </Show>
+      <Show when={receipt().length > 0}>
+        <box id={`assistant-receipt-${props.message.id}`} paddingLeft={3} marginTop={1}>
+          <For each={receipt()}>
+            {(line) => (
+              <text fg={theme.textMuted}>
+                {line.label}: <span style={{ fg: theme.text }}>{line.text}</span>
               </text>
-            </box>
-          )}
-        </Show>
+            )}
+          </For>
+        </box>
+      </Show>
+      <Show when={props.message.error && props.message.error.name !== "MessageAbortedError"}>
+        <box
+          id={`assistant-error-${props.message.id}`}
+          marginLeft={3}
+          marginTop={1}
+          border={["left"]}
+          paddingLeft={1}
+          customBorderChars={HairlineGutter}
+          borderColor={tint(theme.borderSubtle, theme.error, 0.7)}
+        >
+          <text fg={theme.textMuted}>
+            {/* 10-22: the signed-out text leaves the how to the client; here it is /login */}
+            {String(props.message.error?.data.message ?? "").startsWith(SIGNED_OUT_PREFIX)
+              ? `Not signed in to Praex. Type /login to use ${praex.freeName()} for free, or pick another model with /models.`
+              : props.message.error?.data.message}
+          </text>
+        </box>
+      </Show>
+      <Show when={summary()}>
+        {(line) => (
+          <box id={`assistant-summary-${props.message.id}`} paddingLeft={3}>
+            <text marginTop={1} wrapMode="none">
+              <span style={{ fg: line().color }}>{line().glyph} </span>
+              <span style={{ fg: theme.textMuted }}>{line().text}</span>
+              <Show when={props.last && backgroundAgents() > 0}>
+                <span style={{ fg: theme.textMuted }}>
+                  {" "}
+                  · {backgroundAgents()} background {backgroundAgents() === 1 ? "agent" : "agents"} still running
+                </span>
+              </Show>
+            </text>
+          </box>
+        )}
       </Show>
     </>
   )
@@ -1837,19 +1860,35 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
   // layout never shifts. Click to open the full markdown block, click to close.
   const [expanded, setExpanded] = createSignal(false)
 
-  const content = createMemo(() => {
-    // OpenRouter encrypts some reasoning blocks; drop the placeholder.
-    return props.part.text.replace("[REDACTED]", "").trim()
-  })
+  // OpenRouter encrypts some reasoning blocks; drop the placeholder.
+  const clean = (text: string) => text.replace("[REDACTED]", "").trim()
+  const content = createMemo(() => clean(props.part.text))
   // Reasoning is finalized when the server sets `time.end` (see processor.ts).
   // Flips independently of the parent message completing.
   const isDone = createMemo(() => props.part.time.end !== undefined)
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
+  // Collapsed thoughts of one stretch of work are one row (util/work-groups): the first thought
+  // carries the summed time and the rest fold into it. A row under two seconds is not shown.
+  // Expanding the activity lines brings every thought back in its place.
+  const thought = createMemo(
+    () => (inMinimal() && !ctx.activityOpen() ? ctx.activity().thoughts.get(props.part.id) : undefined),
+    undefined,
+    { equals: (a, b) => a?.key === b?.key },
+  )
+  const folded = createMemo(() => {
+    const row = thought()
+    return !!row && (row.id !== props.part.id || row.ms < THOUGHT_MIN_MS)
+  })
   const duration = createMemo(() => {
+    const row = thought()
+    if (row) return row.ms
     const end = props.part.time.end
     return end === undefined ? 0 : Math.max(0, end - props.part.time.start)
   })
-  const summary = createMemo(() => reasoningSummary(content()))
+  const summary = createMemo(() => {
+    const texts = (thought()?.parts ?? []).map((part) => clean(part.text)).filter(Boolean)
+    return texts.length > 1 ? { title: null, body: texts.join("\n\n") } : reasoningSummary(content())
+  })
   const syntax = createSyntaxStyleMemo(() => generateSubtleSyntax(theme))
 
   const toggle = () => {
@@ -1858,7 +1897,7 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
   }
 
   return (
-    <Show when={content()}>
+    <Show when={content() && !folded()}>
       <box
         id={`text-${props.part.messageID}-${props.part.id}`}
         paddingLeft={3}
@@ -2079,6 +2118,16 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
     return true
   })
 
+  // Finished calls that follow each other fold into one line by kind (util/work-groups). The
+  // first call of the group carries the line; the rows show again while the group is open.
+  const group = createMemo(
+    () => (ctx.showDetails() ? ctx.activity().groups.get(props.part.id) : undefined),
+    undefined,
+    { equals: (a, b) => a?.key === b?.key },
+  )
+  const head = createMemo(() => (group()?.id === props.part.id ? group() : undefined))
+  const folded = createMemo(() => !!group() && !ctx.groupOpen(group()!.id))
+
   // While the model is still writing the call, its arguments stream in as raw JSON: rows show
   // the description, path or command as soon as it arrives instead of a placeholder.
   const input = createMemo(() => toolInput(props.part))
@@ -2101,55 +2150,118 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
   }
 
   return (
-    <Show when={!shouldHide()}>
-      <Switch>
-        <Match when={display() === "bash"}>
-          <Shell {...toolprops} />
-        </Match>
-        <Match when={display() === "glob"}>
-          <Glob {...toolprops} />
-        </Match>
-        <Match when={display() === "read"}>
-          <Read {...toolprops} />
-        </Match>
-        <Match when={display() === "grep"}>
-          <Grep {...toolprops} />
-        </Match>
-        <Match when={display() === "webfetch"}>
-          <WebFetch {...toolprops} />
-        </Match>
-        <Match when={display() === "websearch"}>
-          <WebSearch {...toolprops} />
-        </Match>
-        <Match when={display() === "write"}>
-          <Write {...toolprops} />
-        </Match>
-        <Match when={display() === "edit"}>
-          <Edit {...toolprops} />
-        </Match>
-        <Match when={display() === "task"}>
-          <Task {...toolprops} />
-        </Match>
-        <Match when={display() === "apply_patch"}>
-          <ApplyPatch {...toolprops} />
-        </Match>
-        <Match when={display() === "todowrite"}>
-          <TodoWrite {...toolprops} />
-        </Match>
-        <Match when={display() === "question"}>
-          <Question {...toolprops} />
-        </Match>
-        <Match when={display() === "skill"}>
-          <Skill {...toolprops} />
-        </Match>
-        <Match when={display() === "invalid"}>
-          <Invalid {...toolprops} />
-        </Match>
-        <Match when={true}>
-          <GenericTool {...toolprops} />
-        </Match>
-      </Switch>
-    </Show>
+    <>
+      <Show when={head()}>{(line) => <ActivityLine group={line()} />}</Show>
+      <Show when={!shouldHide() && !folded()}>
+        <Switch>
+          <Match when={display() === "bash"}>
+            <Shell {...toolprops} />
+          </Match>
+          <Match when={display() === "glob"}>
+            <Glob {...toolprops} />
+          </Match>
+          <Match when={display() === "read"}>
+            <Read {...toolprops} />
+          </Match>
+          <Match when={display() === "grep"}>
+            <Grep {...toolprops} />
+          </Match>
+          <Match when={display() === "webfetch"}>
+            <WebFetch {...toolprops} />
+          </Match>
+          <Match when={display() === "websearch"}>
+            <WebSearch {...toolprops} />
+          </Match>
+          <Match when={display() === "write"}>
+            <Write {...toolprops} />
+          </Match>
+          <Match when={display() === "edit"}>
+            <Edit {...toolprops} />
+          </Match>
+          <Match when={display() === "task"}>
+            <Task {...toolprops} />
+          </Match>
+          <Match when={display() === "apply_patch"}>
+            <ApplyPatch {...toolprops} />
+          </Match>
+          <Match when={display() === "todowrite"}>
+            <TodoWrite {...toolprops} />
+          </Match>
+          <Match when={display() === "question"}>
+            <Question {...toolprops} />
+          </Match>
+          <Match when={display() === "skill"}>
+            <Skill {...toolprops} />
+          </Match>
+          <Match when={display() === "invalid"}>
+            <Invalid {...toolprops} />
+          </Match>
+          <Match when={true}>
+            <GenericTool {...toolprops} />
+          </Match>
+        </Switch>
+      </Show>
+    </>
+  )
+}
+
+// One glyph per meaning, the same as on the rows a line folds: → read or asked, ± changed, $ ran.
+const ACTIVITY_ICON: Record<ActivityGroup["kind"], string> = {
+  explore: "→",
+  edit: "±",
+  run: "$",
+  fetch: "→",
+  websearch: "→",
+}
+
+// "→ Explored 2 files (calc.py, test_calc.py)": a group of finished calls on one line. A click
+// opens this group's rows, the key opens every group. A failed call is named in the line and
+// its "Failed: …" line stays under it while the group is folded.
+function ActivityLine(props: { group: ActivityGroup }) {
+  const ctx = use()
+  const { theme } = useTheme()
+  const renderer = useRenderer()
+  const shortcut = useCommandShortcut("session.toggle.activity")
+  const open = createMemo(() => ctx.groupOpen(props.group.id))
+  // The key is named once, on the last line.
+  const hint = createMemo(() => {
+    if (!shortcut() || ctx.activity().last !== props.group.id) return ""
+    return ` · ${shortcut()} to ${open() ? "fold" : "expand"}`
+  })
+  const separator = createMemo(() => (props.group.kind === "run" || props.group.kind === "websearch" ? " · " : ", "))
+  return (
+    <>
+      <InlineToolRow
+        id={`tool-inline-group-${props.group.id}`}
+        icon={open() ? "▾" : ACTIVITY_ICON[props.group.kind]}
+        color={theme.textMuted}
+        complete={true}
+        pending=""
+        separateAfter={(id) => id !== undefined && ctx.userMessageIDs().has(id)}
+        onMouseUp={() => {
+          if (renderer.getSelection()?.getSelectedText()) return
+          ctx.toggleGroup(props.group.id)
+        }}
+      >
+        {props.group.title} (
+        <Index each={props.group.items}>
+          {(item, index) => (
+            <>
+              {index > 0 ? separator() : ""}
+              <span style={{ fg: item().failed ? theme.error : theme.textMuted }}>
+                {item().failed ? `${item().label}: failed` : item().label}
+              </span>
+            </>
+          )}
+        </Index>
+        {props.group.more ? ` and ${props.group.more} more` : ""}){hint()}
+      </InlineToolRow>
+      <Show when={!open() && props.group.failures.length > 0}>
+        <box id={`tool-inline-group-failures-${props.group.id}`} paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
+          <Index each={props.group.failures}>{(line) => <text fg={theme.error}>{line()}</text>}</Index>
+        </box>
+      </Show>
+    </>
   )
 }
 
@@ -2259,14 +2371,8 @@ function InlineTool(props: {
     () => props.error ?? (props.part.state.status === "error" ? props.part.state.error : undefined),
   )
 
-  const denied = createMemo(
-    () =>
-      // The server marks calls a permission rule denied (the chat folder deny has no "specified a rule" text).
-      (props.part.state.status === "error" && props.part.state.metadata?.denied === true) ||
-      error()?.includes("QuestionRejectedError") ||
-      error()?.includes("rejected permission") ||
-      error()?.includes("specified a rule") ||
-      error()?.includes("user dismissed"),
+  const denied = createMemo(() =>
+    toolDenied(error(), props.part.state.status === "error" ? props.part.state.metadata : undefined),
   )
 
   const failed = createMemo(() => Boolean(error() && !denied()))

@@ -12,6 +12,19 @@ export function toolDisplayMetadata(state: unknown): Record<string, unknown> {
   return state.structured as Record<string, unknown>
 }
 
+/** A call the user or a permission rule turned down: struck through on screen, not shown as a failure. */
+export function toolDenied(error: string | undefined, metadata?: Record<string, unknown>): boolean {
+  // The server marks calls a permission rule denied (the chat folder deny has no "specified a rule" text).
+  if (metadata?.denied === true) return true
+  if (!error) return false
+  return (
+    error.includes("QuestionRejectedError") ||
+    error.includes("rejected permission") ||
+    error.includes("specified a rule") ||
+    error.includes("user dismissed")
+  )
+}
+
 /**
  * One plain line for a tool call that failed, shown under its row so a failure is never silent.
  * The first sentence of the error, cut to fit; the full text opens on click.

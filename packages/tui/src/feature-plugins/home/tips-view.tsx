@@ -272,7 +272,8 @@ const TIPS: Tip[] = [
   "Use {highlight}/keys{/highlight} to add your own model keys next to the hosted Praex models",
   "Commit your project's {highlight}AGENTS.md{/highlight} file to Git for team sharing",
   "Use {highlight}/review{/highlight} to review uncommitted changes, branches, or PRs",
-  (shortcuts) => `Use ${commandText("/help", shortcuts.helpShow())} to show the help dialog`,
+  (shortcuts) =>
+    `Press {highlight}?{/highlight} in an empty prompt for the shortcut sheet, or use ${commandText("/help", shortcuts.helpShow())} for every key and command`,
   "Use {highlight}/rename{/highlight} to rename the current session",
 ]
 

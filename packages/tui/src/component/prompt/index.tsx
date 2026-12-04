@@ -38,11 +38,13 @@ import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
+import { DialogShortcuts } from "../dialog-shortcuts"
 import { type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import type { AssistantMessage, FilePart, UserMessage } from "@opencode-ai/sdk/v2"
 import { Locale } from "../../util/locale"
 import { contextUsage } from "../../util/context-usage"
+import { modeLabel } from "../../util/mode-cycle"
 import { errorMessage } from "../../util/error"
 import { useDialog } from "../../ui/dialog"
 import { DialogProvider as DialogProviderConnect } from "../dialog-provider"
@@ -330,13 +332,16 @@ export function Prompt(props: PromptProps) {
   const footerItems = createMemo<FooterItem[]>(() => {
     const items: FooterItem[] = []
     const wide = dimensions().width >= 110
-    const mode = local.permission.current()
+    // Manual, auto or plan, read from the approval mode and the active agent, so it is true however
+    // either was changed. Amber only while tools run without asking; plan mode reads in the text colour.
+    const mode = local.mode.current()
+    const approval = local.permission.current()
     const key = shortKey(modeShortcut())
-    items.push(
-      mode === "auto"
-        ? { id: "mode", label: `⏵⏵ auto mode on${wide && key ? ` (${key})` : ""}`, color: theme.warning }
-        : { id: "mode", label: `manual approvals${wide && key ? ` (${key})` : ""}` },
-    )
+    items.push({
+      id: "mode",
+      label: `${modeLabel(mode, approval)}${wide && key ? ` (${key})` : ""}`,
+      color: approval === "auto" ? theme.warning : mode === "plan" ? theme.text : undefined,
+    })
     const sessionID = props.sessionID
     if (sessionID) {
       const statuses = sync.data.session_status ?? {}
@@ -961,6 +966,32 @@ export function Prompt(props: PromptProps) {
           cmd: () => {
             setStore("placeholder", randomIndex(shell().length))
             setStore("mode", "shell")
+          },
+        },
+      ],
+    }
+  })
+
+  // `?` in an empty composer opens the shortcut sheet; with text in it, `?` is typed as usual.
+  useBindings(() => {
+    return {
+      target: inputTarget,
+      enabled:
+        inputTarget() !== undefined &&
+        !props.disabled &&
+        store.mode === "normal" &&
+        !auto()?.visible &&
+        store.prompt.input === "",
+      bindings: [
+        {
+          key: "?",
+          desc: "Shortcuts",
+          group: "Prompt",
+          // Keys that arrive in one burst (fast typing, a slow connection) reach this binding before
+          // `enabled` has seen the text typed just before, so the live text is checked again here.
+          cmd: () => {
+            if (input && !input.isDestroyed && input.plainText !== "") return input.insertText("?")
+            dialog.replace(() => <DialogShortcuts />)
           },
         },
       ],

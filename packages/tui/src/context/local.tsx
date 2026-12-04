@@ -13,7 +13,8 @@ import { useTheme } from "./theme"
 import { useToast } from "../ui/toast"
 import { useRoute } from "./route"
 import { useKV } from "./kv"
-import { PERMISSION_MODE_RULES, permissionModeOf } from "@opencode-ai/core/permission/mode"
+import { PERMISSION_MODE_RULES, permissionModeOf, type PermissionMode } from "@opencode-ai/core/permission/mode"
+import { modeOf, nextMode, PLAN_AGENT } from "../util/mode-cycle"
 
 export type LocalTheme = {
   secondary: RGBA
@@ -77,7 +78,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const visibleAgents = createMemo(() => sync.data.agent.filter((agent) => !agent.hidden))
       const [agentStore, setAgentStore] = createStore({
         current: undefined as string | undefined,
+        // the agent that was active before Plan, so leaving plan mode (shift+tab) goes back to it
+        beforePlan: undefined as string | undefined,
       })
+      // Every change of agent goes through here, so "before plan" is known however plan was entered.
+      function go(name: string) {
+        const from = (agents().find((x) => x.name === agentStore.current) ?? agents().at(0))?.name
+        if (name === PLAN_AGENT && from && from !== PLAN_AGENT) setAgentStore("beforePlan", from)
+        setAgentStore("current", name)
+      }
       const colors = createMemo(() => [
         theme.secondary,
         theme.accent,
@@ -94,6 +103,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         current() {
           return agents().find((x) => x.name === agentStore.current) ?? agents().at(0)
         },
+        beforePlan() {
+          return agentStore.beforePlan
+        },
         set(name: string) {
           if (!agents().some((x) => x.name === name))
             return toast.show({
@@ -101,7 +113,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               message: `Agent not found: ${name}`,
               duration: 3000,
             })
-          setAgentStore("current", name)
+          go(name)
         },
         move(direction: 1 | -1) {
           batch(() => {
@@ -111,7 +123,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             if (next < 0) next = agents().length - 1
             if (next >= agents().length) next = 0
             const value = agents()[next]
-            setAgentStore("current", value.name)
+            go(value.name)
           })
         },
         color(name: string) {
@@ -527,8 +539,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
       return {
         current,
-        cycle() {
-          setStored(() => (current() === "manual" ? "auto" : "manual"))
+        set(mode: PermissionMode) {
+          if (mode !== current()) setStored(() => mode)
         },
         // 10-22: resolves once the session carries the current mode's rules (true), or false when the update
         // failed. The prompt awaits it before a session's first message: the route change that runs sync()
@@ -564,6 +576,24 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       if (route.data.type === "session") permission.sync(route.data.sessionID)
     })
 
+    // 4 Dec: shift+tab goes manual, auto, plan (util/mode-cycle.ts). The approval mode above and the active
+    // agent stay two separate things; this only reads them and moves both in one step.
+    const mode = {
+      current: createMemo(() => modeOf({ agent: agent.current()?.name, approval: permission.current() })),
+      cycle() {
+        const step = nextMode({
+          agent: agent.current()?.name,
+          approval: permission.current(),
+          agents: agent.list().map((item) => item.name),
+          before: agent.beforePlan(),
+        })
+        batch(() => {
+          permission.set(step.approval)
+          if (step.agent) agent.set(step.agent)
+        })
+      },
+    }
+
     const mcp = {
       isEnabled(name: string) {
         const status = sync.data.mcp[name]
@@ -598,6 +628,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       mcp,
       session,
       permission,
+      mode,
     }
     return result
   },

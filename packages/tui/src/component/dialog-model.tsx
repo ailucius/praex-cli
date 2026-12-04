@@ -8,6 +8,7 @@ import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
 import { useConnected } from "./use-connected"
 import { useSync } from "../context/sync"
+import { hideDuplicateModels, isHosted, sortProviders } from "../util/model-picker"
 
 export function DialogModel(props: { providerID?: string }) {
   const local = useLocal()
@@ -25,6 +26,9 @@ export function DialogModel(props: { providerID?: string }) {
     const showSections = showExtra() && needle.length === 0
     const favorites = connected() ? local.model.favorite() : []
     const recents = local.model.recent()
+    // The hosted models always sit together in the Praex group at the top, so Favorites and Recent
+    // list only models from the user's own providers.
+    const own = (items: typeof favorites) => items.filter((item) => !isHosted(item.providerID))
 
     function toOptions(items: typeof favorites, category: string) {
       if (!showSections) return []
@@ -38,6 +42,7 @@ export function DialogModel(props: { providerID?: string }) {
             key: item,
             value: { providerID: provider.id, modelID: model.id },
             title: model.name ?? item.modelID,
+            providerName: provider.name,
             description: provider.name,
             category,
             disabled: provider.id === "opencode" && model.id.includes("-nano"),
@@ -50,25 +55,18 @@ export function DialogModel(props: { providerID?: string }) {
       })
     }
 
-    const favoriteOptions = toOptions(favorites, "Favorites")
+    const favoriteOptions = toOptions(own(favorites), "Favorites")
     const recentOptions = toOptions(
-      recents.filter(
+      own(recents).filter(
         (item) => !favorites.some((fav) => fav.providerID === item.providerID && fav.modelID === item.modelID),
       ),
       "Recent",
     )
 
-    // Our own model tiers (lite/mid/frontier — three providers all display-named "Praex" so
-    // they merge into one category) pin to the top of /models. opencode gateway next
-    // (free + subscription models), then everything else. Personal-phase default.
-    const PRAEX_PROVIDERS = new Set(["lucia", "lucia-lite", "glm", "praex-cloud"])
+    // The hosted Praex models (the gateway's lineup) come first, then the user's own providers:
+    // the opencode gateway, then the rest by name.
     const providerOptions = pipe(
-      sync.data.provider,
-      sortBy(
-        (provider) => !PRAEX_PROVIDERS.has(provider.id),
-        (provider) => provider.id !== "opencode",
-        (provider) => provider.name,
-      ),
+      sortProviders(sync.data.provider),
       flatMap((provider) =>
         pipe(
           provider.models,
@@ -78,6 +76,7 @@ export function DialogModel(props: { providerID?: string }) {
           map(([model, info]) => ({
             value: { providerID: provider.id, modelID: model },
             title: info.name ?? model,
+            providerName: provider.name,
             releaseDate: info.release_date,
             description: favorites.some((item) => item.providerID === provider.id && item.modelID === model)
               ? "favorite"
@@ -92,7 +91,7 @@ export function DialogModel(props: { providerID?: string }) {
             },
           })),
           filter((option) => {
-            if (!showSections) return true
+            if (!showSections || isHosted(provider.id)) return true
             if (
               favorites.some(
                 (item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID,
@@ -123,14 +122,31 @@ export function DialogModel(props: { providerID?: string }) {
         )
       : []
 
+    // The same model is listed once (see hideDuplicateModels): the hosted row wins, then the model in use.
+    const current = local.model.current()
     if (needle) {
+      // Matches keep their order of relevance, with the hosted ones ahead of the user's own providers.
+      const found = fuzzysort
+        .go(needle, hideDuplicateModels(providerOptions, current), { keys: ["title", "category"] })
+        .map((x) => x.obj)
       return [
-        ...fuzzysort.go(needle, providerOptions, { keys: ["title", "category"] }).map((x) => x.obj),
+        ...sortBy(found, (option) => !isHosted(option.value.providerID)),
         ...fuzzysort.go(needle, popularProviders, { keys: ["title"] }).map((x) => x.obj),
       ]
     }
 
-    return [...favoriteOptions, ...recentOptions, ...providerOptions, ...popularProviders]
+    return [
+      ...hideDuplicateModels(
+        [
+          ...providerOptions.filter((option) => isHosted(option.value.providerID)),
+          ...favoriteOptions,
+          ...recentOptions,
+          ...providerOptions.filter((option) => !isHosted(option.value.providerID)),
+        ],
+        current,
+      ),
+      ...popularProviders,
+    ]
   })
 
   const provider = createMemo(() =>

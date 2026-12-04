@@ -49,6 +49,7 @@ import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
 import { DialogRemote } from "./component/dialog-remote"
 import { DialogUsage } from "./component/dialog-usage"
+import { DialogContextUsage } from "./component/dialog-context"
 import { DialogAgent } from "./component/dialog-agent"
 import { DialogSessionList } from "./component/dialog-session-list"
 import { DialogWorkspaceList } from "./component/dialog-workspace-list"
@@ -66,6 +67,7 @@ import { isDefaultTitle } from "./util/session"
 import { setInstalledUpdate, setStatusItem } from "./context/status-items"
 import { KVProvider, useKV } from "./context/kv"
 import * as Model from "./util/model"
+import { modeNotice } from "./util/mode-cycle"
 import { ArgsProvider, useArgs, type Args } from "./context/args"
 import open from "open"
 import { PromptRefProvider, usePromptRef } from "./context/prompt"
@@ -827,17 +829,15 @@ function App(props: {
       },
       {
         name: "permission.mode.cycle",
-        title: "Cycle permission mode",
+        title: "Change mode: manual, auto, plan",
         category: "Agent",
         slashName: "mode",
         run: () => {
-          local.permission.cycle()
+          // 4 Dec: manual, auto, plan. Plan is the Plan agent; the approval mode stays manual or auto.
+          local.mode.cycle()
           toast.show({
             variant: local.permission.current() === "auto" ? "warning" : "info",
-            message:
-              local.permission.current() === "auto"
-                ? "Auto mode: runs tools without asking, stops for destructive commands"
-                : "Manual mode: sensitive tools ask first",
+            message: modeNotice(local.mode.current(), local.permission.current()),
             duration: 2000,
           })
         },
@@ -1005,6 +1005,17 @@ function App(props: {
         run: () => {
           const sessionID = route.data.type === "session" ? route.data.sessionID : undefined
           dialog.replace(() => <DialogUsage sessionID={sessionID} />)
+        },
+      },
+      {
+        // 4 Dec: what fills the context, by category; the total is the footer's own number
+        name: "session.context",
+        title: "Context: what fills it",
+        slashName: "context",
+        category: "Session",
+        run: () => {
+          const sessionID = route.data.type === "session" ? route.data.sessionID : undefined
+          dialog.replace(() => <DialogContextUsage sessionID={sessionID} />)
         },
       },
       {

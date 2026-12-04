@@ -1,0 +1,119 @@
+import { describe, expect, test } from "bun:test"
+import type { Part } from "@opencode-ai/sdk/v2"
+import { runReceipt } from "../../src/util/receipt"
+
+const call = (tool: string, input: Record<string, unknown>, state: Record<string, unknown> = {}) =>
+  ({ id: "p", type: "tool", tool, state: { status: "completed", input, metadata: {}, ...state } }) as unknown as Part
+const bash = (command: string, exit = 0, output = "") => call("bash", { command }, { metadata: { exit, output } })
+const rejected = (command: string) =>
+  call("bash", { command }, { status: "error", error: "The user rejected permission to use this tool" })
+const edit = (filePath: string, additions: number, deletions: number) =>
+  call("edit", { filePath }, { metadata: { filediff: { additions, deletions } } })
+const text = (lines: ReturnType<typeof runReceipt>) => lines.map((line) => `${line.label}: ${line.text}`)
+
+describe("run receipt", () => {
+  test("says what changed, what ran and what could not run", () => {
+    const parts = [
+      call("read", { filePath: "/w/calc.py" }),
+      edit("/w/calc.py", 2, 0),
+      bash("python3 -m pytest -q", 1, "/usr/bin/python3: No module named pytest"),
+      bash("python3 test_calc.py", 0, "2 passed"),
+    ]
+    expect(text(runReceipt(parts))).toEqual([
+      "Changed: calc.py (+2 -0)",
+      "Ran: python3 test_calc.py",
+      "Could not run: python3 -m pytest -q (not found)",
+    ])
+  })
+
+  test("edits to one file add up, and new, rewritten and deleted files say so", () => {
+    const parts = [
+      edit("/w/calc.py", 2, 0),
+      edit("/w/calc.py", 1, 3),
+      call("write", { filePath: "/w/notes.md" }, { metadata: { exists: false } }),
+      call("write", { filePath: "/w/README.md" }, { metadata: { exists: true } }),
+      call(
+        "apply_patch",
+        {},
+        {
+          metadata: {
+            files: [
+              { filePath: "/w/old.py", type: "delete", additions: 0, deletions: 9 },
+              { filePath: "/w/src/index.ts", type: "update", additions: 4, deletions: 1 },
+              { filePath: "/w/test/index.ts", type: "update", additions: 1, deletions: 1 },
+            ],
+          },
+        },
+      ),
+    ]
+    expect(text(runReceipt(parts))).toEqual([
+      "Changed: calc.py (+3 -3), notes.md (new file), README.md (rewritten), old.py (deleted) and 2 more",
+    ])
+    expect(text(runReceipt(parts.slice(4)))).toEqual([
+      "Changed: old.py (deleted), src/index.ts (+4 -1), test/index.ts (+1 -1)",
+    ])
+  })
+
+  test("a command that ran and failed is not the same as one that is missing", () => {
+    const parts = [
+      bash("pytest -q", 1, "1 failed, 1 passed in 0.02s"),
+      bash("ruff check .", 127, "bash: ruff: command not found"),
+      rejected("rm -rf build"),
+      call("bash", { command: "sleep 600" }, { status: "error", error: "Tool execution aborted" }),
+    ]
+    expect(text(runReceipt(parts))).toEqual([
+      "Ran: pytest -q (failed)",
+      "Could not run: ruff check . (not found) · rm -rf build (not allowed) · sleep 600 (did not finish)",
+    ])
+  })
+
+  test("installs are named, and nothing is said about them unless one was tried or asked for", () => {
+    expect(text(runReceipt([bash("make")]))).toEqual(["Ran: make"])
+    expect(text(runReceipt([bash("make")], "install pytest and run the tests"))).toEqual([
+      "Ran: make",
+      "Installed: nothing",
+    ])
+    expect(text(runReceipt([bash("python3 -m pip install pytest -q 2>&1 | tail -2")]))).toEqual(["Installed: pytest"])
+    expect(text(runReceipt([bash("npm install")]))).toEqual(["Installed: npm install"])
+    expect(text(runReceipt([rejected("pip install pytest")]))).toEqual([
+      "Could not run: pip install pytest (not allowed)",
+      "Installed: nothing",
+    ])
+    expect(text(runReceipt([bash("npm init -y"), bash("git add .")]))).toEqual(["Ran: npm init -y · git add ."])
+  })
+
+  test("commands that only look around are left out of Ran", () => {
+    const parts = [
+      bash("ls -la /w"),
+      bash("cat README.md | head -20"),
+      bash("grep -rn mean .", 1, ""),
+      bash("git status && git diff"),
+      bash("sed -n '1,20p' calc.py"),
+      bash("find . -name '*.py' 2>/dev/null"),
+      edit("/w/calc.py", 2, 0),
+      bash("python3 test_calc.py", 0, "2 passed"),
+    ]
+    expect(text(runReceipt(parts))).toEqual(["Changed: calc.py (+2 -0)", "Ran: python3 test_calc.py"])
+    // a turn that only looked has nothing to list
+    expect(runReceipt([bash("ls"), bash("pwd")])).toEqual([])
+    // a look that writes a file, changes something or is chained with a real command is listed
+    expect(text(runReceipt([bash("ls > files.txt")]))).toEqual(["Ran: ls > files.txt"])
+    expect(text(runReceipt([bash("cd src && make")]))).toEqual(["Ran: cd src && make"])
+    expect(text(runReceipt([bash("sed -i s/a/b/ calc.py")]))).toEqual(["Ran: sed -i s/a/b/ calc.py"])
+    expect(text(runReceipt([bash("find . -name '*.pyc' -delete")]))).toEqual(["Ran: find . -name '*.pyc' -delete"])
+    expect(text(runReceipt([bash("git checkout main")]))).toEqual(["Ran: git checkout main"])
+    expect(text(runReceipt([bash("echo $(make)")]))).toEqual(["Ran: echo $(make)"])
+    // a program that is missing or a command that was refused is still named
+    expect(text(runReceipt([bash("rg mean", 127, "bash: rg: command not found")]))).toEqual([
+      "Could not run: rg mean (not found)",
+    ])
+    expect(text(runReceipt([rejected("cat .env")]))).toEqual(["Could not run: cat .env (not allowed)"])
+  })
+
+  test("a turn without tool calls, or with calls still running, has no receipt", () => {
+    expect(runReceipt([{ id: "t", type: "text", text: "Hello." } as unknown as Part], "install it")).toEqual([])
+    expect(runReceipt([call("bash", { command: "pytest" }, { status: "running" })])).toEqual([])
+    // Reading alone leaves nothing to report.
+    expect(runReceipt([call("read", { filePath: "/w/calc.py" })])).toEqual([])
+  })
+})

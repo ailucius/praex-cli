@@ -12,7 +12,7 @@ const KEYS: { command: string; label: string; fallback?: string }[] = [
   { command: "help.show", label: "This help" },
   { command: "model.list", label: "Choose a model" },
   { command: "agent.cycle", label: "Switch agent (Build / Plan)" },
-  { command: "permission.mode.cycle", label: "Permission mode (manual / auto)" },
+  { command: "permission.mode.cycle", label: "Mode (manual / auto / plan)" },
   { command: "provider.connect", label: "Connect your own provider" },
   { command: "session.new", label: "New session" },
   { command: "session.list", label: "Sessions" },
@@ -113,7 +113,8 @@ export function DialogHelp() {
           <Section title="Permissions">
             <text fg={theme.textMuted} wrapMode="word">
               Manual is the default: file edits and shell commands ask first, with Allow once, Allow always or
-              Reject. Auto runs tools without asking and shows ⏵⏵ auto in the composer. Switch with /mode.
+              Reject. Auto runs tools without asking and shows ⏵⏵ auto in the composer. Plan reads and plans and
+              makes no edits. Switch with /mode.
             </text>
           </Section>
 
