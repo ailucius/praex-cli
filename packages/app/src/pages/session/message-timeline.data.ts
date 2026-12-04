@@ -1,6 +1,8 @@
 import { parseCommentNote, readCommentMetadata } from "@/utils/comment-note"
 import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } from "@opencode-ai/sdk/v2"
 import { groupParts, PartGroup, renderable } from "@opencode-ai/ui/message-part"
+import { runReceipt, type ReceiptLine } from "@opencode-ai/ui/util/run-receipt"
+import { shortThoughts, workCounts } from "@opencode-ai/ui/util/run-summary"
 import { Data, Equal } from "effect"
 
 export type SummaryDiff = SnapshotFileDiff & { file: string }
@@ -8,6 +10,36 @@ export type SummaryDiff = SnapshotFileDiff & { file: string }
 // 10-24 (audit C09): the agent loop's hidden nudges and completion checks are user messages made only of
 // synthetic text. They continue the person's turn: no user row, and their replies belong to the turn before.
 export const syntheticOnly = (parts: Part[]) => parts.length > 0 && parts.every((p) => p.type === "text" && p.synthetic)
+
+type TurnMessage = { readonly id: string; readonly role: string; readonly parentID?: string }
+
+// Each hidden nudge's id, mapped to the person's turn it continues. A nudge with no real turn before it opens its own.
+export function turnOwners(messages: readonly TurnMessage[], parts: (messageID: string) => Part[]) {
+  const owners = new Map<string, string>()
+  let lastReal: string | undefined
+  for (const message of messages) {
+    if (message.role !== "user") continue
+    if (lastReal && syntheticOnly(parts(message.id))) owners.set(message.id, lastReal)
+    else lastReal = message.id
+  }
+  return owners
+}
+
+// 5 Dec (review): the turn still running is the person's, not the hidden nudge the loop just sent, or the turn
+// would fold into "Worked for" and show its receipt while it is still working.
+export function activeTurnID(input: {
+  messages: readonly TurnMessage[]
+  /** The user message the reply being written answers, looked up by the caller. */
+  pendingParent?: TurnMessage
+  busy: boolean
+  owners: ReadonlyMap<string, string>
+}) {
+  const owner = (id: string) => input.owners.get(id) ?? id
+  if (input.pendingParent?.role === "user") return owner(input.pendingParent.id)
+  if (!input.busy) return undefined
+  const last = input.messages.findLast((message) => message.role === "user")
+  return last ? owner(last.id) : undefined
+}
 
 export type TimelineRowMap = {
   CommentStrip: {
@@ -28,12 +60,40 @@ export type TimelineRowMap = {
     group: PartGroup
     previousAssistantPart: boolean
   }
+  WorkSummary: TimelineWorkSummary
+  RunReceipt: TimelineRunReceipt
   Thinking: { userMessageID: string }
   Retry: { userMessageID: string }
   DiffSummary: { userMessageID: string; diffs: SummaryDiff[] }
   Error: { userMessageID: string; text: string }
   BottomSpacer: {}
 }
+
+// 4 Dec (stage 1 run view): a finished turn that used tools folds its steps into one "Worked for 38s" line
+// with what the work was; clicking it brings the rows back as they were. Plain counts so rows compare by value.
+// 5 Dec: whether it is open is read from the turn view where it is drawn, not kept here; a row that changes is
+// re-created in the list and its button loses keyboard focus.
+type TimelineWorkSummary = {
+  userMessageID: string
+  durationMs: number | undefined
+  read: number
+  searched: number
+  edited: number
+  ran: number
+  fetched: number
+  webSearched: number
+}
+
+// The run receipt under the answer (the terminal's, from packages/ui): what the turn changed, ran, could not
+// run and installed. "Review" on the Changed line opens the changed-files card that used to sit there.
+type TimelineRunReceipt = {
+  userMessageID: string
+  lines: ReceiptLine[]
+  diffs: boolean
+}
+
+// What the person opened in a turn: its folded steps, and the changed-files card under the receipt.
+export type TurnView = { workOpen?: boolean; diffsOpen?: boolean }
 
 export namespace TimelineRow {
   export class CommentStrip extends Data.TaggedClass("CommentStrip")<{
@@ -54,6 +114,8 @@ export namespace TimelineRow {
     group: PartGroup
     previousAssistantPart: boolean
   }> {}
+  export class WorkSummary extends Data.TaggedClass("WorkSummary")<TimelineWorkSummary> {}
+  export class RunReceipt extends Data.TaggedClass("RunReceipt")<TimelineRunReceipt> {}
   export class Thinking extends Data.TaggedClass("Thinking")<{
     userMessageID: string
   }> {}
@@ -75,6 +137,8 @@ export namespace TimelineRow {
     | UserMessage
     | TurnDivider
     | AssistantPart
+    | WorkSummary
+    | RunReceipt
     | Thinking
     | DiffSummary
     | Error
@@ -91,6 +155,10 @@ export namespace TimelineRow {
         return `turn-divider:${row.userMessageID}:${row.label}`
       case "AssistantPart":
         return `assistant-part:${row.userMessageID}:${row.group.key}`
+      case "WorkSummary":
+        return `work-summary:${row.userMessageID}`
+      case "RunReceipt":
+        return `run-receipt:${row.userMessageID}`
       case "Thinking":
         return `thinking:${row.userMessageID}`
       case "DiffSummary":
@@ -117,6 +185,7 @@ export namespace Timeline {
     index: number,
     status: SessionStatus["type"],
     isActive: boolean,
+    view: TurnView = {},
   ) {
     const rows: TimelineRow.TimelineRow[] = []
 
@@ -127,16 +196,20 @@ export namespace Timeline {
     const interruptedMessageIndex = assistantMessages.findIndex((m) => m.error?.name === "MessageAbortedError")
     const interrupted = interruptedMessageIndex !== -1
     const error = assistantMessages.find((m) => m.error && m.error.name !== "MessageAbortedError")?.error
+    const finished = !(isActive && status !== "idle")
+    const turnParts = compaction ? [] : assistantMessages.flatMap((message) => getMessageParts(message.id))
+    // 4 Dec: thinking under two seconds is not shown, the terminal's rule (THOUGHT_MIN_MS, see shortThoughts)
+    const quiet = shortThoughts(turnParts)
 
     // A compaction turn shows only its "Conversation compacted" divider. The summary the model
     // wrote (Goal / Progress / Next Steps template) is context for the model, not chat.
     const assistantPartRefs = assistantMessages.flatMap((message, messageIndex) =>
       (compaction && message.summary === true ? [] : getMessageParts(message.id))
-        .filter((part) => renderable(part))
+        .filter((part) => renderable(part) && !quiet.has(part.id))
         .map((part) => ({ messageID: message.id, messageIndex, part })),
     )
     // 10-22: finished routine commands fold into the quiet group once the turn is over (see groupParts)
-    const fold = { foldCommands: !(isActive && status !== "idle") }
+    const fold = { foldCommands: finished }
     const assistantItems =
       interrupted && !compaction
         ? [
@@ -155,6 +228,27 @@ export namespace Timeline {
             ),
           ]
         : groupParts(assistantPartRefs, fold).map((group) => ({ type: "part" as const, group }))
+
+    // 4 Dec: a finished turn that used tools reads "Worked for 38s, read 2 files, edited 1, ran 2 commands" over
+    // its answer; the steps (thinking, tool rows, notes written between them) stay folded under that line
+    // until it is opened. A running, stopped or compacted turn keeps its rows as they are.
+    const partByID = new Map(assistantPartRefs.map((ref) => [ref.part.id, ref.part] as const))
+    const answer = (item: (typeof assistantItems)[number]) =>
+      item.type === "part" && item.group.type === "part" && partByID.get(item.group.ref.partID)?.type === "text"
+    let answerStart = assistantItems.length
+    while (answerStart > 0 && answer(assistantItems[answerStart - 1]!)) answerStart--
+    const work =
+      finished &&
+      !interrupted &&
+      !compaction &&
+      answerStart > 0 &&
+      assistantPartRefs.some((ref) => ref.part.type === "tool")
+        ? new TimelineRow.WorkSummary({
+            userMessageID: userMessage.id,
+            durationMs: turnDuration(userMessage, assistantMessages),
+            ...workCounts(turnParts),
+          })
+        : undefined
     if (comments.length > 0)
       rows.push(
         new TimelineRow.CommentStrip({
@@ -181,7 +275,9 @@ export namespace Timeline {
     }
 
     let assistantGroupIndex = 0
-    assistantItems.forEach((item) => {
+    if (work) rows.push(work)
+    assistantItems.forEach((item, itemIndex) => {
+      if (work && !view.workOpen && itemIndex < answerStart) return
       if (item.type === "interrupted") {
         rows.push(
           new TimelineRow.TurnDivider({
@@ -196,7 +292,7 @@ export namespace Timeline {
         new TimelineRow.AssistantPart({
           userMessageID: userMessage.id,
           group: item.group,
-          previousAssistantPart: assistantGroupIndex > 0,
+          previousAssistantPart: assistantGroupIndex > 0 || !!work,
         }),
       )
       assistantGroupIndex += 1
@@ -228,7 +324,20 @@ export namespace Timeline {
         return result
       }, [])
       .reverse()
-    if (diffs.length > 0 && (status === "idle" || !isActive)) {
+    // The receipt is the summary; the changed-files card is one click away on its Changed line. When the
+    // receipt has no Changed line (a command wrote the files) the card shows as before.
+    const receipt = finished && !compaction ? runReceipt(turnParts, askedText(userParts)) : []
+    const changedLine = receipt.some((line) => line.label === "Changed")
+    if (receipt.length > 0) {
+      rows.push(
+        new TimelineRow.RunReceipt({
+          userMessageID: userMessage.id,
+          lines: receipt,
+          diffs: diffs.length > 0,
+        }),
+      )
+    }
+    if (diffs.length > 0 && finished && (!changedLine || view.diffsOpen)) {
       rows.push(
         new TimelineRow.DiffSummary({
           userMessageID: userMessage.id,
@@ -250,6 +359,24 @@ export namespace Timeline {
     }
 
     return rows
+  }
+
+  // The turn's working time: from the person's message to the last reply that finished.
+  export function turnDuration(userMessage: UserMessage, assistantMessages: AssistantMessage[]) {
+    const end = assistantMessages.reduce<number | undefined>((max, item) => {
+      const completed = item.time.completed
+      if (typeof completed !== "number") return max
+      return max === undefined ? completed : Math.max(max, completed)
+    }, undefined)
+    if (end === undefined || end < userMessage.time.created) return
+    return end - userMessage.time.created
+  }
+
+  // What the person asked, for the receipt's "Installed: nothing" when they asked for an install.
+  function askedText(parts: Part[]) {
+    return parts
+      .flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : []))
+      .join("\n")
   }
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {

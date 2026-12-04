@@ -71,7 +71,24 @@ import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
 import { formatTurnTime, TURN_GAP_MS } from "@/pages/session/turn-time"
 import { makeTimer } from "@solid-primitives/timer"
-import { MessageComment, SummaryDiff, syntheticOnly, Timeline, TimelineRow, TimelineRowMap } from "./message-timeline.data"
+import { workSummary, workTitle } from "@opencode-ai/ui/util/run-summary"
+import type { ReceiptLine } from "@opencode-ai/ui/util/run-receipt"
+import {
+  activeTurnID,
+  MessageComment,
+  SummaryDiff,
+  Timeline,
+  TimelineRow,
+  TimelineRowMap,
+  turnOwners,
+} from "./message-timeline.data"
+
+const RECEIPT_LABEL = {
+  Changed: "ui.sessionTurn.receipt.changed",
+  Ran: "ui.sessionTurn.receipt.ran",
+  "Could not run": "ui.sessionTurn.receipt.blocked",
+  Installed: "ui.sessionTurn.receipt.installed",
+} as const satisfies Record<ReceiptLine["label"], string>
 
 const emptyMessages: MessageType[] = []
 const emptyParts: PartType[] = []
@@ -305,16 +322,11 @@ export function MessageTimeline(props: {
   // declared before the first memo that reads it: memos run as they are created, so a later
   // declaration is still uninitialised there and throws once a chat has a second turn
   const getMsgParts = (msgId: string) => sync().data.part[msgId] ?? emptyParts
+  // replies to a hidden nudge or completion check belong to the person's turn before it (turnOwners)
+  const owners = createMemo(() => turnOwners(sessionMessages(), getMsgParts))
   const assistantMessagesByParent = createMemo(() => {
     const result = new Map<string, AssistantMessage[]>()
-    // replies to a hidden nudge or completion check belong to the person's turn before it (syntheticOnly)
-    const owner = new Map<string, string>()
-    let lastReal: string | undefined
-    for (const message of sessionMessages()) {
-      if (message.role !== "user") continue
-      if (lastReal && syntheticOnly(getMsgParts(message.id))) owner.set(message.id, lastReal)
-      else lastReal = message.id
-    }
+    const owner = owners()
     for (const message of sessionMessages()) {
       if (message.role !== "assistant") continue
       const parentID = owner.get(message.parentID) ?? message.parentID
@@ -356,23 +368,15 @@ export function MessageTimeline(props: {
   })
 
   const activeMessageID = createMemo(() => {
+    const messages = sessionMessages()
     const parentID = pending()?.parentID
-    if (parentID) {
-      const messages = sessionMessages()
-      const result = Binary.search(messages, parentID, (message) => message.id)
-      const message = result.found ? messages[result.index] : messages.find((item) => item.id === parentID)
-      if (message && message.role === "user") return message.id
-    }
-
-    const status = sessionStatus()
-    if (status.type !== "idle") {
-      const messages = sessionMessages()
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === "user") return messages[i].id
-      }
-    }
-
-    return undefined
+    const found = parentID ? Binary.search(messages, parentID, (message) => message.id) : undefined
+    const pendingParent = !parentID
+      ? undefined
+      : found?.found
+        ? messages[found.index]
+        : messages.find((item) => item.id === parentID)
+    return activeTurnID({ messages, pendingParent, busy: sessionStatus().type !== "idle", owners: owners() })
   })
   const info = createMemo(() => {
     const id = sessionID()
@@ -416,6 +420,13 @@ export function MessageTimeline(props: {
   })
   const showHeader = createMemo(() => !!(titleValue() || parentID()))
 
+  // 4 Dec: which finished turns the person opened: the "Worked for" line, and the changed-files card under the
+  // receipt. Declared before the memos that read it (see getMsgParts above).
+  const [turnView, setTurnView] = createStore<{ work: Record<string, boolean>; diffs: Record<string, boolean> }>({
+    work: {},
+    diffs: {},
+  })
+
   const messageRowMemos = createMemo(
     mapArray(
       () => props.userMessages,
@@ -428,6 +439,7 @@ export function MessageTimeline(props: {
             indexAccessor(),
             sessionStatus().type,
             activeMessageID() === userMessage.id,
+            { workOpen: turnView.work[userMessage.id], diffsOpen: turnView.diffs[userMessage.id] },
           )
 
           return reuseTimelineRows(previous, rows)
@@ -1127,7 +1139,7 @@ export function MessageTimeline(props: {
           "md:max-w-200 2xl:max-w-[1000px]": props.centered,
           "md:mx-auto": props.centered,
           "pt-6": previousUserMessage(),
-          "pt-3": previousAssistantPart(),
+          "pt-3": previousAssistantPart() || input.row()._tag === "RunReceipt",
         }}
       >
         <div data-component="session-turn" class="min-w-0 w-full relative" style={{ height: "auto" }}>
@@ -1136,6 +1148,10 @@ export function MessageTimeline(props: {
       </div>
     )
   }
+
+  // run-summary builds its line from i18n keys it names itself
+  const translate = (key: string, params?: Record<string, string>) =>
+    language.t(key as Parameters<typeof language.t>[0], params)
 
   const renderTimelineRow = (row: Accessor<TimelineRow.TimelineRow>) => {
     switch (row()._tag) {
@@ -1260,6 +1276,101 @@ export function MessageTimeline(props: {
               >
                 {renderAssistantPartGroup(assistantPartRow)}
               </div>
+            </div>
+          </TimelineRowFrame>
+        )
+      }
+      case "WorkSummary": {
+        const workRow = row as Accessor<TimelineRowByTag<"WorkSummary">>
+        const numfmt = createMemo(() => new Intl.NumberFormat(language.intl()))
+        const format = (n: number) => numfmt().format(n)
+        const title = createMemo(() => workTitle(workRow().durationMs, translate, format))
+        const summary = createMemo(() => workSummary(workRow(), translate, format))
+        const open = () => !!turnView.work[workRow().userMessageID]
+        const toggle = () => {
+          setTurnView("work", workRow().userMessageID, !open())
+          measureTimeline()
+        }
+        return (
+          <TimelineRowFrame row={workRow}>
+            <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+              <button
+                type="button"
+                data-component="context-tool-group-trigger"
+                data-slot="session-turn-work-summary"
+                class="cursor-pointer text-left"
+                aria-expanded={open()}
+                title={language.t(open() ? "ui.sessionTurn.steps.hide" : "ui.sessionTurn.steps.show")}
+                onClick={toggle}
+              >
+                <span
+                  data-slot="context-tool-group-title"
+                  class="min-w-0 flex items-center gap-2 text-14-medium text-text-strong"
+                >
+                  <span data-slot="context-tool-group-icon" aria-hidden="true">
+                    <Icon name="chevron-down" size="small" classList={{ "-rotate-90": !open() }} />
+                  </span>
+                  <span data-slot="context-tool-group-label" class="shrink-0">
+                    {title()}
+                  </span>
+                  <Show when={summary()}>
+                    {/* 5 Dec: a dim dot keeps "Worked for 14s" and "read 2 files" from reading as one phrase */}
+                    <span data-slot="session-turn-work-separator" aria-hidden="true" class="shrink-0 text-text-weaker">
+                      ·
+                    </span>
+                    <span
+                      data-slot="context-tool-group-summary"
+                      class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-normal text-text-weak"
+                    >
+                      {summary()}
+                    </span>
+                  </Show>
+                </span>
+              </button>
+            </div>
+          </TimelineRowFrame>
+        )
+      }
+      case "RunReceipt": {
+        const receiptRow = row as Accessor<TimelineRowByTag<"RunReceipt">>
+        const review = () => !!turnView.diffs[receiptRow().userMessageID]
+        const toggleReview = () => {
+          setTurnView("diffs", receiptRow().userMessageID, !review())
+          measureTimeline()
+        }
+        return (
+          <TimelineRowFrame row={receiptRow}>
+            <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
+              <section
+                data-slot="session-turn-receipt"
+                aria-label={language.t("ui.sessionTurn.receipt.title")}
+                class="flex flex-col gap-1 rounded-[6px] border border-border-weak-base px-3 py-2"
+              >
+                <div class="text-12-medium text-text-weak select-none">
+                  {language.t("ui.sessionTurn.receipt.title")}
+                </div>
+                <For each={receiptRow().lines}>
+                  {(line) => (
+                    <div data-slot="session-turn-receipt-line" class="flex items-baseline gap-3 min-w-0 text-12-regular">
+                      <span class="shrink-0 w-24 text-text-weak">{language.t(RECEIPT_LABEL[line.label])}</span>
+                      <span class="min-w-0 flex-1 text-text-strong break-words">{line.text}</span>
+                      <Show when={line.label === "Changed" && receiptRow().diffs}>
+                        <button
+                          type="button"
+                          data-slot="session-turn-receipt-review"
+                          class="shrink-0 cursor-pointer text-12-medium text-text-weak hover:text-text-strong"
+                          aria-expanded={review()}
+                          onClick={toggleReview}
+                        >
+                          {language.t(
+                            review() ? "ui.sessionTurn.receipt.hideReview" : "ui.sessionTurn.receipt.review",
+                          )}
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </section>
             </div>
           </TimelineRowFrame>
         )

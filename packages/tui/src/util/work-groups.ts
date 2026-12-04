@@ -1,5 +1,10 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2"
+import { fileLabels, lastLine, short } from "@opencode-ai/ui/util/tool-text"
 import { toolDenied, toolFailureLine } from "./tool-display"
+
+// The pure helpers and the thinking threshold live in packages/ui, shared with the desktop (4 Dec).
+export { fileLabels, lastLine, short }
+export { THOUGHT_MIN_MS } from "@opencode-ai/ui/util/run-summary"
 
 // A run reads cleanly when finished work folds into short lines by kind, in plain words:
 // "Explored 2 files (calc.py, test_calc.py)", "Edited 1 file (calc.py)",
@@ -31,8 +36,6 @@ const KINDS: Record<string, ActivityKind> = {
 // How many names a line lists before "and N more". Failed calls are always named.
 const LISTED = 4
 const FAILURES_SHOWN = 3
-// A thinking row shorter than this is not shown.
-export const THOUGHT_MIN_MS = 2000
 
 export type ActivityItem = { label: string; failed: boolean }
 
@@ -86,42 +89,12 @@ function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
-export function short(value: string, max: number) {
-  const line = value.split("\n")[0]!.trim()
-  return line.length > max ? line.slice(0, max - 1).trimEnd() + "…" : line
-}
-
 function segments(value: string) {
   return value.split(/[\\/]+/).filter(Boolean)
 }
 
-// The name each path goes by in a line: its file name, with its folder when two files share one.
-export function fileLabels(paths: readonly string[]) {
-  const names = new Map<string, number>()
-  for (const item of new Set(paths)) {
-    const name = segments(item).at(-1) ?? item
-    names.set(name, (names.get(name) ?? 0) + 1)
-  }
-  return new Map(
-    paths.map((item) => {
-      const name = segments(item).at(-1) ?? item
-      return [item, names.get(name)! > 1 ? segments(item).slice(-2).join("/") : name]
-    }),
-  )
-}
-
 function count(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`
-}
-
-// The last line a command printed says why it failed ("No module named pytest", "1 failed, 1 passed").
-export function lastLine(output: unknown) {
-  if (typeof output !== "string") return
-  return output
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .findLast((line) => line && !/^<\/?shell_metadata>$/.test(line))
 }
 
 function describe(part: Tool): Call[] {
