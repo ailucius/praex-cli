@@ -3,6 +3,7 @@ import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Installation } from "@/installation"
+import { SessionLive } from "@/session/live"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue, Schema } from "effect"
@@ -20,6 +21,12 @@ function eventData(data: unknown): Sse.Event {
     id: undefined,
     data: JSON.stringify(data),
   }
+}
+
+function liveSnapshot(): GlobalBusEvent[] {
+  const sessions = SessionLive.current()
+  if (!sessions) return []
+  return [{ payload: { id: EventV2.ID.create(), ...SessionLive.event(sessions).payload } }]
 }
 
 function parseBody(body: string) {
@@ -46,7 +53,11 @@ function eventResponse() {
     )
 
     return HttpServerResponse.stream(
-      Stream.make({ payload: { id: EventV2.ID.create(), type: "server.connected", properties: {} } }).pipe(
+      Stream.make(
+        { payload: { id: EventV2.ID.create(), type: "server.connected", properties: {} } },
+        // The sessions other processes run, so a new or reconnected app does not wait for the next change.
+        ...liveSnapshot(),
+      ).pipe(
         Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
         Stream.map(eventData),
         Stream.pipeThroughChannel(Sse.encode()),

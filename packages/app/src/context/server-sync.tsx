@@ -1,4 +1,12 @@
-import type { Config, OpencodeClient, Path, Project, ProviderAuthResponse, Todo } from "@opencode-ai/sdk/v2/client"
+import type {
+  Config,
+  OpencodeClient,
+  Path,
+  Project,
+  ProviderAuthResponse,
+  Session,
+  Todo,
+} from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@/utils/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { type Accessor, batch, createMemo, getOwner, onCleanup, onMount, untrack } from "solid-js"
@@ -37,6 +45,7 @@ import { retry } from "@opencode-ai/core/util/retry"
 import type { ServerScope } from "@/utils/server-scope"
 import { persisted } from "@/utils/persist"
 import { toggleMcp } from "./global-sync/mcp"
+import { LIVE_EVENT, parseLive, type LiveEntry } from "@/utils/session-live"
 
 type GlobalStore = {
   ready: boolean
@@ -368,6 +377,51 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     return promise
   }
 
+  // Item 13 (5 Dec): sessions another Praex process runs (a terminal), from the server's live.updated event.
+  // A session not in this window yet is fetched once and added to its folder's list, so a session started in
+  // a terminal shows in the sidebar; when it settles there it is fetched again for its final title and time.
+  const [live, setLive] = createStore<{ sessions: LiveEntry[]; info: Record<string, Session | undefined> }>({
+    sessions: [],
+    info: {},
+  })
+  const liveByID = createMemo(() => new Map(live.sessions.map((entry) => [entry.sessionID, entry])))
+  const liveLoads = new Set<string>()
+  const loadLiveSession = (entry: Pick<LiveEntry, "sessionID" | "directory">) => {
+    if (liveLoads.has(entry.sessionID)) return
+    liveLoads.add(entry.sessionID)
+    void serverSDK.client.session
+      .get({ directory: entry.directory, sessionID: entry.sessionID })
+      .then((result) => {
+        const info = result.data
+        if (!info?.id) return
+        setLive("info", info.id, reconcile(info))
+        const key = directoryKey(info.directory)
+        const existing = children.children[key]
+        if (!existing) return
+        const [store, setStore] = existing
+        applyDirectoryEvent({
+          event: { type: "session.updated", properties: { sessionID: info.id, info } },
+          directory: info.directory,
+          store,
+          setStore,
+          push: queue.push,
+          setSessionTodo,
+          retainedLimit: sessionMeta.get(key)?.limit,
+          loadLsp: () => {},
+        })
+      })
+      .catch(() => {})
+      .finally(() => liveLoads.delete(entry.sessionID))
+  }
+  const applyLive = (properties: unknown) => {
+    const next = parseLive(properties)
+    const before = untrack(() => live.sessions.slice())
+    const after = new Set(next.map((entry) => entry.sessionID))
+    setLive("sessions", reconcile(next, { key: "sessionID" }))
+    for (const entry of next) if (!untrack(() => live.info[entry.sessionID])) loadLiveSession(entry)
+    for (const entry of before) if (!after.has(entry.sessionID)) loadLiveSession(entry)
+  }
+
   const unsub = serverSDK.event.listen((e) => {
     const directory = e.name
     const key = directoryKey(directory)
@@ -375,6 +429,10 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     const recent = bootingRoot || Date.now() - bootedAt < 1500
 
     if (directory === "global") {
+      if ((event.type as string) === LIVE_EVENT) {
+        applyLive((event as { properties?: unknown }).properties)
+        return
+      }
       applyGlobalEvent({
         event,
         project: globalStore.project,
@@ -479,6 +537,12 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         Object.keys(store.session_status).some((id) => store.session_working(id)),
       ),
     disableMcp: children.disableMcp,
+    // Sessions another process runs: what they wait on, and their details once loaded.
+    live: {
+      list: () => live.sessions,
+      get: (sessionID: string) => liveByID().get(sessionID),
+      info: (sessionID: string) => live.info[sessionID],
+    },
     queryOptions: queryOptionsApi,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,

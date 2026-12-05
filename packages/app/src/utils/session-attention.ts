@@ -1,4 +1,5 @@
 import type { PermissionRequest, QuestionRequest, Session, SessionStatus } from "@opencode-ai/sdk/v2/client"
+import { liveKind, liveWaiting, type LiveClient, type LiveEntry } from "./session-live"
 
 // 5 Dec: the desktop home ("Pick up where you left off") and the rail ("Needs you") read the same
 // facts the session view already shows: a pending question or permission request, an unseen finished
@@ -22,6 +23,8 @@ export type AttentionItem = {
   directory: string
   session: Session
   kind: AttentionKind
+  /** Set when another process runs the session (item 13): its requests are answered there. */
+  client?: LiveClient
 }
 
 export type Unseen = (sessionID: string) => { count: number; error: boolean }
@@ -83,6 +86,42 @@ export function waitingSessions(directories: AttentionDirectory[]): AttentionIte
     pending(dir.permission).forEach((id) => add(id, "permission"))
   }
   return [...items.values()].sort(byRankThenTime)
+}
+
+/**
+ * Root sessions in one folder that wait on the person, a subagent's request counting for its root: the
+ * waiting dot on the sidebar rows. Cheap when nothing waits, which is nearly always.
+ */
+export function waitingRoots(dir: Pick<AttentionDirectory, "session" | "permission" | "question">) {
+  const ids = [...pending(dir.question), ...pending(dir.permission)]
+  const roots = new Set<string>()
+  if (ids.length === 0) return roots
+  const byID = new Map(dir.session.map((session) => [session.id, session]))
+  for (const id of ids) {
+    const root = rootSession(id, byID)
+    roots.add(root && !root.parentID ? root.id : id)
+  }
+  return roots
+}
+
+/**
+ * "Needs you" with the sessions another process runs added: a terminal session waiting on a question or a
+ * permission request. A session this window already lists keeps its own entry; one whose details have not
+ * loaded yet, a subagent and an archived session are left out.
+ */
+export function withElsewhere(
+  items: AttentionItem[],
+  entries: readonly LiveEntry[],
+  info: (sessionID: string) => Session | undefined,
+): AttentionItem[] {
+  const out = new Map(items.map((item) => [item.session.id, item]))
+  for (const entry of entries) {
+    if (!liveWaiting(entry) || out.has(entry.sessionID)) continue
+    const session = info(entry.sessionID)
+    if (!session || !visibleRoot(session)) continue
+    out.set(entry.sessionID, { directory: session.directory, session, kind: liveKind(entry), client: entry.client })
+  }
+  return [...out.values()].sort(byRankThenTime)
 }
 
 function byRankThenTime(a: AttentionItem, b: AttentionItem) {

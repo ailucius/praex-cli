@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, onCleanup } from "solid-js"
+import { Show, createEffect, createMemo, on, onCleanup } from "solid-js"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
 import { createStore } from "solid-js/store"
 import { useNavigate, useSearchParams } from "@solidjs/router"
@@ -20,7 +20,8 @@ import type { FollowupDraft } from "@/components/prompt-input/submit"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { NEW_SESSION_CONTENT_WIDTH } from "@/pages/session/new-session-layout"
 import { createQuery } from "@tanstack/solid-query"
-import { useQueryOptions } from "@/context/server-sync"
+import { useQueryOptions, useServerSync } from "@/context/server-sync"
+import { liveWaiting } from "@/utils/session-live"
 import { useSDK } from "@/context/sdk"
 import { pathKey } from "@/utils/path-key"
 import { useLocal } from "@/context/local"
@@ -151,6 +152,31 @@ export function SessionComposerRegion(props: {
 
   const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
   const info = createMemo(() => (route.params.id ? sync().session.get(route.params.id) : undefined))
+  // Item 13: a session a terminal is running. Its requests are answered there, and typing here would start a
+  // second run of the same session, so the prompt waits until it is done. This window gets no live messages
+  // from the other process, so the transcript is reloaded whenever its state changes and once it finishes.
+  const serverSync = useServerSync()
+  const elsewhere = createMemo(() => (route.params.id ? serverSync().live.get(route.params.id) : undefined))
+  const elsewhereNotice = () => {
+    const entry = elsewhere()
+    if (!entry) return ""
+    const terminal = entry.client === "terminal"
+    if (liveWaiting(entry)) return language.t(terminal ? "session.elsewhere.waiting" : "session.elsewhere.waitingApp")
+    return language.t(terminal ? "session.elsewhere.running" : "session.elsewhere.runningApp")
+  }
+  createEffect(
+    on(
+      () => {
+        const entry = elsewhere()
+        return entry ? `${entry.status}:${entry.permission}:${entry.question}` : ""
+      },
+      (_, previous) => {
+        const id = route.params.id
+        if (previous === undefined || !id) return
+        void sync().session.sync(id, { force: true })
+      },
+    ),
+  )
   const parentID = createMemo(() => info()?.parentID)
   const child = createMemo(() => !!parentID())
   const showComposer = createMemo(() => !props.state.blocked() || child())
@@ -355,21 +381,34 @@ export function SessionComposerRegion(props: {
               <Show
                 when={child()}
                 fallback={
-                  <Show when={!props.state.blocked()}>
-                    <PromptInput
-                      controls={controls()}
-                      variant={props.placement === "inline" ? "new-session" : undefined}
-                      home={home() ? homeSlots : undefined}
-                      ref={props.inputRef}
-                      newSessionWorktree={props.newSessionWorktree}
-                      onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
-                      edit={props.followup?.edit}
-                      onEditLoaded={props.followup?.onEditLoaded}
-                      shouldQueue={props.followup?.queue}
-                      onQueue={props.followup?.onQueue}
-                      onAbort={props.followup?.onAbort}
-                      onSubmit={props.onSubmit}
-                    />
+                  <Show
+                    when={!elsewhere()}
+                    fallback={
+                      <div
+                        ref={props.inputRef}
+                        data-component="session-elsewhere"
+                        class="w-full rounded-[12px] border border-border-weak-base bg-background-base p-3 text-16-regular text-text-weak"
+                      >
+                        {elsewhereNotice()}
+                      </div>
+                    }
+                  >
+                    <Show when={!props.state.blocked()}>
+                      <PromptInput
+                        controls={controls()}
+                        variant={props.placement === "inline" ? "new-session" : undefined}
+                        home={home() ? homeSlots : undefined}
+                        ref={props.inputRef}
+                        newSessionWorktree={props.newSessionWorktree}
+                        onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}
+                        edit={props.followup?.edit}
+                        onEditLoaded={props.followup?.onEditLoaded}
+                        shouldQueue={props.followup?.queue}
+                        onQueue={props.followup?.onQueue}
+                        onAbort={props.followup?.onAbort}
+                        onSubmit={props.onSubmit}
+                      />
+                    </Show>
                   </Show>
                 }
               >

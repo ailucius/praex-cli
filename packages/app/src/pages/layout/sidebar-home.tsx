@@ -30,7 +30,8 @@ import { showToast } from "@/utils/toast"
 import { displayName, sortedRootSessions } from "./helpers"
 import { useAttentionDirectories } from "@/hooks/use-session-attention"
 import { pathKey } from "@/utils/path-key"
-import { type AttentionItem, waitingSessions } from "@/utils/session-attention"
+import { type AttentionItem, waitingRoots, waitingSessions, withElsewhere } from "@/utils/session-attention"
+import { liveWaiting, liveWorking } from "@/utils/session-live"
 
 const RECENTS_SHOWN = 10
 const PROJECT_SHOWN = 5
@@ -448,11 +449,16 @@ export function SidebarHome(props: SidebarHomeProps) {
               </span>
               <span
                 class="truncate text-12-regular"
-                classList={{ "text-text-weak": !account.detail()?.low, "text-text-warning-base": !!account.detail()?.low }}
+                classList={{
+                  "text-text-weak": !account.detail()?.low,
+                  "text-text-warning-base": !!account.detail()?.low,
+                }}
                 data-slot="account-plan"
               >
                 {account.detail()?.line ??
-                  (account.signedIn() ? language.t("sidebar.account.signedIn") : language.t("sidebar.account.signedOut"))}
+                  (account.signedIn()
+                    ? language.t("sidebar.account.signedIn")
+                    : language.t("sidebar.account.signedOut"))}
               </span>
             </span>
             <Icon name="settings-gear" size="small" class="shrink-0 text-icon-weak" />
@@ -589,10 +595,18 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
   const href = createMemo(() => `/${slug()}/session/${props.session.id}`)
   const active = createMemo(() => params.id === props.session.id)
   const unread = createMemo(() => !active() && notification.session.unseenCount(props.session.id) > 0)
+  // Item 13: a session another process runs (a terminal) reports its state through the server's live event.
+  const elsewhere = createMemo(() => serverSync().live.get(props.session.id))
   const working = createMemo(() => {
+    if (liveWorking(elsewhere())) return true
     const [store] = serverSync().child(props.session.directory, { bootstrap: false })
     const status = store.session_status?.[props.session.id]?.type
     return status === "busy" || status === "retry"
+  })
+  const waiting = createMemo(() => {
+    if (liveWaiting(elsewhere())) return true
+    const [store] = serverSync().child(props.session.directory, { bootstrap: false })
+    return waitingRoots(store).has(props.session.id)
   })
 
   const rename = async (next: string) => {
@@ -642,20 +656,47 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
       </Dialog>
     ))
 
+  const waitingLabel = () => {
+    const entry = elsewhere()
+    if (!entry) return language.t("sidebar.chat.waiting")
+    return language.t(entry.client === "terminal" ? "sidebar.chat.waitingTerminal" : "sidebar.chat.waitingElsewhere")
+  }
+  const workingLabel = () => {
+    const entry = elsewhere()
+    if (!entry) return undefined
+    return language.t(entry.client === "terminal" ? "sidebar.chat.workingTerminal" : "sidebar.chat.workingElsewhere")
+  }
+
   const status = (): JSX.Element => (
     <Show
-      when={working()}
+      when={!waiting()}
       fallback={
-        <Show when={unread()}>
-          <span
-            class="size-1.5 shrink-0 rounded-full bg-text-interactive-base"
-            aria-label={language.t("sidebar.chat.unread")}
-          />
-        </Show>
+        // Item 13: waiting on a question or a permission request; the same mark as the Needs you rows.
+        <span
+          class="size-1.5 shrink-0 rounded-full"
+          style={{ background: "var(--accent-base)" }}
+          role="img"
+          aria-label={waitingLabel()}
+          title={waitingLabel()}
+        />
       }
     >
-      {/* 10-22: a session at work shows the breathing tilde, the same sign as the header and the TUI */}
-      <WorkingMark class="shrink-0 text-[13px]" />
+      <Show
+        when={working()}
+        fallback={
+          <Show when={unread()}>
+            <span
+              class="size-1.5 shrink-0 rounded-full bg-text-interactive-base"
+              aria-label={language.t("sidebar.chat.unread")}
+            />
+          </Show>
+        }
+      >
+        {/* 10-22: a session at work shows the breathing tilde, the same sign as the header and the TUI */}
+        <span class="flex" title={workingLabel()}>
+          <WorkingMark class="shrink-0 text-[13px]" />
+        </span>
+      </Show>
     </Show>
   )
 
@@ -731,6 +772,7 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
  */
 function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirectory: Accessor<string | undefined> }) {
   const language = useLanguage()
+  const serverSync = useServerSync()
   const directories = createMemo(() => {
     const seen = new Set<string>()
     const list: { directory: string; bootstrap: boolean }[] = []
@@ -753,7 +795,10 @@ function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirect
     return list
   })
   const attention = useAttentionDirectories(directories)
-  const items = createMemo(() => waitingSessions(attention()))
+  // Item 13: sessions waiting in a terminal are listed too, in any folder, open in this window or not.
+  const items = createMemo(() =>
+    withElsewhere(waitingSessions(attention()), serverSync().live.list(), (id) => serverSync().live.info(id)),
+  )
   const place = (item: AttentionItem) => {
     if (isChatDirectory(item.directory, props.chatDirectory())) return language.t("sidebar.mode.chat")
     const key = pathKey(item.directory)
@@ -785,17 +830,23 @@ function NeedsYouRow(props: { item: AttentionItem; place: string }) {
   const title = createMemo(() => sessionTitle(props.item.session.title) || language.t("sidebar.chat.untitled"))
   const href = createMemo(() => `/${base64Encode(props.item.session.directory)}/session/${props.item.session.id}`)
   const active = createMemo(() => params.id === props.item.session.id)
-  const line = createMemo(() =>
-    language.t(props.item.kind === "question" ? "sidebar.needsYou.question" : "sidebar.needsYou.permission", {
-      project: props.place,
-    }),
-  )
+  const line = createMemo(() => {
+    const key = props.item.client
+      ? props.item.client === "terminal"
+        ? "sidebar.needsYou.terminal"
+        : "sidebar.needsYou.elsewhere"
+      : props.item.kind === "question"
+        ? "sidebar.needsYou.question"
+        : "sidebar.needsYou.permission"
+    return language.t(key, { project: props.place })
+  })
   return (
     <li class="flex" data-session={props.item.session.id}>
       <A
         href={href()}
         data-action="needs-you-row"
         data-kind={props.item.kind}
+        data-client={props.item.client}
         class={`${ROW} h-auto min-h-11 py-1.5 gap-2.5 ${active() ? ROW_ACTIVE : ""}`}
         aria-current={active() ? "page" : undefined}
       >

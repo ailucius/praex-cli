@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import type { PermissionRequest, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
-import { type AttentionDirectory, pickUpSessions, RECENT_MS, rootSession, waitingSessions } from "./session-attention"
+import {
+  type AttentionDirectory,
+  pickUpSessions,
+  RECENT_MS,
+  rootSession,
+  waitingRoots,
+  waitingSessions,
+  withElsewhere,
+} from "./session-attention"
+import { parseLive, type LiveEntry } from "./session-live"
 
 const NOW = 1_800_000_000_000
 const HOUR = 60 * 60 * 1000
@@ -173,5 +182,97 @@ describe("pickUpSessions", () => {
 
   test("nothing to show gives an empty list", () => {
     expect(pickUpSessions({ directories: [dir({ session: [] })], unseen: none, now: NOW })).toEqual([])
+  })
+})
+
+describe("waitingRoots (the dot on a sidebar row)", () => {
+  test("a pending request marks its root session, a subagent's too", () => {
+    const sessions = [session("top"), session("child", { parentID: "top" }), session("other"), session("quiet")]
+    const roots = waitingRoots(
+      dir({
+        session: sessions,
+        permission: { child: [permission("child")] },
+        question: { other: [question("other")] },
+      }),
+    )
+    expect([...roots].sort()).toEqual(["other", "top"])
+  })
+
+  test("empty request lists mark nothing", () => {
+    expect(waitingRoots(dir({ session: [session("a")], permission: { a: [] }, question: { a: undefined } })).size).toBe(
+      0,
+    )
+  })
+})
+
+describe("sessions another process runs", () => {
+  const entry = (over: Partial<LiveEntry>): LiveEntry => ({
+    sessionID: "t",
+    directory: "/repo",
+    status: "busy",
+    permission: 0,
+    question: 0,
+    pid: 42,
+    client: "terminal",
+    ...over,
+  })
+
+  test("a waiting terminal session joins Needs you with its client; working-only ones do not", () => {
+    const own = waitingSessions([
+      dir({ session: [session("mine", { updated: NOW })], question: { mine: [question("mine")] } }),
+    ])
+    const info: Record<string, Session> = {
+      t1: session("t1", { updated: NOW - HOUR }),
+      t2: session("t2", { updated: NOW - 2 * HOUR }),
+      busy: session("busy"),
+    }
+    const items = withElsewhere(
+      own,
+      [
+        entry({ sessionID: "t1", permission: 1 }),
+        entry({ sessionID: "t2", question: 1, permission: 2 }),
+        entry({ sessionID: "busy" }),
+      ],
+      (id) => info[id],
+    )
+    expect(items.map((x) => [x.session.id, x.kind, x.client])).toEqual([
+      ["mine", "question", undefined],
+      ["t2", "question", "terminal"],
+      ["t1", "permission", "terminal"],
+    ])
+  })
+
+  test("not loaded yet, subagent, archived and already listed sessions are left out", () => {
+    const info: Record<string, Session> = {
+      child: session("child", { parentID: "x" }),
+      old: session("old", { archived: NOW }),
+      mine: session("mine"),
+    }
+    const own = waitingSessions([dir({ session: [info.mine], permission: { mine: [permission("mine")] } })])
+    const items = withElsewhere(
+      own,
+      ["unknown", "child", "old", "mine"].map((id) => entry({ sessionID: id, question: 1 })),
+      (id) => info[id],
+    )
+    expect(items.map((x) => [x.session.id, x.client])).toEqual([["mine", undefined]])
+  })
+
+  test("the event is read defensively", () => {
+    expect(parseLive(undefined)).toEqual([])
+    expect(parseLive({ sessions: "no" })).toEqual([])
+    expect(
+      parseLive({
+        sessions: [
+          { sessionID: "a", directory: "/r", status: "retry", permission: 2, question: -1, pid: 7, client: "server" },
+          { sessionID: "", directory: "/r" },
+          { sessionID: "b" },
+          null,
+          { sessionID: "c", directory: "/r", status: "weird", permission: 1.5 },
+        ],
+      }),
+    ).toEqual([
+      { sessionID: "a", directory: "/r", status: "retry", permission: 2, question: 0, pid: 7, client: "server" },
+      { sessionID: "c", directory: "/r", status: "idle", permission: 0, question: 0, pid: 0, client: "terminal" },
+    ])
   })
 })

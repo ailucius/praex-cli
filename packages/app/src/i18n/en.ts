@@ -235,6 +235,11 @@ export const dict = {
   "prompt.mode.shell": "Shell",
   "prompt.mode.normal": "Prompt",
   "prompt.mode.shell.exit": "esc to exit",
+  "session.elsewhere.running": "Running in a terminal. You can continue here once it is done.",
+  "session.elsewhere.waiting": "Waiting for you in a terminal. Answer it there; you can continue here once it is done.",
+  "session.elsewhere.runningApp": "Running in another Praex app. You can continue here once it is done.",
+  "session.elsewhere.waitingApp":
+    "Waiting for you in another Praex app. Answer it there; you can continue here once it is done.",
   "session.child.promptDisabled": "Subagent sessions cannot be prompted.",
   "session.child.backToParent": "Back to main session.",
 
@@ -518,11 +523,13 @@ export const dict = {
   "toast.update.manual.description": "A new version is available ({{version}}).",
   "toast.update.action.download": "Download",
   "toast.update.busy.title": "A task is still running",
-  "toast.update.busy.description": "Installing restarts Praex and stops the running task. Install now, or wait until it is done.",
+  "toast.update.busy.description":
+    "Installing restarts Praex and stops the running task. Install now, or wait until it is done.",
   "toast.update.busy.install": "Install now",
   "toast.update.busy.wait": "Wait",
   "deepLink.open.title": "Open this folder?",
-  "deepLink.open.description": "A link asked Praex to open a folder. Only open folders you trust: Praex loads the project's settings and plugins.",
+  "deepLink.open.description":
+    "A link asked Praex to open a folder. Only open folders you trust: Praex loads the project's settings and plugins.",
   "deepLink.open.confirm": "Open folder",
 
   "error.page.title": "Something went wrong",
@@ -622,13 +629,15 @@ export const dict = {
   "home.chat.starter.learn": "Learn",
   "home.chat.starter.plan": "Plan",
   "home.chat.starter.code": "Code",
-  "home.chat.scope": "Chats can search the web and work with files and commands in their own folder. To work on your own files,",
+  "home.chat.scope":
+    "Chats can search the web and work with files and commands in their own folder. To work on your own files,",
   "home.cowork.scope": "Cowork works with files and commands in its own folder. To work on your own files,",
   "home.cowork.openFolder": "open a folder",
   "home.chat.openFolder": "open a folder in Code",
   "home.code.title": "Open a folder to start coding",
   "session.working": "Working",
-  "home.code.description": "Praex reads and edits the files in the folder you pick and runs commands there. It asks before it changes anything.",
+  "home.code.description":
+    "Praex reads and edits the files in the folder you pick and runs commands there. It asks before it changes anything.",
   "home.code.openFolder": "Open folder",
   "home.project.title": "What are we building in {{project}}?",
   "home.project.choose": "Choose a project",
@@ -644,6 +653,8 @@ export const dict = {
   "sidebar.needsYou": "Needs you",
   "sidebar.needsYou.question": "asked a question, {{project}}",
   "sidebar.needsYou.permission": "asked for permission, {{project}}",
+  "sidebar.needsYou.terminal": "waiting in a terminal, {{project}}",
+  "sidebar.needsYou.elsewhere": "waiting in another Praex app, {{project}}",
   "composer.home.placeholder": "Describe the task, or paste an error",
   "composer.home.place": "Where Praex runs",
   "composer.home.project": "Project",
@@ -681,6 +692,11 @@ export const dict = {
   "sidebar.project.noChats": "No chats",
   "sidebar.project.close": "Remove from sidebar",
   "sidebar.chat.unread": "New reply",
+  "sidebar.chat.waiting": "Waiting for you",
+  "sidebar.chat.waitingTerminal": "Waiting for you in a terminal",
+  "sidebar.chat.workingTerminal": "Running in a terminal",
+  "sidebar.chat.waitingElsewhere": "Waiting for you in another Praex app",
+  "sidebar.chat.workingElsewhere": "Running in another Praex app",
   "sidebar.chat.task": "Task",
   "sidebar.chat.taskHint": "Ran in Cowork",
   "sidebar.account.menu": "Account and settings",
@@ -706,12 +722,14 @@ export const dict = {
 
   "home.welcome.skip": "Use my own model key instead",
   "home.welcome.finish.title": "Finish setup",
-  "home.welcome.finish.description": "No model is connected yet. Sign in to Praex or add your own model key to start chatting.",
+  "home.welcome.finish.description":
+    "No model is connected yet. Sign in to Praex or add your own model key to start chatting.",
   "home.welcome.finish.later": "Not now",
   "dialog.provider.byok.title": "Use your own model key",
   "workspace.trust.title": "Trust this folder?",
   "workspace.trust.intro": "{{root}} has its own Praex config that wants to:",
-  "workspace.trust.note": "These are off until you trust the folder. Reading files and asking before changes work either way.",
+  "workspace.trust.note":
+    "These are off until you trust the folder. Reading files and asking before changes work either way.",
   "workspace.trust.trust": "Trust this folder",
   "workspace.trust.restrict": "Keep restricted",
   "workspace.trust.trusted": "Folder trusted. Its plugins, MCP servers and rules are loading.",

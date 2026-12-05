@@ -12,6 +12,7 @@ import { WebSocketTracker } from "./routes/instance/httpapi/websocket-tracker"
 import { PublicApi } from "./routes/instance/httpapi/public"
 import type { CorsOptions } from "@opencode-ai/server/cors"
 import { lazy } from "@/util/lazy"
+import { SessionLive } from "@/session/live"
 
 // @ts-ignore This global is needed to prevent ai-sdk from logging warnings to stdout https://github.com/vercel/ai/blob/2dc67e0ef538307f21368db32d5a12345d98831b/packages/ai/src/logger/log-warnings.ts#L85
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -53,6 +54,8 @@ class ListenerServerService extends Context.Service<ListenerServerService, Liste
 ) {}
 
 export const Default = lazy(() => {
+  // In-process server (the terminal UI, `praex run`): say which of its sessions are busy or waiting.
+  SessionLive.start("terminal")
   const handler = HttpApiApp.webHandler().handler
   const app: ServerApp = {
     fetch: (request: Request) => handler(request, HttpApiApp.context),
@@ -70,6 +73,9 @@ export async function openapi() {
 export let url: URL
 
 export async function listen(opts: ListenOptions): Promise<Listener> {
+  // A listening server (the desktop's, `praex serve`) also shows its app the sessions other processes run.
+  SessionLive.start("server")
+  SessionLive.watch()
   const listener = await Effect.runPromise(listenEffect(opts))
   return {
     hostname: listener.hostname,
