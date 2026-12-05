@@ -27,7 +27,10 @@ import { Persist, persisted } from "@/utils/persist"
 import { isChatDirectory } from "@/utils/chat-workspace"
 import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { showToast } from "@/utils/toast"
-import { sortedRootSessions } from "./helpers"
+import { displayName, sortedRootSessions } from "./helpers"
+import { useAttentionDirectories } from "@/hooks/use-session-attention"
+import { pathKey } from "@/utils/path-key"
+import { type AttentionItem, waitingSessions } from "@/utils/session-attention"
 
 const RECENTS_SHOWN = 10
 const PROJECT_SHOWN = 5
@@ -305,6 +308,7 @@ export function SidebarHome(props: SidebarHomeProps) {
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]">
+        <NeedsYouSection projects={projects} chatDirectory={props.chatDirectory} />
         <Show
           when={mode() === "code"}
           fallback={
@@ -715,6 +719,88 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
           </DropdownMenu.Portal>
         </DropdownMenu>
       </Show>
+    </li>
+  )
+}
+
+/**
+ * 5 Dec: "Needs you", above the projects: every session in an open project (or a chat) that waits on a
+ * pending question or permission request, with its project. Read live from each folder's store; the
+ * group is not shown when nothing waits. The app keeps no "reviewed" state, so unreviewed changes are
+ * not listed.
+ */
+function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirectory: Accessor<string | undefined> }) {
+  const language = useLanguage()
+  const directories = createMemo(() => {
+    const seen = new Set<string>()
+    const list: { directory: string; bootstrap: boolean }[] = []
+    const add = (directory: string, bootstrap: boolean) => {
+      const key = pathKey(directory)
+      if (seen.has(key)) return
+      seen.add(key)
+      list.push({ directory, bootstrap })
+    }
+    for (const project of props.projects()) {
+      add(project.worktree, true)
+      for (const sandbox of project.sandboxes ?? []) add(sandbox, false)
+    }
+    const chat = props.chatDirectory()
+    if (chat) add(chat, true)
+    return list
+  })
+  const attention = useAttentionDirectories(directories)
+  const items = createMemo(() => waitingSessions(attention()))
+  const place = (item: AttentionItem) => {
+    if (isChatDirectory(item.directory, props.chatDirectory())) return language.t("sidebar.mode.chat")
+    const key = pathKey(item.directory)
+    const project = props
+      .projects()
+      .find((p) => pathKey(p.worktree) === key || p.sandboxes?.some((dir) => pathKey(dir) === key))
+    return project ? displayName(project) : getFilename(item.directory)
+  }
+
+  return (
+    <Show when={items().length > 0}>
+      <section aria-labelledby="sidebar-needs-you-label" class="pt-3" data-component="sidebar-needs-you">
+        <div class={SECTION}>
+          <h2 id="sidebar-needs-you-label" class="text-12-medium">
+            {language.t("sidebar.needsYou")}
+          </h2>
+        </div>
+        <ul class="flex flex-col gap-px">
+          <For each={items()}>{(item) => <NeedsYouRow item={item} place={place(item)} />}</For>
+        </ul>
+      </section>
+    </Show>
+  )
+}
+
+function NeedsYouRow(props: { item: AttentionItem; place: string }) {
+  const language = useLanguage()
+  const params = useParams()
+  const title = createMemo(() => sessionTitle(props.item.session.title) || language.t("sidebar.chat.untitled"))
+  const href = createMemo(() => `/${base64Encode(props.item.session.directory)}/session/${props.item.session.id}`)
+  const active = createMemo(() => params.id === props.item.session.id)
+  const line = createMemo(() =>
+    language.t(props.item.kind === "question" ? "sidebar.needsYou.question" : "sidebar.needsYou.permission", {
+      project: props.place,
+    }),
+  )
+  return (
+    <li class="flex" data-session={props.item.session.id}>
+      <A
+        href={href()}
+        data-action="needs-you-row"
+        data-kind={props.item.kind}
+        class={`${ROW} h-auto min-h-11 py-1.5 gap-2.5 ${active() ? ROW_ACTIVE : ""}`}
+        aria-current={active() ? "page" : undefined}
+      >
+        <span class="size-2 shrink-0 rounded-full" style={{ background: "var(--accent-base)" }} aria-hidden="true" />
+        <span class="flex min-w-0 flex-1 flex-col">
+          <span class="truncate font-semibold text-text-strong">{title()}</span>
+          <span class="truncate text-12-regular text-text-weak">{line()}</span>
+        </span>
+      </A>
     </li>
   )
 }

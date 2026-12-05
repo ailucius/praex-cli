@@ -30,6 +30,7 @@ import { useServer } from "@/context/server"
 import { useTabs } from "@/context/tabs"
 import { useDirectoryPicker } from "@/components/directory-picker"
 import { base64Encode } from "@opencode-ai/core/util/encode"
+import { HomeComposerApproval, HomeComposerHint, HomeComposerStart } from "@/pages/session/composer/session-home-controls"
 
 export function SessionComposerRegion(props: {
   state: SessionComposerState
@@ -130,6 +131,20 @@ export function SessionComposerRegion(props: {
     chat: isChatDirectory(sdk().directory, chatDir()),
   }))
 
+  // 5 Dec: a project's home (Code, no session yet) uses the home layout of the composer
+  const home = createMemo(
+    () =>
+      props.placement !== "inline" &&
+      !route.params.id &&
+      !settings.general.newLayoutDesigns() &&
+      !isChatDirectory(sdk().directory, chatDir()),
+  )
+  const homeSlots = {
+    start: () => <HomeComposerStart />,
+    end: () => <HomeComposerApproval />,
+    hint: () => <HomeComposerHint />,
+  }
+
   const handoffPrompt = createMemo(() => getSessionHandoff(route.sessionKey())?.prompt)
   const info = createMemo(() => (route.params.id ? sync().session.get(route.params.id) : undefined))
   const parentID = createMemo(() => info()?.parentID)
@@ -228,7 +243,8 @@ export function SessionComposerRegion(props: {
           "w-full pointer-events-auto": true,
           "px-3": props.placement !== "inline",
           [NEW_SESSION_CONTENT_WIDTH]: props.placement === "inline",
-          "md:max-w-200 md:mx-auto 2xl:max-w-[1000px]": props.centered,
+          "md:max-w-200 md:mx-auto 2xl:max-w-[1000px]": props.centered && !home(),
+          "max-w-[784px] mx-auto pb-4": home(),
         }}
       >
         <Show when={props.state.questionRequest()} keyed>
@@ -339,6 +355,7 @@ export function SessionComposerRegion(props: {
                     <PromptInput
                       controls={controls()}
                       variant={props.placement === "inline" ? "new-session" : undefined}
+                      home={home() ? homeSlots : undefined}
                       ref={props.inputRef}
                       newSessionWorktree={props.newSessionWorktree}
                       onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}

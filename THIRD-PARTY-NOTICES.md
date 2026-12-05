@@ -43,6 +43,10 @@ Upstream: https://github.com/vercel/geist-font
 The PRAEX wordmark in `packages/ui/src/components/logo.tsx` is drawn from the outlines of Marcellus, also under the SIL
 Open Font License, version 1.1. Upstream: https://fonts.google.com/specimen/Marcellus
 
+Marcellus (`packages/app/public/assets/marcellus.woff2`, `marcellus-ext.woff2`), used for the home headline, is licensed
+under the SIL Open Font License, version 1.1. The files are the unmodified Latin and Latin Extended webfont subsets
+published by Fontsource. Upstream: https://fonts.google.com/specimen/Marcellus
+
 ## npm dependencies
 
 Bundled npm packages carry their own licenses; see each package's metadata under

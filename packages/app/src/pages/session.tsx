@@ -32,6 +32,7 @@ import { showToast } from "@/utils/toast"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useLocation, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
+import { ProjectHomeView } from "@/components/session/project-home-view"
 import { ChatHomeView } from "@/components/session/chat-home-view"
 import { CodeHomeView } from "@/components/session/code-home-view"
 import { workspaceMode } from "@/utils/workspace-mode"
@@ -1867,6 +1868,9 @@ export default function Page() {
                 </Match>
                 <Match when={chat()}>
                   <ChatHomeView composer={composerRegion("inline")} />
+                </Match>
+                <Match when={!newSessionDesign()}>
+                  <ProjectHomeView />
                 </Match>
                 <Match when={true}>
                   <NewSessionView worktree={newSessionWorktree()} />

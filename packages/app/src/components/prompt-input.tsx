@@ -40,6 +40,7 @@ import { Icon, type IconProps } from "@opencode-ai/ui/icon"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { ProviderIcon } from "@opencode-ai/ui/provider-icon"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
+import { splitModelName } from "@/utils/model-name"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Select } from "@opencode-ai/ui/select"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -180,6 +181,11 @@ export interface PromptInputProps {
   onQueue?: (draft: FollowupDraft) => void
   onAbort?: () => void
   onSubmit?: () => void
+  /**
+   * 5 Dec: the project home's composer (design Main.dc.html): the controls sit in one wrapped row under the
+   * text instead of floating over it, with the home's own controls added, and a hint line under the box.
+   */
+  home?: { start: () => JSX.Element; end: () => JSX.Element; hint: () => JSX.Element }
 }
 
 const EXAMPLES = [
@@ -233,6 +239,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const mirror = { input: false }
   const inset = 56
   const space = `${inset}px`
+  // the home layout puts its controls in a row under the text, so the text needs no room for them
+  const pad = () => (props.home ? "8px" : space)
 
   const scrollCursorIntoView = () => {
     const container = scrollRef
@@ -436,14 +444,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const suggest = createMemo(() => !hasUserPrompt())
 
   const placeholder = createMemo(() =>
-    promptPlaceholder({
-      mode: store.mode,
-      commentCount: commentCount(),
-      example: suggest() ? (store.mode === "shell" ? "git status" : language.t(EXAMPLES[store.placeholder])) : "",
-      // chats get the plain placeholder; the rotating examples are coding prompts
-      suggest: suggest() && !props.controls.chat,
-      t: (key, params) => language.t(key as Parameters<typeof language.t>[0], params as never),
-    }),
+    // the project home asks for the task in plain words (design Main.dc.html)
+    props.home && store.mode === "normal" && commentCount() === 0
+      ? language.t("composer.home.placeholder")
+      : promptPlaceholder({
+          mode: store.mode,
+          commentCount: commentCount(),
+          example: suggest() ? (store.mode === "shell" ? "git status" : language.t(EXAMPLES[store.placeholder])) : "",
+          // chats get the plain placeholder; the rotating examples are coding prompts
+          suggest: suggest() && !props.controls.chat,
+          t: (key, params) => language.t(key as Parameters<typeof language.t>[0], params as never),
+        }),
   )
 
   const historyComments = () => {
@@ -1745,13 +1756,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 if (target.closest('[data-action="prompt-attach"], [data-action="prompt-submit"]')) {
                   return
                 }
+                if (props.home && target.closest("button, [role='button'], a")) return
                 editorRef?.focus()
               }}
             >
               <div
                 class="relative max-h-[240px] overflow-y-auto no-scrollbar"
                 ref={(el) => (scrollRef = el)}
-                style={{ "scroll-padding-bottom": space }}
+                style={{ "scroll-padding-bottom": pad() }}
               >
                 <div
                   data-component="prompt-input"
@@ -1782,28 +1794,43 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     "[&_[data-type=agent]]:text-syntax-type": true,
                     "font-mono!": store.mode === "shell",
                   }}
-                  style={{ "padding-bottom": space }}
+                  style={{ "padding-bottom": pad() }}
                 />
                 <div
                   class="absolute top-0 inset-x-0 pl-3 pr-2 pt-2 text-14-regular text-text-weak pointer-events-none whitespace-nowrap truncate"
                   classList={{ "font-mono!": store.mode === "shell" }}
-                  style={{ "padding-bottom": space, display: prompt.dirty() ? "none" : undefined }}
+                  style={{ "padding-bottom": pad(), display: prompt.dirty() ? "none" : undefined }}
                 >
                   {placeholder()}
                 </div>
               </div>
 
-              <div
-                aria-hidden="true"
-                class="pointer-events-none absolute inset-x-0 bottom-0"
-                style={{
-                  height: space,
-                  background:
-                    "linear-gradient(to top, var(--surface-raised-stronger-non-alpha) calc(100% - 20px), transparent)",
-                }}
-              />
+              <Show when={!props.home}>
+                <div
+                  aria-hidden="true"
+                  class="pointer-events-none absolute inset-x-0 bottom-0"
+                  style={{
+                    height: space,
+                    background:
+                      "linear-gradient(to top, var(--surface-raised-stronger-non-alpha) calc(100% - 20px), transparent)",
+                  }}
+                />
+              </Show>
 
-              <div class="pointer-events-none absolute bottom-2 right-2 flex items-center gap-2">
+              <div
+                data-slot="prompt-controls"
+                classList={{
+                  contents: !props.home,
+                  "flex flex-wrap items-center gap-1 px-2 pt-1.5 pb-2": !!props.home,
+                }}
+              >
+              <div
+                classList={{
+                  "flex items-center gap-2": true,
+                  "pointer-events-none absolute bottom-2 right-2": !props.home,
+                  "order-2 ml-auto shrink-0": !!props.home,
+                }}
+              >
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1848,17 +1875,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                   })
                                 }}
                               >
-                                <Show when={props.controls.model.selection.current()?.provider?.id}>
+                                <Show when={!props.home && props.controls.model.selection.current()?.provider?.id}>
                                   <ProviderIcon
                                     id={props.controls.model.selection.current()?.provider?.id ?? ""}
                                     class="size-4 shrink-0 opacity-40 group-hover:opacity-100 transition-opacity duration-150"
                                     style={{ "will-change": "opacity", transform: "translateZ(0)" }}
                                   />
                                 </Show>
-                                <span class="truncate">
-                                  {props.controls.model.selection.current()?.name ??
-                                    language.t("dialog.model.select.title")}
-                                </span>
+                                <ComposerModelName
+                                  name={props.controls.model.selection.current()?.name}
+                                  fallback={language.t("dialog.model.select.title")}
+                                  split={!!props.home}
+                                />
                                 <Icon name="chevron-down" size="small" class="shrink-0" />
                               </Button>
                             </TooltipKeybind>
@@ -1882,17 +1910,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               }}
                               onClose={restoreFocus}
                             >
-                              <Show when={props.controls.model.selection.current()?.provider?.id}>
+                              <Show when={!props.home && props.controls.model.selection.current()?.provider?.id}>
                                 <ProviderIcon
                                   id={props.controls.model.selection.current()?.provider?.id ?? ""}
                                   class="size-4 shrink-0 opacity-40 group-hover:opacity-100 transition-opacity duration-150"
                                   style={{ "will-change": "opacity", transform: "translateZ(0)" }}
                                 />
                               </Show>
-                              <span class="truncate">
-                                {props.controls.model.selection.current()?.name ??
-                                  language.t("dialog.model.select.title")}
-                              </span>
+                              <ComposerModelName
+                                name={props.controls.model.selection.current()?.name}
+                                fallback={language.t("dialog.model.select.title")}
+                                split={!!props.home}
+                              />
                               <Icon name="chevron-down" size="small" class="shrink-0" />
                             </ModelSelectorPopover>
                           </TooltipKeybind>
@@ -1929,6 +1958,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </Show>
                     </Show>
                   </Show>
+                  {props.home?.end()}
                   <Show when={holding()}>
                     <div
                       class="flex size-8 items-center justify-center rounded-md bg-surface-base"
@@ -1954,15 +1984,21 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 </div>
               </div>
 
-              <div class="pointer-events-none absolute bottom-2 left-2">
+              <div
+                classList={{
+                  "pointer-events-none absolute bottom-2 left-2": !props.home,
+                  "order-1 min-w-[300px] flex-[1_1_0%]": !!props.home,
+                }}
+              >
                 <div
                   aria-hidden={store.mode !== "normal"}
                   class="pointer-events-auto"
+                  classList={{ "min-w-0": !!props.home }}
                   style={{
                     "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
                   }}
                 >
-                  <div class="flex items-center gap-1.5">
+                  <div classList={{ "flex items-center gap-1.5": true, "min-w-0 [&>*]:shrink-0 [&>[data-shrink]]:shrink": !!props.home }}>
                     <ComposerPlusMenu
                       style={buttons()}
                       disabled={store.mode !== "normal"}
@@ -1973,7 +2009,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       onConnectors={openConnectors}
                     />
                     {/* one agent (a plain chat) means nothing to pick */}
-                    <Show when={!agentsLoading() && !props.controls.chat && props.controls.agents.options.length > 1}>
+                    <Show
+                      when={
+                        !props.home && !agentsLoading() && !props.controls.chat && props.controls.agents.options.length > 1
+                      }
+                    >
                       <div
                         data-component="prompt-agent-control"
                         style={agentsShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
@@ -2001,11 +2041,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         </TooltipKeybind>
                       </div>
                     </Show>
+                    {props.home?.start()}
                   </div>
                 </div>
               </div>
+              </div>
             </div>
           </DockShellForm>
+          {props.home?.hint()}
           {/* the agent and model controls live in the composer's bottom row; the tray is only the shell-mode bar */}
           <Show when={store.mode === "shell"}>
             <DockTray attach="top">
@@ -2259,6 +2302,19 @@ function ComposerModelControl(props: { state: ComposerModelControlState }) {
             <Icon name="chevron-down" size="small" class="shrink-0 text-v2-icon-icon-muted" />
           </ModelSelectorPopover>
         </TooltipKeybind>
+      </Show>
+    </Show>
+  )
+}
+
+/** The model's name; on the home the plan part ("free") is shown apart and lighter, as in the model list. */
+function ComposerModelName(props: { name?: string; fallback: string; split: boolean }) {
+  const parts = createMemo(() => splitModelName(props.name ?? ""))
+  return (
+    <Show when={props.split && props.name} fallback={<span class="truncate">{props.name ?? props.fallback}</span>}>
+      <span class="truncate font-semibold text-text-strong">{parts().name}</span>
+      <Show when={parts().plan}>
+        <span class="shrink-0 text-text-weak">{parts().plan}</span>
       </Show>
     </Show>
   )

@@ -1,0 +1,118 @@
+import type { PermissionRequest, QuestionRequest, Session, SessionStatus } from "@opencode-ai/sdk/v2/client"
+
+// 5 Dec: the desktop home ("Pick up where you left off") and the rail ("Needs you") read the same
+// facts the session view already shows: a pending question or permission request, an unseen finished
+// turn or error (the notification index), a running turn (session_status) and the last update time.
+// Nothing here is stored; every call reads the live stores. The app has no notion of "reviewed"
+// changes, so there is no such kind.
+
+export type AttentionKind = "question" | "permission" | "error" | "finished" | "working" | "recent"
+
+/** One folder's live store, as the server sync keeps it. */
+export type AttentionDirectory = {
+  directory: string
+  session: Session[]
+  permission: Record<string, PermissionRequest[] | undefined>
+  question: Record<string, QuestionRequest[] | undefined>
+  status: Record<string, SessionStatus | undefined>
+}
+
+export type AttentionItem = {
+  directory: string
+  session: Session
+  kind: AttentionKind
+}
+
+export type Unseen = (sessionID: string) => { count: number; error: boolean }
+
+/** A session counts as recently active for a day after its last update. */
+export const RECENT_MS = 24 * 60 * 60 * 1000
+
+const RANK: Record<AttentionKind, number> = {
+  question: 0,
+  permission: 1,
+  error: 2,
+  finished: 3,
+  working: 4,
+  recent: 5,
+}
+
+const updated = (session: Session) => session.time.updated ?? session.time.created
+
+const visibleRoot = (session: Session) => !session.parentID && !session.time.archived
+
+/**
+ * The root session a request belongs to: a subagent's request is keyed by its own session, so walk the
+ * parent chain as far as the store knows it. A session the store does not hold gives undefined.
+ */
+export function rootSession(sessionID: string, byID: Map<string, Session>) {
+  let current = byID.get(sessionID)
+  const seen = new Set<string>()
+  while (current?.parentID && !seen.has(current.id)) {
+    seen.add(current.id)
+    const parent = byID.get(current.parentID)
+    if (!parent) break
+    current = parent
+  }
+  return current
+}
+
+function pending<T>(request: Record<string, T[] | undefined>) {
+  return Object.entries(request).flatMap(([sessionID, list]) => (list && list.length > 0 ? [sessionID] : []))
+}
+
+/** Root sessions waiting on the person: a pending question (first) or permission request. */
+export function waitingSessions(directories: AttentionDirectory[]): AttentionItem[] {
+  const items = new Map<string, AttentionItem>()
+  for (const dir of directories) {
+    const byID = new Map(dir.session.map((session) => [session.id, session]))
+    const add = (sessionID: string, kind: "question" | "permission") => {
+      const root = rootSession(sessionID, byID)
+      if (!root || root.parentID || root.time.archived) return
+      const key = `${dir.directory}\u0000${root.id}`
+      const prev = items.get(key)
+      if (prev && RANK[prev.kind] <= RANK[kind]) return
+      items.set(key, { directory: dir.directory, session: root, kind })
+    }
+    pending(dir.question).forEach((id) => add(id, "question"))
+    pending(dir.permission).forEach((id) => add(id, "permission"))
+  }
+  return [...items.values()].sort(byRankThenTime)
+}
+
+function byRankThenTime(a: AttentionItem, b: AttentionItem) {
+  return RANK[a.kind] - RANK[b.kind] || updated(b.session) - updated(a.session)
+}
+
+/**
+ * Sessions worth showing under "Pick up where you left off": waiting ones first, then an unseen error,
+ * an unseen finished turn, a running turn, and anything updated in the last day.
+ */
+export function pickUpSessions(input: {
+  directories: AttentionDirectory[]
+  unseen: Unseen
+  now: number
+  limit?: number
+}): AttentionItem[] {
+  const waiting = new Map(waitingSessions(input.directories).map((item) => [item.session.id, item]))
+  const items = new Map<string, AttentionItem>()
+  for (const item of waiting.values()) items.set(item.session.id, item)
+  for (const dir of input.directories) {
+    for (const session of dir.session) {
+      if (!visibleRoot(session) || items.has(session.id)) continue
+      const kind = otherKind(session, dir, input.unseen, input.now)
+      if (kind) items.set(session.id, { directory: dir.directory, session, kind })
+    }
+  }
+  return [...items.values()].sort(byRankThenTime).slice(0, input.limit ?? 4)
+}
+
+function otherKind(session: Session, dir: AttentionDirectory, unseen: Unseen, now: number): AttentionKind | undefined {
+  const seen = unseen(session.id)
+  if (seen.error) return "error"
+  if (seen.count > 0) return "finished"
+  const status = dir.status[session.id]?.type
+  if (status === "busy" || status === "retry") return "working"
+  if (now - updated(session) <= RECENT_MS) return "recent"
+  return undefined
+}
