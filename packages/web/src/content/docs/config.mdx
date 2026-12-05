@@ -757,6 +757,7 @@ You can control context compaction behavior through the `compaction` option.
 
 - `auto` - Automatically compact the session when context is full (default: `true`).
 - `prune` - Remove old tool outputs to save tokens (default: `false`). Set to `true` to enable pruning.
+- `background` - Write the next compaction summary in the background shortly before the context fills, so the session does not pause while it is written (default: `true`). Set to `false` to summarize only when the context is full, which uses fewer input tokens.
 - `reserved` - Token buffer for compaction. Leaves enough window to avoid overflow during compaction.
 
 ---

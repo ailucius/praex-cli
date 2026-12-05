@@ -418,7 +418,7 @@ export const layer = Layer.effect(
     }) {
       if (!flags.backgroundCompaction) return
       const cfg = yield* config.get()
-      if (cfg.compaction?.auto === false) return
+      if (cfg.compaction?.auto === false || cfg.compaction?.background === false) return
       const room = usable({ cfg, model: input.model, outputTokenMax: flags.outputTokenMax })
       if (room < BACKGROUND_MIN_USABLE) return
       // The latest finished response: the summary covers everything before it, and it is kept verbatim.

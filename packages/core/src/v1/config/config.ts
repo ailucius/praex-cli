@@ -151,6 +151,10 @@ export const Info = Schema.Struct({
       prune: Schema.optional(Schema.Boolean).annotate({
         description: "Enable pruning of old tool outputs (default: false)",
       }),
+      background: Schema.optional(Schema.Boolean).annotate({
+        description:
+          "Write the next compaction summary in the background shortly before the context fills, so long sessions do not pause while it is written (default: true)",
+      }),
       tail_turns: Schema.optional(NonNegativeInt).annotate({
         description:
           "Number of recent user turns, including their following assistant/tool responses, to keep verbatim during compaction (default: 2)",

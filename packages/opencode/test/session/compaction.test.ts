@@ -1840,6 +1840,23 @@ describe("session.compaction background", () => {
     }).pipe(withCompaction({ llm: stub.layer, config: cfg({ auto: false }) }))
   })
 
+  for (const background of [false, true]) {
+    itCompaction.instance(`follows compaction.background = ${background} in the config`, () => {
+      const stub = llm()
+      const calls: LLM.StreamInput[] = []
+      stub.push(reply("held summary", (input) => calls.push(input)))
+      return Effect.gen(function* () {
+        const test = yield* TestInstance
+        const ssn = yield* SessionNs.Service
+        const session = yield* ssn.create({})
+        const u1 = yield* bigTask(session.id, "task")
+        yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+        yield* precomputeNow(session.id)
+        expect(calls).toHaveLength(background ? 1 : 0)
+      }).pipe(withCompaction({ llm: stub.layer, config: cfg({ background }) }))
+    })
+  }
+
   itCompaction.instance("writes a fresh summary for /compact and for a provider overflow", () => {
     const stub = llm()
     const calls: LLM.StreamInput[] = []

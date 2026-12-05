@@ -154,6 +154,7 @@ Shape notes worth being explicit about:
 - `plugin` is an array of strings or `[name, options]` tuples, not an object.
 - `mcp[name].command` is an array of strings, never a single string. `type` is required.
 - `permission` is either a string action or an object keyed by tool name.
+- `compaction.background` (default `true`) writes the next summary shortly before the context fills, so long sessions do not pause; set it to `false` to summarize only at the threshold, which uses fewer input tokens.
 
 ## Skills
 
