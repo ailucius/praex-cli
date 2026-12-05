@@ -607,7 +607,12 @@ export function DialogConnectProvider(props: { provider: string; byok?: boolean 
           </div>
         </div>
         <div class="px-2.5 pb-10 flex flex-col gap-6">
-          <div onKeyDown={handleKey} tabIndex={0} autofocus={store.methodIndex === undefined ? true : undefined}>
+          <div
+            class="outline-none"
+            onKeyDown={handleKey}
+            tabIndex={0}
+            autofocus={store.methodIndex === undefined ? true : undefined}
+          >
             <Switch>
               <Match when={loading()}>
                 <div class="text-14-regular text-text-base">

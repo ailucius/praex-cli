@@ -174,9 +174,12 @@ table {
 /*
   One calm focus ring for keyboard users on plain interactive elements. Components that draw their own
   focus state (buttons, switches, inputs) set outline: none and use var(--focus-ring) instead.
+  Regions made reachable with tabindex="0" get the same ring, so no platform default shows through
+  (Chromium on Linux draws an orange one). A wrapper that is focused on open only to catch keys sets
+  outline-none, since the controls inside it draw their own ring.
 */
 
-:where(a, button, summary, [role="button"], [role="tab"], [role="menuitem"]):focus-visible {
+:where(a, button, summary, [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"]):focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
 }
