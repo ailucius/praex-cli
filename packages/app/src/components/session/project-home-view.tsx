@@ -12,7 +12,7 @@ import { useLanguage } from "@/context/language"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { useServerSync } from "@/context/server-sync"
-import { useAttentionDirectories, useMinuteClock, useUnseen } from "@/hooks/use-session-attention"
+import { useAttentionDirectories, useMinuteClock, useUnreviewed, useUnseen } from "@/hooks/use-session-attention"
 import { displayName } from "@/pages/layout/helpers"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
 import { pathKey } from "@/utils/path-key"
@@ -129,6 +129,7 @@ export function ProjectHomeView() {
   const serverSync = useServerSync()
   const home = useHomeProjects()
   const unseen = useUnseen()
+  const unreviewed = useUnreviewed()
   const now = useMinuteClock()
 
   // the folder's own store is open already; its sandboxes show what is loaded
@@ -139,7 +140,9 @@ export function ProjectHomeView() {
     return list.map((directory) => ({ directory, bootstrap: pathKey(directory) === pathKey(sdk().directory) }))
   })
   const attention = useAttentionDirectories(directories)
-  const rows = createMemo(() => pickUpSessions({ directories: attention(), unseen, now: now(), limit: PICK_UP_LIMIT }))
+  const rows = createMemo(() =>
+    pickUpSessions({ directories: attention(), unseen, unreviewed, now: now(), limit: PICK_UP_LIMIT }),
+  )
 
   onMount(() => {
     void serverSync()
@@ -231,12 +234,14 @@ function PickUpRow(props: { item: AttentionItem; now: number }) {
         return language.t("home.pickup.error")
       case "finished":
         return language.t("home.pickup.finished")
+      case "unreviewed":
+        return language.t("home.pickup.unreviewed")
       case "working":
         return language.t("home.pickup.working")
     }
-    const files = props.item.session.summary?.files ?? 0
-    if (files === 1) return language.t("home.pickup.files.one", { time: relative() })
-    if (files > 1) return language.t("home.pickup.files.other", { count: files, time: relative() })
+    // 5 Dec: this fork fills the session's file counts only when a turn is rolled back (session/revert.ts);
+    // every finished turn resets them to zero, so a count here would describe undone changes.
+    if (props.item.session.revert) return language.t("home.pickup.rolledBack", { time: relative() })
     return language.t("home.pickup.recent", { time: relative() })
   })
   const flagged = () => props.item.kind !== "working" && props.item.kind !== "recent"

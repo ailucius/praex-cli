@@ -127,6 +127,27 @@ describe("pickUpSessions", () => {
     ])
   })
 
+  test("changes not reviewed rank after an unseen finish and before a running turn", () => {
+    const store = dir({
+      session: [
+        session("working", { updated: NOW - 2 * RECENT_MS }),
+        session("changed", { updated: NOW - 2 * RECENT_MS }),
+        session("finished", { updated: NOW - 2 * RECENT_MS }),
+        session("busy-changed", { updated: NOW - 2 * RECENT_MS }),
+      ],
+      status: { working: { type: "busy" }, "busy-changed": { type: "busy" } },
+    })
+    const unseen = (id: string) => (id === "finished" ? { count: 1, error: false } : none())
+    const unreviewed = (item: Session) => item.id !== "working"
+    const items = pickUpSessions({ directories: [store], unseen, unreviewed, now: NOW, limit: 10 })
+    expect(items.map((item) => [item.session.id, item.kind])).toEqual([
+      ["finished", "finished"],
+      ["changed", "unreviewed"],
+      ["working", "working"],
+      ["busy-changed", "working"],
+    ])
+  })
+
   test("a retrying turn counts as working; an idle one does not", () => {
     const store = dir({
       session: [session("retry", { updated: NOW - 2 * RECENT_MS }), session("idle", { updated: NOW - 2 * RECENT_MS })],

@@ -1184,6 +1184,20 @@
     transform: translateY(2px);
   }
 
+  [data-slot="question-option-key"] {
+    flex-shrink: 0;
+    min-width: 18px;
+    padding: 0 4px;
+    border: 1px solid var(--border-weak-base);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-family-mono);
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+    color: var(--text-weak);
+    transform: translateY(2px);
+  }
+
   [data-slot="question-option-box"] {
     width: 16px;
     height: 16px;

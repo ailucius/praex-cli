@@ -1,7 +1,7 @@
 import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js"
 import { useServerSync } from "@/context/server-sync"
 import { useNotification } from "@/context/notification"
-import type { AttentionDirectory, Unseen } from "@/utils/session-attention"
+import type { AttentionDirectory, Unreviewed, Unseen } from "@/utils/session-attention"
 
 /**
  * The live stores of some folders, shaped for utils/session-attention. `bootstrap` loads a folder the
@@ -31,6 +31,12 @@ export function useUnseen(): Unseen {
     count: notification.session.unseenCount(sessionID),
     error: notification.session.unseenHasError(sessionID),
   })
+}
+
+/** Whether a session has changes nobody kept or undid, from the device-local review record. */
+export function useUnreviewed(): Unreviewed {
+  const notification = useNotification()
+  return (session) => notification.review.pending(session)
 }
 
 /** The time, refreshed every minute, so "recent" and relative times move on their own. */

@@ -64,6 +64,8 @@ import { useServerSDK } from "@/context/server-sdk"
 import { usePlatform } from "@/context/platform"
 import { useSettings } from "@/context/settings"
 import { useSDK } from "@/context/sdk"
+import { useCommand } from "@/context/command"
+import { useNotification } from "@/context/notification"
 import { useSync } from "@/context/sync"
 import { notifySessionTabsRemoved } from "@/components/titlebar-session-events"
 import { messageAgentColor } from "@/utils/agent"
@@ -305,6 +307,8 @@ export function MessageTimeline(props: {
   const serverSDK = useServerSDK()
   const sdk = useSDK()
   const sync = useSync()
+  const command = useCommand()
+  const notification = useNotification()
   const settings = useSettings()
   const dialog = useDialog()
   const language = useLanguage()
@@ -1338,6 +1342,22 @@ export function MessageTimeline(props: {
           setTurnView("diffs", receiptRow().userMessageID, !review())
           measureTimeline()
         }
+        // 5 Dec: Keep / Undo this turn, on the latest turn that changed files once it has finished. Undo runs
+        // the /undo command (it reverts the last turn and puts its prompt back), so the revert dock can restore it.
+        const reviewable = () =>
+          receiptRow().diffs &&
+          !parentID() &&
+          !working() &&
+          !info()?.revert &&
+          props.userMessages.at(-1)?.id === receiptRow().userMessageID
+        const kept = () => {
+          const id = sessionID()
+          return !!id && notification.review.kept(id) === receiptRow().userMessageID
+        }
+        const keep = () => {
+          const id = sessionID()
+          if (id) notification.review.keep(id, receiptRow().userMessageID)
+        }
         return (
           <TimelineRowFrame row={receiptRow}>
             <div data-slot="session-turn-message-container" class="w-full px-4 md:px-5">
@@ -1370,6 +1390,23 @@ export function MessageTimeline(props: {
                     </div>
                   )}
                 </For>
+                <Show when={reviewable()}>
+                  <div data-slot="session-turn-receipt-actions" class="flex items-center justify-end gap-2 pt-1">
+                    <Show
+                      when={!kept()}
+                      fallback={
+                        <span class="text-12-regular text-text-weak">{language.t("ui.sessionTurn.receipt.kept")}</span>
+                      }
+                    >
+                      <Button variant="ghost" size="small" onClick={() => command.trigger("session.undo")}>
+                        {language.t("ui.sessionTurn.receipt.undo")}
+                      </Button>
+                      <Button variant="secondary" size="small" onClick={keep}>
+                        {language.t("ui.sessionTurn.receipt.keep")}
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
               </section>
             </div>
           </TimelineRowFrame>

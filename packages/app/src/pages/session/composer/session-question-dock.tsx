@@ -12,6 +12,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useServerSDK } from "@/context/server-sdk"
 import { ScopedKey } from "@/utils/server-scope"
+import { keyOption, optionKey } from "@/utils/question-keys"
 
 const cache = new Map<string, { tab: number; answers: QuestionAnswer[]; custom: string[]; customOn: boolean[] }>()
 
@@ -27,12 +28,25 @@ function Mark(props: { multi: boolean; picked: boolean; onClick?: (event: MouseE
   )
 }
 
+function Key(props: { index: number }) {
+  return (
+    <Show when={optionKey(props.index)}>
+      {(key) => (
+        <span data-slot="question-option-key" aria-hidden="true">
+          {key()}
+        </span>
+      )}
+    </Show>
+  )
+}
+
 function Option(props: {
   multi: boolean
   picked: boolean
   label: string
   description?: string
   disabled: boolean
+  index: number
   ref?: (el: HTMLButtonElement) => void
   onFocus?: VoidFunction
   onClick: VoidFunction
@@ -45,6 +59,7 @@ function Option(props: {
       data-picked={props.picked}
       role={props.multi ? "checkbox" : "radio"}
       aria-checked={props.picked}
+      aria-keyshortcuts={optionKey(props.index)}
       disabled={props.disabled}
       onFocus={props.onFocus}
       onClick={props.onClick}
@@ -56,6 +71,7 @@ function Option(props: {
           <span data-slot="option-description">{props.description}</span>
         </Show>
       </span>
+      <Key index={props.index} />
     </button>
   )
 }
@@ -325,8 +341,25 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
     const target =
       event.target instanceof HTMLElement ? event.target.closest('[data-slot="question-options"]') : undefined
     if (store.editing) return
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey
+    // 5 Dec: digits pick an option from anywhere in the dock, the way the terminal's question list does.
+    const index = plain ? keyOption(event.key, count()) : undefined
+    if (index !== undefined) {
+      event.preventDefault()
+      if (!event.repeat) choose(index)
+      return
+    }
     if (!(target instanceof HTMLElement)) return
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (!plain) return
+
+    // Enter on a single-choice option picks it and moves on (submits on the last question); Space only picks.
+    if (event.key === "Enter" && !event.shiftKey && !multi() && store.focus < options().length) {
+      event.preventDefault()
+      if (event.repeat) return
+      selectOption(store.focus)
+      next()
+      return
+    }
 
     if (event.key === "ArrowDown" || event.key === "ArrowRight") {
       event.preventDefault()
@@ -367,6 +400,18 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
       return
     }
     pick(opt.label)
+  }
+
+  // A digit key: single choice picks and goes to the next question (never submits); multiple choice toggles.
+  const choose = (optIndex: number) => {
+    if (sending()) return
+    if (optIndex === options().length) {
+      customOpen()
+      return
+    }
+    focus(optIndex)
+    selectOption(optIndex)
+    if (!multi() && !last()) next()
   }
 
   const commitCustom = () => {
@@ -451,7 +496,14 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
       }
       footer={
         <>
-          <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
+          <Button
+            variant="ghost"
+            size="large"
+            disabled={sending()}
+            onClick={reject}
+            aria-keyshortcuts="Escape"
+            title={language.t("session.question.dismissHint")}
+          >
             {language.t("ui.common.dismiss")}
           </Button>
           <div data-slot="question-footer-actions">
@@ -488,6 +540,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
               label={opt.label}
               description={opt.description}
               disabled={sending()}
+              index={i()}
               ref={(el) => (optsRef[i()] = el)}
               onFocus={() => setStore("focus", i())}
               onClick={() => selectOption(i())}
@@ -506,6 +559,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
               data-picked={on()}
               role={multi() ? "checkbox" : "radio"}
               aria-checked={on()}
+              aria-keyshortcuts={optionKey(options().length)}
               disabled={sending()}
               onFocus={() => setStore("focus", options().length)}
               onClick={customOpen}
@@ -515,6 +569,7 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
                 <span data-slot="option-label">{customLabel()}</span>
                 <span data-slot="option-description">{input() || customPlaceholder()}</span>
               </span>
+              <Key index={options().length} />
             </button>
           }
         >

@@ -13,6 +13,7 @@ import { decode64 } from "@/utils/base64"
 import { EventSessionError } from "@opencode-ai/sdk/v2"
 import { Persist, persisted } from "@/utils/persist"
 import { playSoundById } from "@/utils/sound"
+import { changedTurn, needsReview, pruned, type ReviewState } from "@/utils/session-review"
 
 type NotificationBase = {
   directory?: string
@@ -131,6 +132,17 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
       }),
     )
     const [index, setIndex] = createStore<NotificationIndex>(buildNotificationIndex(store.list))
+    const [review, setReview] = persisted(
+      Persist.serverGlobal(serverSDK().scope, "review"),
+      createStore<ReviewState>({ changed: {}, kept: {} }),
+    )
+    const writeReview = (key: keyof ReviewState, sessionID: string, turn: string | undefined) => {
+      batch(() => {
+        setReview(key, sessionID, turn)
+        const next = pruned(review[key])
+        if (next) setReview(key, reconcile(next))
+      })
+    }
 
     const meta = { pruned: false, disposed: false }
 
@@ -288,6 +300,17 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
 
     const unsub = serverSDK().event.listen((e) => {
       const event = e.details
+      if (event.type === "message.updated") {
+        const turn = changedTurn(event.properties.info)
+        if (turn && review.changed[event.properties.sessionID] !== turn)
+          writeReview("changed", event.properties.sessionID, turn)
+        return
+      }
+      if (event.type === "message.removed") {
+        if (review.changed[event.properties.sessionID] === event.properties.messageID)
+          writeReview("changed", event.properties.sessionID, undefined)
+        return
+      }
       if (event.type !== "session.idle" && event.type !== "session.error") return
 
       const directory = e.name
@@ -305,6 +328,20 @@ export const { use: useNotification, provider: NotificationProvider } = createSi
 
     return {
       ready,
+      review: {
+        /** The turn the person kept or undid in this session, if any. */
+        kept(session: string) {
+          return review.kept[session]
+        },
+        /** Marks a turn as looked at: "Keep", or "Undo this turn" (an undone turn needs no review either). */
+        keep(session: string, turn: string) {
+          writeReview("kept", session, turn)
+        },
+        /** Whether the session has changes nobody kept or undid (the home's "Changes not reviewed"). */
+        pending(session: { id: string; revert?: { messageID: string } }) {
+          return needsReview(review, session)
+        },
+      },
       session: {
         all(session: string) {
           return index.session.all[session] ?? empty

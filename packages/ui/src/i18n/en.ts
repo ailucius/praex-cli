@@ -69,6 +69,9 @@ export const dict: Record<string, string> = {
   "ui.sessionTurn.receipt.installed": "Installed",
   "ui.sessionTurn.receipt.review": "Review",
   "ui.sessionTurn.receipt.hideReview": "Hide changes",
+  "ui.sessionTurn.receipt.keep": "Keep",
+  "ui.sessionTurn.receipt.undo": "Undo this turn",
+  "ui.sessionTurn.receipt.kept": "Kept",
 
   "ui.sessionTurn.retry.retrying": "retrying",
   "ui.sessionTurn.retry.inSeconds": "in {{seconds}}s",
