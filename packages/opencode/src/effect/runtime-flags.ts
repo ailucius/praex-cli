@@ -48,6 +48,9 @@ export class Service extends ConfigService.Service<Service>()("@opencode/Runtime
   experimentalLspTool: enabledByExperimental("OPENCODE_EXPERIMENTAL_LSP_TOOL"),
   experimentalOxfmt: enabledByExperimental("OPENCODE_EXPERIMENTAL_OXFMT"),
   experimentalPlanMode: onUnlessOff("OPENCODE_EXPERIMENTAL_PLAN_MODE"),
+  // 5 Dec: summaries written ahead of the compaction threshold (session/compaction.ts precompute).
+  // PRAEX_BACKGROUND_COMPACTION=false switches it off.
+  backgroundCompaction: onUnlessOff("OPENCODE_BACKGROUND_COMPACTION"),
   experimentalEventSystem: enabledByExperimental("OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"),
   experimentalWorkspaces: enabledByExperimental("OPENCODE_EXPERIMENTAL_WORKSPACES"),
   experimentalIconDiscovery: enabledByExperimental("OPENCODE_EXPERIMENTAL_ICON_DISCOVERY"),

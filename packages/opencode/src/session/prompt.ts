@@ -1389,6 +1389,17 @@ export const layer = Layer.effect(
             continue
           }
 
+          // 5 Dec: near the threshold, the next summary is written in the background (never waited on here).
+          if (lastFinished && lastFinished.summary !== true)
+            yield* compaction.precompute({ sessionID, messages: msgs, model }).pipe(
+              Effect.catchCause((cause) =>
+                // a cancel during the check stays a cancel
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logWarning("background compaction not started", { cause }),
+              ),
+            )
+
           if (
             lastFinished &&
             lastFinished.summary !== true &&
