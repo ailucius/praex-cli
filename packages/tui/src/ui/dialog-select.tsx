@@ -10,6 +10,7 @@ import type { Binding } from "@opentui/keymap"
 import { useTheme, selectedForeground } from "../context/theme"
 import { entries, filter, flatMap, groupBy, pipe } from "remeda"
 import { batch, createEffect, createMemo, createSignal, For, Show, type JSX, on } from "solid-js"
+import { keptIndex } from "../util/keep-selection"
 import { createStore } from "solid-js/store"
 import { useTerminalDimensions } from "@opentui/solid"
 import * as fuzzysort from "fuzzysort"
@@ -100,6 +101,13 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const [focusedAction, setFocusedAction] = createSignal<number>()
   const actionFocused = createMemo(() => focusedAction() !== undefined)
 
+  // The item the cursor was last put on, so it stays on that item when the rows move (keptIndex).
+  let held: { value: T } | undefined
+  function hold() {
+    const option = flat()[store.selected]
+    held = option ? { value: option.value } : undefined
+  }
+
   createEffect(
     on(
       () => props.current,
@@ -108,6 +116,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
           const currentIndex = flat().findIndex((opt) => isDeepEqual(opt.value, current))
           if (currentIndex >= 0) {
             setStore("selected", currentIndex)
+            hold()
           }
         }
       },
@@ -216,6 +225,22 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   const selected = createMemo(() => flat()[store.selected])
 
   createEffect(
+    on(
+      flat,
+      (list) => {
+        const next = keptIndex(
+          list.map((x) => x.value),
+          store.selected,
+          held,
+          (a, b) => isDeepEqual(a, b),
+        )
+        if (next !== store.selected) setStore("selected", next)
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
     on([() => store.filter, () => props.current], ([filter, current]) => {
       setTimeout(() => {
         if (filter.length > 0) {
@@ -242,6 +267,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   function moveTo(next: number, center = false) {
     setFocusedAction(undefined)
     setStore("selected", next)
+    hold()
     const option = selected()
     if (option) props.onMove?.(option)
     if (!scroll) return

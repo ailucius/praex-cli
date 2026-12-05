@@ -59,6 +59,7 @@ import { useTuiConfig } from "../../config"
 import { isDefaultTitle } from "../../util/session"
 import { installedUpdate } from "../../context/status-items"
 import { FooterItems, useRegisteredFooterItems, WorkingLine, type FooterItem } from "./status"
+import { sessionsNeedingYou } from "../../util/session-board"
 import { usePromptWorkspace } from "./workspace"
 import { usePromptMove } from "./move"
 import { readLocalAttachment } from "./local-attachment"
@@ -184,6 +185,7 @@ export function Prompt(props: PromptProps) {
   const modeShortcut = useCommandShortcut("permission.mode.cycle")
   const interruptShortcut = useCommandShortcut("session.interrupt")
   const historyShortcut = useCommandShortcut("prompt.history.previous")
+  const sessionListShortcut = useCommandShortcut("session.list")
   const historyKey = () => {
     const key = shortKey(historyShortcut())
     return !key || key === "up" ? "↑" : key
@@ -372,6 +374,19 @@ export function Prompt(props: PromptProps) {
     const mcp = Object.values(sync.data.mcp)
     const failed = mcp.filter((item) => item.status === "failed").length
     if (failed > 0) items.push({ id: "mcp", label: `${failed} MCP failed · /status`, color: theme.error })
+    // 5 Dec (session board): other sessions waiting on a permission or an answer, and the key that lists them.
+    const waiting = sessionsNeedingYou(
+      { sessions: sync.data.session, status: {}, permission: sync.data.permission, question: sync.data.question },
+      props.sessionID,
+    ).length
+    if (waiting > 0) {
+      const listKey = shortKey(sessionListShortcut())
+      items.push({
+        id: "needs-you",
+        label: `${waiting} ${waiting === 1 ? "session needs" : "sessions need"} you${listKey ? ` (${listKey})` : " (/sessions)"}`,
+        color: theme.warning,
+      })
+    }
     items.push(...registeredItems())
     // 10-22: a quiet note when today's hosted allowance runs low (the model in use is a Praex one)
     const left = praexAccount.account()?.left

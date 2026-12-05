@@ -15,6 +15,7 @@ import { useRoute } from "./route"
 import { useKV } from "./kv"
 import { PERMISSION_MODE_RULES, permissionModeOf, type PermissionMode } from "@opencode-ai/core/permission/mode"
 import { modeOf, nextMode, PLAN_AGENT } from "../util/mode-cycle"
+import { pruneSeen } from "../util/session-board"
 
 export type LocalTheme = {
   secondary: RGBA
@@ -428,12 +429,16 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const model = createModel()
 
     function createSession() {
+      // seen (5 Dec, session board): session ID -> its updated time when it was last on screen, so the board
+      // can tell which sessions finished while you were elsewhere.
       const [sessionStore, setSessionStore] = createStore<{
         ready: boolean
         pinned: string[]
+        seen: Record<string, number>
       }>({
         ready: false,
         pinned: [],
+        seen: {},
       })
 
       const filePath = path.join(paths.state, "session.json")
@@ -449,7 +454,18 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         state.pending = false
         void writeJsonAtomic(filePath, {
           pinned: sessionStore.pinned,
+          seen: pruneSeen(sessionStore.seen),
         })
+      }
+
+      // A session on screen updates many times a second while it streams; write its seen time at most every 2 s.
+      let seenTimer: ReturnType<typeof setTimeout> | undefined
+      function saveSoon() {
+        if (seenTimer) return
+        seenTimer = setTimeout(() => {
+          seenTimer = undefined
+          save()
+        }, 2000)
       }
 
       readJson<unknown>(filePath)
@@ -461,6 +477,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               "pinned",
               pinned.filter((item): item is string => typeof item === "string"),
             )
+          const seen = (x as Record<string, unknown>).seen
+          if (seen && typeof seen === "object" && !Array.isArray(seen)) {
+            const valid = Object.entries(seen).filter(
+              (entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]),
+            )
+            // Entries marked while the file was loading are newer than the file's, so they win.
+            setSessionStore("seen", (current) => ({ ...Object.fromEntries(valid), ...current }))
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -483,9 +507,25 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
               sessionStore.pinned.filter((x) => x !== sessionID),
             )
           }
+          if (sessionID in sessionStore.seen) {
+            const { [sessionID]: _, ...rest } = sessionStore.seen
+            setSessionStore("seen", rest)
+          }
           save()
         })
       }
+
+      // The top-level session on screen counts as seen up to its latest update.
+      createEffect(() => {
+        if (route.data.type !== "session") return
+        const id = route.data.sessionID
+        const info = sync.data.session.find((x) => x.id === id)
+        if (!info || info.parentID !== undefined) return
+        const updated = info.time.updated
+        if (sessionStore.seen[id] === updated) return
+        setSessionStore("seen", id, updated)
+        saveSoon()
+      })
 
       event.on("session.deleted", (evt) => {
         prune(evt.properties.info.id)
@@ -497,6 +537,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         },
         pinned() {
           return sessionStore.pinned
+        },
+        seen() {
+          return sessionStore.seen
         },
         slots,
         isPinned(sessionID: string) {

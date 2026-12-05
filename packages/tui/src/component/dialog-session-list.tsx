@@ -17,6 +17,7 @@ import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
 import { DialogSessionDeleteFailed } from "./dialog-session-delete-failed"
 import { useCommandShortcut } from "../keymap"
+import { sessionBoard, type BoardRow } from "../util/session-board"
 
 export function DialogSessionList() {
   const dialog = useDialog()
@@ -151,8 +152,9 @@ export function DialogSessionList() {
     return hint && local.session.slots().length > 0 ? [{ title: "switch", label: hint }] : []
   })
 
+  // 5 Dec (Stage 2 item 12): the list is a board. Sessions waiting on you first, with what they ask, then
+  // running ones, then ones that finished since you last looked, then pinned, then the rest by day.
   const options = createMemo(() => {
-    const today = new Date().toDateString()
     const sessionMap = new Map(
       sessions()
         .filter((x) => x.parentID === undefined)
@@ -160,14 +162,30 @@ export function DialogSessionList() {
     )
 
     const searchResult = searchResults()
-    const displayOrder = searchResult ? orderByRecency(searchResult) : browseOrder()
+    // Browsing keeps the order from when the list opened, plus sessions started since; a search shows its matches.
+    const displayOrder = searchResult
+      ? orderByRecency(searchResult)
+      : [...new Set([...browseOrder(), ...orderByRecency(sync.data.session)])]
+    const known = searchResult
+      ? [...sync.data.session, ...searchResult.filter((x) => !sync.data.session.some((y) => y.id === x.id))]
+      : sync.data.session
 
-    const pinned = local.session.pinned().filter((id) => sessionMap.has(id))
-    const pinnedSet = new Set(pinned)
     const slotByID = new Map<string, number>(local.session.slots().map((id, i) => [id, i + 1]))
+    const rows = sessionBoard({
+      sessions: known,
+      order: displayOrder,
+      status: sync.data.session_status ?? {},
+      permission: sync.data.permission,
+      question: sync.data.question,
+      pinned: local.session.pinned(),
+      seen: local.session.seen(),
+      now: Date.now(),
+    })
 
-    function buildOption(id: string, category: string) {
-      const x = sessionMap.get(id)
+    function buildOption(row: BoardRow) {
+      const id = row.id
+      const category = row.group
+      const x = sessionMap.get(id) ?? known.find((item) => item.id === id)
       if (!x) return undefined
       const directory = x.path
         ? x.directory.endsWith(x.path)
@@ -178,35 +196,30 @@ export function DialogSessionList() {
         directory && directory !== project.data.project.mainDir ? Locale.truncate(path.basename(directory), 20) : ""
 
       const isDeleting = toDelete() === x.id
-      const status = sync.data.session_status?.[x.id]
-      const isWorking = status?.type === "busy" || status?.type === "retry"
       const slot = slotByID.get(x.id)
-      const gutter = isWorking
-        ? () => <Spinner />
-        : slot !== undefined
-          ? () => <text fg={theme.accent}>{slot}</text>
-          : undefined
+      const gutter =
+        row.state === "needs"
+          ? () => <text fg={theme.warning}>!</text>
+          : row.state === "working"
+            ? () => <Spinner />
+            : row.state === "done"
+              ? () => <text fg={theme.success}>✓</text>
+              : slot !== undefined
+                ? () => <text fg={theme.accent}>{slot}</text>
+                : undefined
+      const more = (row.waiting ?? 0) > 1 ? ` (+${row.waiting! - 1} more)` : ""
       return {
         title: isDeleting ? `Press ${deleteHint()} again to confirm` : x.title,
         bg: isDeleting ? theme.error : undefined,
         value: x.id,
         category,
+        description: row.ask ? row.ask + more : undefined,
         footer,
         gutter,
       }
     }
 
-    const remaining = displayOrder
-      .filter((id) => !pinnedSet.has(id))
-      .map((id) => {
-        const x = sessionMap.get(id)
-        if (!x) return undefined
-        const label = new Date(x.time.updated).toDateString()
-        return buildOption(id, label === today ? "Today" : label)
-      })
-      .filter((x) => x !== undefined)
-
-    return [...pinned.map((id) => buildOption(id, "Pinned")).filter((x) => x !== undefined), ...remaining]
+    return rows.map(buildOption).filter((x) => x !== undefined)
   })
 
   onMount(() => {
@@ -232,6 +245,14 @@ export function DialogSessionList() {
         dialog.clear()
       }}
       actions={[
+        {
+          command: "session.new",
+          title: "new",
+          onTrigger: () => {
+            route.navigate({ type: "home" })
+            dialog.clear()
+          },
+        },
         {
           command: "session.pin.toggle",
           title: "pin/unpin",
