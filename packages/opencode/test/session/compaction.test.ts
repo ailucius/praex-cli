@@ -251,6 +251,7 @@ const deps = Layer.mergeAll(
   RuntimeFlags.layer({ experimentalEventSystem: true }),
   Database.defaultLayer,
   EventV2Bridge.defaultLayer,
+  llm().layer,
 )
 
 const env = Layer.mergeAll(
@@ -277,6 +278,7 @@ type CompactionProcessOptions = {
   plugin?: Layer.Layer<Plugin.Service>
   provider?: ReturnType<typeof ProviderTest.fake>
   config?: Layer.Layer<Config.Service>
+  flags?: Partial<RuntimeFlags.Info>
 }
 
 function withCompaction(options?: CompactionProcessOptions) {
@@ -290,7 +292,7 @@ function compactionProcessLayer(options?: CompactionProcessOptions) {
     ? SessionProcessorModule.SessionProcessor.layer.pipe(
         Layer.provide(summary),
         Layer.provide(Image.defaultLayer),
-        Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
+        Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true, ...options?.flags })),
         Layer.provide(status),
       )
     : layer(options?.result ?? "continue")
@@ -305,7 +307,7 @@ function compactionProcessLayer(options?: CompactionProcessOptions) {
     Layer.provide(status),
     Layer.provide(events),
     Layer.provide(options?.config ?? Config.defaultLayer),
-    Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true })),
+    Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true, ...options?.flags })),
     Layer.provide(EventV2Bridge.defaultLayer),
   )
 }
@@ -1649,6 +1651,363 @@ describe("session.compaction.process", () => {
       expect(part?.tail_start_id).toBe(keep.id)
     }).pipe(withCompaction({ config: cfg({ tail_turns: 2, preserve_recent_tokens: 500 }) })),
   )
+})
+
+// 5 Dec: background compaction. The wide test model has a usable window of 68k tokens (100k context, 32k output),
+// so a summary starts for a finished response at 51k to 68k tokens.
+const bgModel = () => createModel({ context: 100_000, output: 32_000 })
+
+function assistantAt(sessionID: SessionID, parentID: MessageID, root: string, input: number, text: string) {
+  return Effect.gen(function* () {
+    const ssn = yield* SessionNs.Service
+    const msg = yield* createAssistantMessage(sessionID, parentID, root)
+    const info = { ...msg, tokens: { ...msg.tokens, input } }
+    yield* ssn.updateMessage(info)
+    yield* ssn.updatePart({ id: PartID.ascending(), messageID: msg.id, sessionID, type: "text", text })
+    return info
+  })
+}
+
+// A task with enough history (about 21k tokens) that a summary frees what the loop asks of one (8k here).
+function bigTask(sessionID: SessionID, label: string) {
+  return createUserMessage(sessionID, `${label}\n${"lorem ipsum ".repeat(7_000)}`)
+}
+
+function precomputeNow(sessionID: SessionID) {
+  return Effect.gen(function* () {
+    const messages = yield* SessionNs.Service.use((ssn) => ssn.messages({ sessionID }))
+    yield* SessionCompaction.use.precompute({ sessionID, messages, model: bgModel() })
+  })
+}
+
+// Creates the compaction request and runs it the way prompt.ts does; returns the compaction message's id.
+function compactNow(sessionID: SessionID, input: { auto: boolean; overflow?: boolean; model?: typeof ref }) {
+  return Effect.gen(function* () {
+    yield* SessionCompaction.use.create({
+      sessionID,
+      agent: "build",
+      model: input.model ?? ref,
+      auto: input.auto,
+      overflow: input.overflow,
+    })
+    const msgs = yield* SessionNs.Service.use((ssn) => ssn.messages({ sessionID }))
+    const parentID = msgs.at(-1)!.info.id
+    const result = yield* SessionCompaction.use.process({
+      parentID,
+      messages: msgs,
+      sessionID,
+      auto: input.auto,
+      overflow: input.overflow,
+    })
+    expect(result).toBe("continue")
+    return parentID
+  })
+}
+
+function summaryOf(sessionID: SessionID) {
+  return SessionNs.Service.use((ssn) => ssn.messages({ sessionID })).pipe(
+    Effect.map((all) => {
+      const msg = all.findLast((item) => item.info.role === "assistant" && item.info.summary)
+      return {
+        info: msg?.info,
+        text: msg?.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
+      }
+    }),
+  )
+}
+
+function compactionPartOf(sessionID: SessionID, parentID: MessageID) {
+  return SessionNs.Service.use((ssn) => ssn.messages({ sessionID })).pipe(
+    Effect.map((all) =>
+      all
+        .find((msg) => msg.info.id === parentID)
+        ?.parts.find((part): part is SessionV1.CompactionPart => part.type === "compaction"),
+    ),
+  )
+}
+
+function failing(calls: unknown[]): (input: LLM.StreamInput) => Stream.Stream<LLMEvent, unknown> {
+  return (input) => {
+    calls.push(input)
+    return Stream.fail(new Error("provider down"))
+  }
+}
+
+describe("session.compaction background", () => {
+  itCompaction.instance("swaps in the summary written ahead of the threshold", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    stub.push(reply("fresh summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "first task")
+      const a1 = yield* assistantAt(session.id, u1.id, test.directory, 60_000, "first reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(1)
+      const request = JSON.stringify(calls[0].messages)
+      expect(request).toContain("first task")
+      expect(request).not.toContain("first reply")
+
+      // a later step in the window keeps the summary already held
+      const a2 = yield* assistantAt(session.id, u1.id, test.directory, 64_000, "second reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(1)
+
+      const a3 = yield* assistantAt(session.id, u1.id, test.directory, 70_000, "third reply")
+      const parentID = yield* compactNow(session.id, { auto: true })
+
+      expect(calls).toHaveLength(1)
+      const summary = yield* summaryOf(session.id)
+      expect(summary.text).toBe("held summary")
+      expect(summary.info?.role === "assistant" ? summary.info.finish : undefined).toBe("stop")
+      expect(summary.info?.role === "assistant" ? summary.info.tokens.output : undefined).toBe(1)
+      expect((yield* compactionPartOf(session.id, parentID))?.tail_start_id).toBe(a1.id)
+
+      const filtered = MessageV2.filterCompacted(yield* MessageV2.stream(session.id))
+      const ids = filtered.map((msg) => msg.info.id)
+      expect(ids.slice(0, 5)).toEqual([parentID, summary.info!.id, a1.id, a2.id, a3.id])
+      expect(ids).not.toContain(u1.id)
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("starts only in the lead window before the threshold", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 40_000, "early")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(0)
+      yield* assistantAt(session.id, u1.id, test.directory, 68_000, "at the threshold")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(0)
+      yield* assistantAt(session.id, u1.id, test.directory, 52_000, "in the window")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(1)
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("does not start when a summary would free too little", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      // 60k tokens used, but nearly all of it is the fixed prompt: the loop would not compact this
+      const u1 = yield* createUserMessage(session.id, "short task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(0)
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("does not start when switched off", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(0)
+    }).pipe(withCompaction({ llm: stub.layer, flags: { backgroundCompaction: false } }))
+  })
+
+  itCompaction.instance("does not start when automatic compaction is off", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(0)
+    }).pipe(withCompaction({ llm: stub.layer, config: cfg({ auto: false }) }))
+  })
+
+  itCompaction.instance("writes a fresh summary for /compact and for a provider overflow", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    stub.push(reply("manual summary", (input) => calls.push(input)))
+    stub.push(reply("held summary two", (input) => calls.push(input)))
+    stub.push(reply("overflow summary", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      yield* assistantAt(session.id, u1.id, test.directory, 70_000, "more")
+      yield* compactNow(session.id, { auto: false })
+      expect(calls).toHaveLength(2)
+      expect((yield* summaryOf(session.id)).text).toBe("manual summary")
+
+      const u2 = yield* bigTask(session.id, "next task")
+      yield* assistantAt(session.id, u2.id, test.directory, 60_000, "next reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(3)
+      yield* compactNow(session.id, { auto: true, overflow: true })
+      expect(calls).toHaveLength(4)
+      expect((yield* summaryOf(session.id)).text).toBe("overflow summary")
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("writes a fresh summary when the held one no longer fits", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    stub.push(reply("fresh summary", (input) => calls.push(input)))
+    stub.push(reply("held summary two", (input) => calls.push(input)))
+    stub.push(reply("fresh summary two", (input) => calls.push(input)))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      // the verbatim tail since the summary's start is longer than 40% of the usable window (27.2k tokens)
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      yield* assistantAt(session.id, u1.id, test.directory, 70_000, "z".repeat(120_000))
+      yield* compactNow(session.id, { auto: true })
+      expect(calls).toHaveLength(2)
+      expect((yield* summaryOf(session.id)).text).toBe("fresh summary")
+
+      // its start message is gone (reverted) by the time compaction is due
+      const u2 = yield* bigTask(session.id, "next task")
+      const a2 = yield* assistantAt(session.id, u2.id, test.directory, 60_000, "next reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(3)
+      yield* ssn.removeMessage({ sessionID: session.id, messageID: a2.id })
+      yield* assistantAt(session.id, u2.id, test.directory, 70_000, "other reply")
+      yield* compactNow(session.id, { auto: true })
+      expect(calls).toHaveLength(4)
+      expect((yield* summaryOf(session.id)).text).toBe("fresh summary two")
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("writes a fresh summary when the compaction model changed", () => {
+    const stub = llm()
+    const calls: LLM.StreamInput[] = []
+    stub.push(reply("held summary", (input) => calls.push(input)))
+    stub.push(reply("fresh summary", (input) => calls.push(input)))
+    const base = bgModel()
+    const other = { ...base, id: ModelV2.ID.make("other-model") }
+    const provider = ProviderTest.fake({
+      model: base,
+      getModel: (_providerID, modelID) => Effect.succeed(modelID === other.id ? other : base),
+    })
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(1)
+      yield* assistantAt(session.id, u1.id, test.directory, 70_000, "more")
+      yield* compactNow(session.id, { auto: true, model: { providerID: ref.providerID, modelID: other.id } })
+      expect(calls).toHaveLength(2)
+      expect((yield* summaryOf(session.id)).text).toBe("fresh summary")
+    }).pipe(withCompaction({ llm: stub.layer, provider }))
+  })
+
+  itCompaction.instance("a cancelled compaction stops the summary it was waiting for", () => {
+    const stub = llm()
+    let stopped = false
+    stub.push(() => Stream.never.pipe(Stream.ensuring(Effect.sync(() => (stopped = true)))))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      yield* assistantAt(session.id, u1.id, test.directory, 70_000, "more")
+      yield* SessionCompaction.use.create({ sessionID: session.id, agent: "build", model: ref, auto: true })
+      const msgs = yield* ssn.messages({ sessionID: session.id })
+      const fiber = yield* SessionCompaction.use
+        .process({ parentID: msgs.at(-1)!.info.id, messages: msgs, sessionID: session.id, auto: true })
+        .pipe(Effect.forkChild)
+      yield* Effect.sleep("50 millis")
+      expect(stopped).toBe(false)
+      yield* Fiber.interrupt(fiber)
+      expect(stopped).toBe(true)
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("holds summaries for at most 32 sessions", () => {
+    const stub = llm()
+    const stopped: number[] = []
+    for (let i = 0; i < 33; i++)
+      stub.push(() => Stream.never.pipe(Stream.ensuring(Effect.sync(() => stopped.push(i)))))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      for (let i = 0; i < 33; i++) {
+        const session = yield* ssn.create({})
+        const u = yield* bigTask(session.id, `task ${i}`)
+        yield* assistantAt(session.id, u.id, test.directory, 60_000, "reply")
+        yield* precomputeNow(session.id)
+      }
+      yield* Effect.sleep("20 millis")
+      expect(stopped).toEqual([0])
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
+
+  itCompaction.instance("falls back after a failed summary and stops after two failures", () => {
+    const stub = llm()
+    const calls: unknown[] = []
+    stub.push(failing(calls))
+    stub.push(reply("fresh summary", (input) => calls.push(input)))
+    stub.push(failing(calls))
+    stub.push(failing(calls))
+    stub.push(failing(calls))
+    return Effect.gen(function* () {
+      const test = yield* TestInstance
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const u1 = yield* bigTask(session.id, "task")
+      yield* assistantAt(session.id, u1.id, test.directory, 60_000, "reply")
+      yield* precomputeNow(session.id)
+      yield* assistantAt(session.id, u1.id, test.directory, 70_000, "more")
+      yield* compactNow(session.id, { auto: true })
+      expect(calls).toHaveLength(2)
+      expect((yield* summaryOf(session.id)).text).toBe("fresh summary")
+
+      const u2 = yield* bigTask(session.id, "next task")
+      yield* assistantAt(session.id, u2.id, test.directory, 60_000, "one")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(3)
+      yield* Effect.sleep("20 millis")
+      // the same start again would repeat the failed request
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(3)
+      yield* assistantAt(session.id, u2.id, test.directory, 62_000, "two")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(4)
+      yield* Effect.sleep("20 millis")
+      yield* assistantAt(session.id, u2.id, test.directory, 64_000, "three")
+      yield* precomputeNow(session.id)
+      expect(calls).toHaveLength(4)
+    }).pipe(withCompaction({ llm: stub.layer }))
+  })
 })
 
 describe("util.token.estimate", () => {
