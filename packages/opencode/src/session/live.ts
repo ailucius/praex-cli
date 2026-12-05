@@ -248,6 +248,20 @@ export function alive(pid: number) {
 // Writer: every process that runs sessions
 
 let writer: { file: string; state: State; timer?: ReturnType<typeof setTimeout>; wrote: boolean } | undefined
+const changeListeners = new Set<() => void>()
+
+/** This process's own busy and waiting top-level sessions (what it writes), or none before start(). */
+export function own(): LiveSession[] {
+  return writer ? snapshot(writer.state) : []
+}
+
+/** Called after every change to own(), in this process. Returns the unsubscribe function. */
+export function onOwnChange(fn: () => void) {
+  changeListeners.add(fn)
+  return () => {
+    changeListeners.delete(fn)
+  }
+}
 
 function write(client: LiveClient) {
   if (!writer) return
@@ -289,6 +303,7 @@ export function start(client: LiveClient) {
   const current = writer
   GlobalBus.on("event", (event) => {
     if (!apply(current.state, event)) return
+    for (const fn of changeListeners) quiet(fn)
     const type = (event.payload as { type?: string } | undefined)?.type
     if (type === "global.disposed" || type === "server.instance.disposed") return write(client)
     if (!current.timer) current.timer = setTimeout(() => write(client), WRITE_DELAY_MS)

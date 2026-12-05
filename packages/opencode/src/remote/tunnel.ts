@@ -39,7 +39,17 @@ export type TunnelOptions = {
   /** Current ID token (refreshed when close to expiry). Throws SignedOutError when signed out. */
   credential: (opts?: { force?: boolean }) => Promise<Credential>
   verifyPhone: PhoneVerifier
-  meta: () => { name: string; directory: string; title?: string; version?: string; path?: string }
+  meta: () => {
+    name: string
+    directory: string
+    title?: string
+    version?: string
+    path?: string
+    /** Stage 2 item 14: requests waiting and sessions working in this scope, and the route of the one waiting longest. */
+    waiting?: number
+    working?: number
+    next?: string
+  }
   /**
    * The folders a request may name (checkRemoteDirectory). Not meta().directory: that is the folder's name for the
    * phone's list, not a path.
@@ -423,7 +433,7 @@ export function checkRemoteWorkspace(url: string, headers: unknown): boolean {
 }
 // The test both checks share: is this full path one of the roots, inside one, or inside the worktree folder, once
 // symlinks are resolved.
-function scopeTest(roots: string | readonly string[], worktrees: string | undefined) {
+export function scopeTest(roots: string | readonly string[], worktrees: string | undefined) {
   // only absolute roots count: a relative one would resolve against wherever this process happens to run
   const bases = (typeof roots === "string" ? [roots] : roots).filter((r) => path.isAbsolute(r)).map(realOrSelf)
   const trees = worktrees && path.isAbsolute(worktrees) ? realOrSelf(worktrees) : undefined
@@ -709,11 +719,20 @@ export class RemoteTunnel {
     this.set({ state: "off" })
   }
 
-  /** The session changed (title, folder): tell the relay so the phone list stays current. */
+  /** The session or the board changed (title, folder, what waits): tell the relay so the phone list stays current. */
   meta() {
     const m = this.opts.meta()
     for (const c of this.conns)
-      if (c.welcomed) this.send(c, { t: "meta", title: m.title, directory: m.directory, path: m.path })
+      if (c.welcomed)
+        this.send(c, {
+          t: "meta",
+          title: m.title,
+          directory: m.directory,
+          path: m.path,
+          waiting: m.waiting,
+          working: m.working,
+          next: m.next,
+        })
   }
 
   // ---------- connection lifecycle ----------

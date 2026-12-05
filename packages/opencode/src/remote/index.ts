@@ -8,10 +8,12 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { Auth } from "@/auth"
 import { exchangeRefreshToken, expiresAt } from "@/plugin/praex-cloud"
 import { InstanceRuntime } from "@/project/instance-runtime"
+import { SessionLive, type LiveSession } from "@/session/live"
 import {
   grantTtlFromEnv,
   projectWorktreeFolder,
   RemoteTunnel,
+  scopeTest,
   SignedOutError,
   type Credential,
   type RemoteStatus,
@@ -84,6 +86,37 @@ async function projectWorktrees(directory: string) {
   return ctx?.project.vcs === "git" ? projectWorktreeFolder(ctx.project.id) : undefined
 }
 
+export type RemoteBoard = { waiting: number; working: number; next?: string }
+
+/** How long the phone list may lag behind a change that is not a new wait (a new wait is sent at once). */
+export const BOARD_DELAY_MS = 2_000
+
+/**
+ * Stage 2 item 14 (5 Dec): what this computer's board says, for the phone list. Only this process's sessions in the
+ * Remote Control scope count. `since` keeps, per waiting session, when it started waiting (updated in place), so
+ * `next` is the route of the session that has waited longest. Counts and a route only, never what is asked.
+ */
+export function remoteBoard(
+  rows: readonly LiveSession[],
+  inScope: (full: string) => boolean,
+  since: Map<string, number>,
+  now: number,
+): RemoteBoard {
+  const mine = rows.filter((r) => path.isAbsolute(r.directory) && inScope(r.directory))
+  const waiting = mine.filter((r) => r.permission + r.question > 0)
+  const ids = new Set(waiting.map((r) => r.sessionID))
+  for (const id of since.keys()) if (!ids.has(id)) since.delete(id)
+  for (const r of waiting) if (!since.has(r.sessionID)) since.set(r.sessionID, now)
+  const first = waiting.toSorted(
+    (a, b) => since.get(a.sessionID)! - since.get(b.sessionID)! || a.sessionID.localeCompare(b.sessionID),
+  )[0]
+  return {
+    waiting: waiting.reduce((n, r) => n + r.permission + r.question, 0),
+    working: mine.filter((r) => r.status === "busy" || r.status === "retry").length,
+    next: first ? `/${base64Encode(first.directory)}/session/${first.sessionID}` : undefined,
+  }
+}
+
 export function createRemoteControl(input: {
   directory: string
   version?: string
@@ -103,6 +136,32 @@ export function createRemoteControl(input: {
   const report = (s: RemoteStatus) => {
     status = s
     input.onStatus(s)
+  }
+  // The board the phone list shows (item 14): recomputed on every change to this process's sessions, sent at once
+  // when something starts waiting, otherwise at most every BOARD_DELAY_MS.
+  const since = new Map<string, number>()
+  let board: RemoteBoard = { waiting: 0, working: 0 }
+  let boardTimer: ReturnType<typeof setTimeout> | undefined
+  let unwatch: (() => void) | undefined
+  const recount = () => remoteBoard(SessionLive.own(), scopeTest([root], worktrees), since, Date.now())
+  const sendBoard = () => {
+    if (boardTimer) clearTimeout(boardTimer)
+    boardTimer = undefined
+    tunnel?.meta()
+  }
+  const onBoard = () => {
+    const next = recount()
+    if (JSON.stringify(next) === JSON.stringify(board)) return
+    const started = board.waiting === 0 && next.waiting > 0
+    board = next
+    if (started) return sendBoard()
+    if (!boardTimer) boardTimer = setTimeout(sendBoard, BOARD_DELAY_MS)
+  }
+  const unwatchBoard = () => {
+    unwatch?.()
+    unwatch = undefined
+    if (boardTimer) clearTimeout(boardTimer)
+    boardTimer = undefined
   }
 
   return {
@@ -129,6 +188,9 @@ export function createRemoteControl(input: {
           version: input.version,
           // where the phone opens: the web UI's own route for this session (or a new one)
           path: `/${base64Encode(session.directory ?? input.directory)}/session${session.sessionID ? `/${session.sessionID}` : ""}`,
+          waiting: board.waiting,
+          working: board.working,
+          next: board.next,
         }),
         scope: async () => {
           worktrees ??= await projectWorktrees(root)
@@ -143,12 +205,18 @@ export function createRemoteControl(input: {
       })
       tunnel?.stop()
       tunnel = next
+      unwatchBoard()
+      board = recount()
+      unwatch = SessionLive.onOwnChange(onBoard)
       try {
         await next.start()
         return { ok: true, status }
       } catch (error) {
         next.stop()
-        if (tunnel === next) tunnel = undefined
+        if (tunnel === next) {
+          tunnel = undefined
+          unwatchBoard()
+        }
         report({ state: "off" })
         if (error instanceof SignedOutError) return { ok: false, message: error.message }
         return { ok: false, message: "Couldn't start Remote Control. Check your connection and try again." }
@@ -157,6 +225,7 @@ export function createRemoteControl(input: {
     stop() {
       const t = tunnel
       tunnel = undefined
+      unwatchBoard()
       t?.stop()
       report({ state: "off" })
     },
