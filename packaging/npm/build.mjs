@@ -241,6 +241,39 @@ function publish(args, tarball, name, version) {
   if (r.status !== 0) throw new Error(`npm publish failed for ${name}@${version}`)
 }
 
+// The registry lists a new version (and serves the small @praex/cli tarball) minutes before the
+// large platform tarballs can be downloaded; npm then skips the optional platform package without
+// an error and the install cannot run (seen for praex-linux-x64 0.1.63). So @praex/cli is published
+// only once every platform tarball downloads. On timeout this fails and @praex/cli stays on the
+// previous version; rerun the workflow and the platform packages are skipped as already published.
+export function tarballUrl(name, version) {
+  return `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`
+}
+
+export async function waitForTarballs(names, version, opts = {}) {
+  const { timeoutMs = 30 * 60_000, everyMs = 20_000, fetchImpl = fetch, now = Date.now, sleep } = opts
+  const pause = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  const start = now()
+  const waiting = new Set(names)
+  while (waiting.size) {
+    for (const name of [...waiting]) {
+      const res = await fetchImpl(tarballUrl(name, version), { method: "HEAD" }).catch(() => undefined)
+      if (res?.ok) {
+        waiting.delete(name)
+        console.log(`on the registry: ${name}@${version} (${Math.round((now() - start) / 1000)} s)`)
+      }
+    }
+    if (!waiting.size) return
+    if (now() - start >= timeoutMs) {
+      throw new Error(
+        `platform tarballs not downloadable after ${Math.round(timeoutMs / 60_000)} min: ${[...waiting].join(", ")}; ` +
+          `@praex/cli was NOT published. Rerun this workflow to finish.`,
+      )
+    }
+    await pause(everyMs)
+  }
+}
+
 function smoke(tarballs, version) {
   const host = PLATFORMS.find((p) => p.os === process.platform && p.cpu === process.arch)
   const hostTgz = host && tarballs.find((t) => path.basename(t).startsWith(`${host.pkg}-${version}`))
@@ -292,12 +325,16 @@ async function main() {
 
   // Platform packages first, so `@praex/cli` never points at versions that are not on npm yet.
   for (const [i, p] of platforms.entries()) publish(args, tarballs[i], p.pkg, version)
+  if (args.publish) await waitForTarballs(platforms.map((p) => p.pkg), version)
   publish(args, mainTgz, "@praex/cli", version)
 
   console.log(args.publish ? `published @praex/cli@${version}` : `dry run done; tarballs in ${tgzDir}; nothing was published`)
 }
 
-main().catch((err) => {
-  console.error(`error: ${err.message}`)
-  process.exit(1)
-})
+// Run only as a script, so the test file can import the helpers.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`error: ${err.message}`)
+    process.exit(1)
+  })
+}

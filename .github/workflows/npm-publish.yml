@@ -51,6 +51,9 @@ jobs:
         run: |
           case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $TAG"; exit 1;; esac
 
+      - name: Test the publish helpers
+        run: node --test packaging/npm/build.test.mjs
+
       - name: Build, verify and smoke-test the packages
         run: node packaging/npm/build.mjs "$TAG" --smoke
 
