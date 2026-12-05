@@ -25,7 +25,8 @@ import { InstanceRuntime } from "@/project/instance-runtime"
 import { AccountTest } from "../fake/account"
 import { AuthTest } from "../fake/auth"
 import { NpmTest } from "../fake/npm"
-import { tmpdir, withTestInstance } from "../fixture/fixture"
+import { InstanceStore } from "@/project/instance-store"
+import { testInstanceStoreLayer, tmpdir } from "../fixture/fixture"
 
 const layer = Config.layer.pipe(
   Layer.provide(EffectFlock.defaultLayer),
@@ -55,11 +56,17 @@ function read(ctx: InstanceContext) {
   )
 }
 
+// 5 Dec: the instance comes from a store with a no-op bootstrap. The full app boot ran plugin init on trusted
+// projects, which installs real npm packages (5 s on a quiet machine, past the 20 s limit under load); what is
+// checked here is read() above, which has its own Config layer with a no-op npm.
 async function open(directory: string) {
-  let out: Awaited<ReturnType<typeof read>> | undefined
-  await withTestInstance({ directory, fn: async (ctx) => void (out = await read(ctx)) })
-  await InstanceRuntime.disposeAllInstances()
-  return out!
+  return Effect.runPromise(
+    InstanceStore.Service.use((store) => store.load({ directory })).pipe(
+      Effect.flatMap((ctx) => Effect.promise(() => read(ctx))),
+      Effect.scoped,
+      Effect.provide(testInstanceStoreLayer),
+    ),
+  )
 }
 
 async function write(file: string, data: unknown) {
