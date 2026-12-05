@@ -12,6 +12,7 @@ import { useSDK } from "@/context/sdk"
 import { serverName, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
 import { isFreePlan, splitModelName } from "@/utils/model-name"
+import { useParams } from "@solidjs/router"
 
 // 5 Dec: the project home's composer row (design Main.dc.html): where it runs, project and branch on the
 // left; the model with its plan, the approval mode and Send on the right (the model control and Send stay
@@ -19,6 +20,10 @@ import { isFreePlan, splitModelName } from "@/utils/model-name"
 
 export const HOME_CONTROL =
   "inline-flex min-w-0 items-center gap-1 h-9 px-1.5 rounded-lg border-0 bg-transparent text-14-regular text-text-base outline-none transition-colors duration-150 hover:bg-surface-raised-base-hover focus-visible:shadow-[var(--focus-ring)]"
+
+// The open session's composer row: the height and type of the agent picker beside it.
+const COMPACT_CONTROL =
+  "inline-flex min-w-0 max-w-[220px] items-center gap-1 h-7 px-1.5 rounded-md border-0 bg-transparent text-13-regular text-text-base outline-none transition-colors duration-150 hover:bg-surface-raised-base-hover focus-visible:shadow-[var(--focus-ring)]"
 
 function Chevron() {
   return (
@@ -121,14 +126,23 @@ export function HomeComposerStart() {
  * there is more than one, the agent (Build, Plan), the two facts the terminal's mode cycle shows. Each
  * approval choice has one line on what it does; choosing the other one runs the same command as
  * Ctrl Shift A (with its toast). The agent choice is the same state as the agent picker elsewhere.
+ *
+ * Stage 2 item 15 (5 Dec): `compact` is the same control on an open session's composer, which has its own
+ * agent picker, so only the approval mode shows there. In a session it reads and changes that session's
+ * mode, exactly as Ctrl Shift A does (use-session-commands.tsx); on the home it is the folder's.
  */
-export function HomeComposerApproval() {
+export function HomeComposerApproval(props: { compact?: boolean }) {
   const permission = usePermission()
   const sdk = useSDK()
   const command = useCommand()
   const language = useLanguage()
   const local = useLocal()
-  const auto = createMemo(() => permission.isAutoAcceptingDirectory(sdk().directory))
+  const params = useParams()
+  const auto = createMemo(() =>
+    params.id
+      ? permission.isAutoAccepting(params.id, sdk().directory)
+      : permission.isAutoAcceptingDirectory(sdk().directory),
+  )
   const agents = createMemo(() => local.agent.list().map((agent) => agent.name))
   const agent = createMemo(() => local.agent.current()?.name)
   // the first agent is the default; another one is named on the button
@@ -165,12 +179,12 @@ export function HomeComposerApproval() {
         <DropdownMenu.Trigger
           as="button"
           type="button"
-          data-action="composer-home-approval"
+          data-action={props.compact ? "composer-approval" : "composer-home-approval"}
           data-auto={auto() ? "" : undefined}
-          class={HOME_CONTROL}
+          class={props.compact ? COMPACT_CONTROL : HOME_CONTROL}
         >
           <Icon name="shield" size="small" class="shrink-0" />
-          <Show when={named() && named() !== "plan" ? named() : undefined}>
+          <Show when={!props.compact && named() && named() !== "plan" ? named() : undefined}>
             {(name) => <span class="shrink-0 font-semibold capitalize text-text-strong">{name()}</span>}
           </Show>
           <span class="truncate">{label()}</span>
@@ -192,7 +206,7 @@ export function HomeComposerApproval() {
               language.t("toast.permissions.autoaccept.on.description"),
             )}
           </DropdownMenu.Group>
-          <Show when={agents().length > 1}>
+          <Show when={!props.compact && agents().length > 1}>
             <DropdownMenu.Separator />
             <DropdownMenu.Group>
               <DropdownMenu.GroupLabel>{language.t("command.category.agent")}</DropdownMenu.GroupLabel>

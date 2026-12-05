@@ -398,6 +398,7 @@ export function SessionComposerRegion(props: {
                         controls={controls()}
                         variant={props.placement === "inline" ? "new-session" : undefined}
                         home={home() ? homeSlots : undefined}
+                        approval={home() || controls().chat ? undefined : () => <HomeComposerApproval compact />}
                         ref={props.inputRef}
                         newSessionWorktree={props.newSessionWorktree}
                         onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}

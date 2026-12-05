@@ -186,6 +186,8 @@ export interface PromptInputProps {
    * text instead of floating over it, with the home's own controls added, and a hint line under the box.
    */
   home?: { start: () => JSX.Element; end: () => JSX.Element; hint: () => JSX.Element }
+  // Item 15: the approval mode control on an open session's composer, after the agent picker.
+  approval?: () => JSX.Element
 }
 
 const EXAMPLES = [
@@ -1215,32 +1217,35 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return permission.isAutoAccepting(id, sdk().directory)
   })
 
-  const { abort, handleSubmit, holding = () => false } =
-    props.submission ??
-    createPromptSubmit({
-      prompt,
-      info,
-      imageAttachments,
-      commentCount,
-      autoAccept: () => accepting(),
-      mode: () => store.mode,
-      working,
-      editor: () => editorRef,
-      queueScroll,
-      promptLength,
-      addToHistory,
-      resetHistoryNavigation: () => {
-        resetHistoryNavigation(true)
-      },
-      setMode: (mode) => setStore("mode", mode),
-      setPopover: (popover) => setStore("popover", popover),
-      newSessionWorktree: () => props.newSessionWorktree,
-      onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
-      shouldQueue: props.shouldQueue,
-      onQueue: props.onQueue,
-      onAbort: props.onAbort,
-      onSubmit: props.onSubmit,
-    })
+  const {
+    abort,
+    handleSubmit,
+    holding = () => false,
+  } = props.submission ??
+  createPromptSubmit({
+    prompt,
+    info,
+    imageAttachments,
+    commentCount,
+    autoAccept: () => accepting(),
+    mode: () => store.mode,
+    working,
+    editor: () => editorRef,
+    queueScroll,
+    promptLength,
+    addToHistory,
+    resetHistoryNavigation: () => {
+      resetHistoryNavigation(true)
+    },
+    setMode: (mode) => setStore("mode", mode),
+    setPopover: (popover) => setStore("popover", popover),
+    newSessionWorktree: () => props.newSessionWorktree,
+    onNewSessionWorktreeReset: props.onNewSessionWorktreeReset,
+    shouldQueue: props.shouldQueue,
+    onQueue: props.onQueue,
+    onAbort: props.onAbort,
+    onSubmit: props.onSubmit,
+  })
 
   const handleKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u") {
@@ -2048,6 +2053,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             />
                           </TooltipKeybind>
                         </div>
+                      </Show>
+                      <Show when={!props.home && props.approval}>
+                        {(approval) => <div data-component="prompt-approval-control">{approval()()}</div>}
                       </Show>
                       {props.home?.start()}
                     </div>
