@@ -1442,6 +1442,12 @@ describe("24 Nov (independent review): other projects' events are taken out of t
     expect(keepGlobalEvent({ directory: "global", payload: { type: "project.updated", properties: { worktree: "/home/u/other" } } }, inScope)).toBe(false)
     expect(keepGlobalEvent({ directory: "global", payload: { type: "project.updated", properties: {} } }, inScope)).toBe(false)
   })
+  test("5 Dec: the sessions other Praex processes run (live.updated, no folder of its own) never go to the phone", () => {
+    const live = { payload: { type: "live.updated", properties: { sessions: [{ sessionID: "ses_x", directory: "/home/u/other", status: "busy", permission: 1, question: 0, pid: 1, client: "terminal" }] } } }
+    expect(keepGlobalEvent(live, inScope)).toBe(false)
+    expect(keepGlobalEvent({ ...live, directory: "global" }, inScope)).toBe(false)
+    expect(keepGlobalEvent({ ...live, directory: "/tmp/praex-cli" }, inScope)).toBe(false)
+  })
   const sse = (events: unknown[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
   const read = async (s: ReadableStream<Uint8Array>) => new TextDecoder().decode(await new Response(s).arrayBuffer())
   const chunked = (text: string, size: number) => {
@@ -1462,7 +1468,8 @@ describe("24 Nov (independent review): other projects' events are taken out of t
     expect(await read(filterEventStream(chunked(crlf, 5), (e) => keepGlobalEvent(e, inScope)))).toBe(`: keep-alive\r\n\r\ndata: ${JSON.stringify(events[1])}\r\n\r\n`)
   })
   test("over the wire: the phone gets only its project's and machine-wide events from /global/event; /event is not touched", async () => {
-    const events = [ev(undefined, "server.connected"), ev("/home/u/other", "session.updated"), ev("/tmp/praex-cli", "session.updated"), ev("/home/u/other", "message.part.updated")]
+    const live = { payload: { type: "live.updated", properties: { sessions: [{ sessionID: "ses_live_other", directory: "/home/u/live-other", status: "busy", permission: 1, question: 0, pid: 1, client: "terminal" }] } } }
+    const events = [ev(undefined, "server.connected"), ev("/home/u/other", "session.updated"), ev("/tmp/praex-cli", "session.updated"), ev("/home/u/other", "message.part.updated"), live]
     const { relay, tunnel } = make({ dispatch: async () => new Response(sse(events), { headers: { "content-type": "text/event-stream" } }) })
     await tunnel.start()
     const ws = relay.sockets[0]
@@ -1471,6 +1478,7 @@ describe("24 Nov (independent review): other projects' events are taken out of t
     const e1 = await collect(relay, "e1")
     expect(e1.body).toBe(sse([events[0], events[2]]))
     expect(e1.body).not.toContain("/home/u/other")
+    expect(e1.body).not.toContain("ses_live_other")
     // the per-project stream already names its folder, which is checked; its body is passed as is
     expect((await collect(relay, "e2")).body).toBe(sse(events))
   })

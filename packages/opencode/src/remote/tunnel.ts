@@ -552,6 +552,10 @@ const GLOBAL_EVENT_ROUTE = /^\/(?:api\/)?global\/event\/?$/i
 export function keepGlobalEvent(event: unknown, inScope: (full: string) => boolean): boolean {
   if (!event || typeof event !== "object") return true
   const e = event as { directory?: unknown; payload?: { type?: unknown; properties?: { worktree?: unknown } } }
+  // 5 Dec: the sessions other Praex processes on this computer run (session/live.ts, sent when this process also
+  // listens, e.g. a terminal started with --port). It carries no folder of its own but lists other processes' session
+  // IDs and full folder paths, outside the scope: never to the phone.
+  if (e.payload?.type === "live.updated") return false
   if (typeof e.directory === "string" && e.directory !== "global") return path.isAbsolute(e.directory) && inScope(e.directory)
   // a project's details (name, root folder): only this project's
   if (e.payload?.type === "project.updated") {
