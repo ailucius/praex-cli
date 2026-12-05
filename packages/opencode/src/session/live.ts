@@ -263,12 +263,23 @@ function write(client: LiveClient) {
     fs.mkdirSync(path.dirname(writer.file), { recursive: true, mode: 0o700 })
     const body: LiveFile = { version: 1, pid: process.pid, client, updated: Date.now(), sessions }
     const tmp = `${writer.file}.${Math.random().toString(36).slice(2)}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(body), { mode: 0o600 })
-    fs.renameSync(tmp, writer.file)
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(body), { mode: 0o600 })
+      fs.renameSync(tmp, writer.file)
+    } catch (err) {
+      quiet(() => fs.rmSync(tmp, { force: true }))
+      throw err
+    }
     writer.wrote = true
   } catch {
     // The board is a convenience: a full or read-only disk must never break a session.
   }
+}
+
+function quiet(fn: () => void) {
+  try {
+    fn()
+  } catch {}
 }
 
 /** Start writing this process's live sessions. Idempotent; the first caller's client label stays. */
@@ -285,8 +296,9 @@ export function start(client: LiveClient) {
   setInterval(() => {
     if (current.wrote) write(client)
   }, HEARTBEAT_MS).unref?.()
+  // Guarded: a throw here would turn a finished run into a crash with a non-zero exit code.
   process.once("exit", () => {
-    if (current.wrote) fs.rmSync(current.file, { force: true })
+    if (current.wrote) quiet(() => fs.rmSync(current.file, { force: true }))
   })
 }
 
@@ -296,12 +308,22 @@ export function start(client: LiveClient) {
 let reader: { last: string; sessions: LiveEntry[] } | undefined
 
 export function read(): LiveEntry[] {
-  let names: string[] = []
+  let all: string[] = []
   try {
-    names = fs.readdirSync(dir()).filter((name) => /^\d+\.json$/.test(name))
+    all = fs.readdirSync(dir())
   } catch {
     return []
   }
+  const now = Date.now()
+  // A process killed between writing its temporary file and renaming it leaves the temporary file behind.
+  for (const name of all) {
+    if (!/^\d+\.json\.[a-z0-9]*\.tmp$/.test(name)) continue
+    const where = path.join(dir(), name)
+    quiet(() => {
+      if (now - fs.statSync(where).mtimeMs > STALE_MS) fs.rmSync(where, { force: true })
+    })
+  }
+  const names = all.filter((name) => /^\d+\.json$/.test(name))
   const files = names.map((name) => {
     try {
       return parse(fs.readFileSync(path.join(dir(), name), "utf8"))
@@ -309,13 +331,10 @@ export function read(): LiveEntry[] {
       return undefined
     }
   })
-  const now = Date.now()
   // A file left by a process that died is removed; one that is only late is skipped.
   for (const file of files) {
     if (!file || file.pid === process.pid || alive(file.pid)) continue
-    try {
-      fs.rmSync(path.join(dir(), `${file.pid}.json`), { force: true })
-    } catch {}
+    quiet(() => fs.rmSync(path.join(dir(), `${file.pid}.json`), { force: true }))
   }
   return merge({ files, self: process.pid, now, alive })
 }
@@ -328,7 +347,37 @@ export function event(sessions: LiveEntry[]) {
 export function watch() {
   if (reader) return
   const current = (reader = { last: "[]", sessions: [] as LiveEntry[] })
+  // The folder watch. Re-armed when the folder was removed or replaced (a watch on a deleted folder stops
+  // reporting without an error on Linux) or when the watch reports an error (Windows, on removal), so the app
+  // never falls back to the slow periodic scan for good.
+  let watched: { watcher: fs.FSWatcher; ino: number } | undefined
+  const arm = () => {
+    let ino: number
+    try {
+      fs.mkdirSync(dir(), { recursive: true, mode: 0o700 })
+      ino = fs.statSync(dir()).ino
+    } catch {
+      return
+    }
+    if (watched?.ino === ino) return
+    const old = watched
+    watched = undefined
+    if (old) quiet(() => old.watcher.close())
+    try {
+      const watcher = fs.watch(dir(), { persistent: false }, soon)
+      const mine = { watcher, ino }
+      watcher.on("error", () => {
+        quiet(() => watcher.close())
+        if (watched === mine) watched = undefined
+        soon()
+      })
+      watched = mine
+    } catch {
+      // Without a watcher the periodic scan below still catches up.
+    }
+  }
   const scan = () => {
+    arm()
     const sessions = read()
     const text = JSON.stringify(sessions)
     if (text === current.last) return
@@ -343,12 +392,6 @@ export function watch() {
       timer = undefined
       scan()
     }, SCAN_DELAY_MS)
-  }
-  try {
-    fs.mkdirSync(dir(), { recursive: true, mode: 0o700 })
-    fs.watch(dir(), { persistent: false }, soon)
-  } catch {
-    // Without a watcher the periodic scan below still catches up.
   }
   // Catches files that went stale without a change event (a process that stopped refreshing its file).
   setInterval(scan, HEARTBEAT_MS).unref?.()

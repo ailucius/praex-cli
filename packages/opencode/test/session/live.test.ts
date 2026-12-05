@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { SessionLive, type LiveEntry, type LiveFile } from "../../src/session/live"
@@ -206,5 +207,63 @@ describe("on disk", () => {
       GlobalBus.off("event", listener)
       fs.rmSync(path.join(dir, `${process.ppid}.json`), { force: true })
     }
+  })
+
+  test("a failed write leaves no temporary file, and an old one left by a killed process is swept", async () => {
+    const dir = SessionLive.dir()
+    const own = path.join(dir, `${process.pid}.json`)
+    const temps = () => fs.readdirSync(dir).filter((name) => name.endsWith(".tmp"))
+    SessionLive.start("terminal")
+    SessionLive.watch()
+    // A folder in the way makes the rename fail.
+    fs.mkdirSync(path.join(own, "blocker"), { recursive: true })
+    try {
+      GlobalBus.emit("event", created("ses_fail", undefined, "/proj"))
+      GlobalBus.emit("event", ask("per_fail", "ses_fail"))
+      await Bun.sleep(400)
+      expect(temps()).toEqual([])
+    } finally {
+      fs.rmSync(own, { recursive: true, force: true })
+      GlobalBus.emit("event", replied("per_fail", "ses_fail"))
+      await Bun.sleep(300)
+    }
+
+    const old = path.join(dir, "4242.json.abc123.tmp")
+    const fresh = path.join(dir, "4243.json.def456.tmp")
+    fs.writeFileSync(old, "{")
+    fs.writeFileSync(fresh, "{")
+    const past = (Date.now() - SessionLive.STALE_MS - 10_000) / 1000
+    fs.utimesSync(old, past, past)
+    SessionLive.read()
+    expect(fs.existsSync(old)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
+    fs.rmSync(fresh, { force: true })
+  })
+
+  test("the watcher keeps working after its folder is deleted and made again", async () => {
+    const dir = SessionLive.dir()
+    // Only ever in the tests' own temporary data folder.
+    expect(dir.startsWith(path.join(os.tmpdir(), "opencode-test-data-"))).toBe(true)
+    SessionLive.watch()
+    fs.rmSync(dir, { recursive: true, force: true })
+    await Bun.sleep(400)
+    fs.mkdirSync(dir, { recursive: true })
+    const other: LiveFile = {
+      version: 1,
+      pid: process.ppid,
+      client: "server",
+      updated: Date.now(),
+      sessions: [{ sessionID: "ses_again", directory: "/proj", status: "idle", permission: 1, question: 0 }],
+    }
+    try {
+      fs.writeFileSync(path.join(dir, `${process.ppid}.json`), JSON.stringify(other))
+      // Well inside the 30 s periodic scan: only a live watch sees this in time.
+      await Bun.sleep(600)
+      expect(SessionLive.current()).toEqual([{ ...other.sessions[0], pid: process.ppid, client: "server" }])
+    } finally {
+      fs.rmSync(path.join(dir, `${process.ppid}.json`), { force: true })
+      await Bun.sleep(400)
+    }
+    expect(SessionLive.current()).toEqual([])
   })
 })

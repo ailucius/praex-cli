@@ -4,6 +4,7 @@ import { Rpc } from "@/util/rpc"
 import { upgrade } from "@/cli/upgrade"
 import { Config } from "@/config/config"
 import { GlobalBus } from "@/bus/global"
+import { SessionLive } from "@/session/live"
 import { ServerAuth } from "@/server/auth"
 import { writeHeapSnapshot } from "node:v8"
 import { Heap } from "@/cli/heap"
@@ -15,6 +16,10 @@ import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { permissionModeOf, type PermissionMode } from "@opencode-ai/core/permission/mode"
 
 Heap.start()
+
+// This worker is a terminal's, also when it opens a listener (`--port`, `--mdns`): label its sessions before
+// Server.listen would claim them for an app (the first label stays).
+SessionLive.start("terminal")
 
 // Subscribe to global events and forward them via RPC
 GlobalBus.on("event", (event) => {

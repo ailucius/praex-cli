@@ -43,7 +43,12 @@ function eventResponse() {
     const events = Stream.callback<GlobalBusEvent>((queue) => {
       const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
       return Effect.acquireRelease(
-        Effect.sync(() => GlobalBus.on("event", handler)),
+        Effect.sync(() => {
+          GlobalBus.on("event", handler)
+          // The sessions other processes run, so a new or reconnected app does not wait for the next change.
+          // Read after subscribing: a change from here on arrives after this snapshot, none falls in between.
+          for (const event of liveSnapshot()) Queue.offerUnsafe(queue, event)
+        }),
         () => Effect.sync(() => GlobalBus.off("event", handler)),
       )
     })
@@ -53,11 +58,7 @@ function eventResponse() {
     )
 
     return HttpServerResponse.stream(
-      Stream.make(
-        { payload: { id: EventV2.ID.create(), type: "server.connected", properties: {} } },
-        // The sessions other processes run, so a new or reconnected app does not wait for the next change.
-        ...liveSnapshot(),
-      ).pipe(
+      Stream.make({ payload: { id: EventV2.ID.create(), type: "server.connected", properties: {} } }).pipe(
         Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
         Stream.map(eventData),
         Stream.pipeThroughChannel(Sse.encode()),
