@@ -740,6 +740,10 @@ function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirect
       seen.add(key)
       list.push({ directory, bootstrap })
     }
+    // Every open project is loaded, collapsed ones too: live events reach any folder's store, but a request
+    // raised before this window loaded (a reload, or reopening the window while the desktop server keeps
+    // running) is only in the folder's bootstrap. Measured 5 Dec: loading one more folder took 0.03 s and
+    // about 4 to 7 MB on the local server (bootstrap starts no MCP servers or file watchers).
     for (const project of props.projects()) {
       add(project.worktree, true)
       for (const sandbox of project.sandboxes ?? []) add(sandbox, false)

@@ -30,7 +30,11 @@ import { useServer } from "@/context/server"
 import { useTabs } from "@/context/tabs"
 import { useDirectoryPicker } from "@/components/directory-picker"
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { HomeComposerApproval, HomeComposerHint, HomeComposerStart } from "@/pages/session/composer/session-home-controls"
+import {
+  HomeComposerApproval,
+  HomeComposerHint,
+  HomeComposerStart,
+} from "@/pages/session/composer/session-home-controls"
 
 export function SessionComposerRegion(props: {
   state: SessionComposerState

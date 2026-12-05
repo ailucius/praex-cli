@@ -1824,56 +1824,91 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   "flex flex-wrap items-center gap-1 px-2 pt-1.5 pb-2": !!props.home,
                 }}
               >
-              <div
-                classList={{
-                  "flex items-center gap-2": true,
-                  "pointer-events-none absolute bottom-2 right-2": !props.home,
-                  "order-2 ml-auto shrink-0": !!props.home,
-                }}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_FILE_TYPES.join(",")}
-                  class="hidden"
-                  onChange={(e) => {
-                    const list = e.currentTarget.files
-                    if (list) void addAttachments(Array.from(list))
-                    e.currentTarget.value = ""
+                <div
+                  classList={{
+                    "flex items-center gap-2": true,
+                    "pointer-events-none absolute bottom-2 right-2": !props.home,
+                    "order-2 ml-auto shrink-0": !!props.home,
                   }}
-                />
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_FILE_TYPES.join(",")}
+                    class="hidden"
+                    onChange={(e) => {
+                      const list = e.currentTarget.files
+                      if (list) void addAttachments(Array.from(list))
+                      e.currentTarget.value = ""
+                    }}
+                  />
 
-                <div class="flex items-center gap-1 pointer-events-auto">
-                  <Show when={!providersLoading()}>
-                    <Show when={store.mode !== "shell"}>
-                      <div
-                        data-component="prompt-model-control"
-                        style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
-                      >
-                        <Show
-                          when={props.controls.model.paid}
-                          fallback={
+                  <div class="flex items-center gap-1 pointer-events-auto">
+                    <Show when={!providersLoading()}>
+                      <Show when={store.mode !== "shell"}>
+                        <div
+                          data-component="prompt-model-control"
+                          style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                        >
+                          <Show
+                            when={props.controls.model.paid}
+                            fallback={
+                              <TooltipKeybind
+                                placement="top"
+                                gutter={4}
+                                title={language.t("command.model.choose")}
+                                keybind={command.keybind("model.choose")}
+                              >
+                                <Button
+                                  data-action="prompt-model"
+                                  as="div"
+                                  variant="ghost"
+                                  size="normal"
+                                  class="min-w-0 max-w-[320px] text-13-regular text-text-base group"
+                                  style={control()}
+                                  onClick={() => {
+                                    void import("@/components/dialog-select-model-unpaid").then((x) => {
+                                      dialog.show(() => (
+                                        <x.DialogSelectModelUnpaid model={props.controls.model.selection} />
+                                      ))
+                                    })
+                                  }}
+                                >
+                                  <Show when={!props.home && props.controls.model.selection.current()?.provider?.id}>
+                                    <ProviderIcon
+                                      id={props.controls.model.selection.current()?.provider?.id ?? ""}
+                                      class="size-4 shrink-0 opacity-40 group-hover:opacity-100 transition-opacity duration-150"
+                                      style={{ "will-change": "opacity", transform: "translateZ(0)" }}
+                                    />
+                                  </Show>
+                                  <ComposerModelName
+                                    name={props.controls.model.selection.current()?.name}
+                                    fallback={language.t("dialog.model.select.title")}
+                                    split={!!props.home}
+                                  />
+                                  <Icon name="chevron-down" size="small" class="shrink-0" />
+                                </Button>
+                              </TooltipKeybind>
+                            }
+                          >
                             <TooltipKeybind
                               placement="top"
                               gutter={4}
                               title={language.t("command.model.choose")}
                               keybind={command.keybind("model.choose")}
                             >
-                              <Button
-                                data-action="prompt-model"
-                                as="div"
-                                variant="ghost"
-                                size="normal"
-                                class="min-w-0 max-w-[320px] text-13-regular text-text-base group"
-                                style={control()}
-                                onClick={() => {
-                                  void import("@/components/dialog-select-model-unpaid").then((x) => {
-                                    dialog.show(() => (
-                                      <x.DialogSelectModelUnpaid model={props.controls.model.selection} />
-                                    ))
-                                  })
+                              <ModelSelectorPopover
+                                model={props.controls.model.selection}
+                                triggerAs={Button}
+                                triggerProps={{
+                                  variant: "ghost",
+                                  size: "normal",
+                                  style: control(),
+                                  class: "min-w-0 max-w-[320px] text-13-regular text-text-base group",
+                                  "data-action": "prompt-model",
                                 }}
+                                onClose={restoreFocus}
                               >
                                 <Show when={!props.home && props.controls.model.selection.current()?.provider?.id}>
                                   <ProviderIcon
@@ -1888,163 +1923,136 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                                   split={!!props.home}
                                 />
                                 <Icon name="chevron-down" size="small" class="shrink-0" />
-                              </Button>
+                              </ModelSelectorPopover>
                             </TooltipKeybind>
-                          }
-                        >
-                          <TooltipKeybind
-                            placement="top"
-                            gutter={4}
-                            title={language.t("command.model.choose")}
-                            keybind={command.keybind("model.choose")}
+                          </Show>
+                        </div>
+                        <Show when={showVariantControl()}>
+                          <div
+                            data-component="prompt-variant-control"
+                            style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
                           >
-                            <ModelSelectorPopover
-                              model={props.controls.model.selection}
-                              triggerAs={Button}
-                              triggerProps={{
-                                variant: "ghost",
-                                size: "normal",
-                                style: control(),
-                                class: "min-w-0 max-w-[320px] text-13-regular text-text-base group",
-                                "data-action": "prompt-model",
-                              }}
-                              onClose={restoreFocus}
+                            <TooltipKeybind
+                              placement="top"
+                              gutter={4}
+                              title={language.t("command.model.variant.cycle")}
+                              keybind={command.keybind("model.variant.cycle")}
                             >
-                              <Show when={!props.home && props.controls.model.selection.current()?.provider?.id}>
-                                <ProviderIcon
-                                  id={props.controls.model.selection.current()?.provider?.id ?? ""}
-                                  class="size-4 shrink-0 opacity-40 group-hover:opacity-100 transition-opacity duration-150"
-                                  style={{ "will-change": "opacity", transform: "translateZ(0)" }}
-                                />
-                              </Show>
-                              <ComposerModelName
-                                name={props.controls.model.selection.current()?.name}
-                                fallback={language.t("dialog.model.select.title")}
-                                split={!!props.home}
+                              <Select
+                                size="normal"
+                                options={variants()}
+                                current={props.controls.model.selection.variant.current() ?? "default"}
+                                label={(x) => (x === "default" ? language.t("common.default") : x)}
+                                onSelect={(value) => {
+                                  props.controls.model.selection.variant.set(value === "default" ? undefined : value)
+                                  restoreFocus()
+                                }}
+                                class="capitalize max-w-[160px] text-text-base"
+                                valueClass="truncate text-13-regular text-text-base"
+                                triggerStyle={control()}
+                                triggerProps={{ "data-action": "prompt-model-variant" }}
+                                variant="ghost"
                               />
-                              <Icon name="chevron-down" size="small" class="shrink-0" />
-                            </ModelSelectorPopover>
-                          </TooltipKeybind>
+                            </TooltipKeybind>
+                          </div>
                         </Show>
+                      </Show>
+                    </Show>
+                    {props.home?.end()}
+                    <Show when={holding()}>
+                      <div
+                        class="flex size-8 items-center justify-center rounded-md bg-surface-base"
+                        role="status"
+                        aria-label={language.t("composer.send.waiting")}
+                      >
+                        <Spinner class="size-4" />
                       </div>
-                      <Show when={showVariantControl()}>
+                    </Show>
+                    <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
+                      <IconButton
+                        data-action="prompt-submit"
+                        type="submit"
+                        classList={{ hidden: holding() }}
+                        disabled={!working() && blank()}
+                        tabIndex={store.mode === "normal" ? undefined : -1}
+                        icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
+                        variant="primary"
+                        class="size-8"
+                        aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
+                      />
+                    </Tooltip>
+                  </div>
+                </div>
+
+                <div
+                  classList={{
+                    "pointer-events-none absolute bottom-2 left-2": !props.home,
+                    "order-1 min-w-[300px] flex-[1_1_0%]": !!props.home,
+                  }}
+                >
+                  <div
+                    aria-hidden={store.mode !== "normal"}
+                    class="pointer-events-auto"
+                    classList={{ "min-w-0": !!props.home }}
+                    style={{
+                      "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
+                    }}
+                  >
+                    <div
+                      classList={{
+                        "flex items-center gap-1.5": true,
+                        "min-w-0 [&>*]:shrink-0 [&>[data-shrink]]:shrink": !!props.home,
+                      }}
+                    >
+                      <ComposerPlusMenu
+                        style={buttons()}
+                        disabled={store.mode !== "normal"}
+                        tabIndex={store.mode === "normal" ? undefined : -1}
+                        uploadKeybind={command.keybind("file.attach")}
+                        onUpload={pick}
+                        onScreenshot={platform.captureScreen ? () => void takeScreenshot() : undefined}
+                        onConnectors={openConnectors}
+                      />
+                      {/* one agent (a plain chat) means nothing to pick */}
+                      <Show
+                        when={
+                          !props.home &&
+                          !agentsLoading() &&
+                          !props.controls.chat &&
+                          props.controls.agents.options.length > 1
+                        }
+                      >
                         <div
-                          data-component="prompt-variant-control"
-                          style={providersShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
+                          data-component="prompt-agent-control"
+                          style={agentsShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
                         >
                           <TooltipKeybind
                             placement="top"
                             gutter={4}
-                            title={language.t("command.model.variant.cycle")}
-                            keybind={command.keybind("model.variant.cycle")}
+                            title={language.t("command.agent.cycle")}
+                            keybind={command.keybind("agent.cycle")}
                           >
                             <Select
                               size="normal"
-                              options={variants()}
-                              current={props.controls.model.selection.variant.current() ?? "default"}
-                              label={(x) => (x === "default" ? language.t("common.default") : x)}
+                              options={props.controls.agents.options}
+                              current={props.controls.agents.current}
                               onSelect={(value) => {
-                                props.controls.model.selection.variant.set(value === "default" ? undefined : value)
+                                props.controls.agents.select(value)
                                 restoreFocus()
                               }}
                               class="capitalize max-w-[160px] text-text-base"
                               valueClass="truncate text-13-regular text-text-base"
                               triggerStyle={control()}
-                              triggerProps={{ "data-action": "prompt-model-variant" }}
+                              triggerProps={{ "data-action": "prompt-agent" }}
                               variant="ghost"
                             />
                           </TooltipKeybind>
                         </div>
                       </Show>
-                    </Show>
-                  </Show>
-                  {props.home?.end()}
-                  <Show when={holding()}>
-                    <div
-                      class="flex size-8 items-center justify-center rounded-md bg-surface-base"
-                      role="status"
-                      aria-label={language.t("composer.send.waiting")}
-                    >
-                      <Spinner class="size-4" />
+                      {props.home?.start()}
                     </div>
-                  </Show>
-                  <Tooltip placement="top" inactive={!working() && blank()} value={tip()}>
-                    <IconButton
-                      data-action="prompt-submit"
-                      type="submit"
-                      classList={{ hidden: holding() }}
-                      disabled={!working() && blank()}
-                      tabIndex={store.mode === "normal" ? undefined : -1}
-                      icon={stopping() ? "stop" : store.mode === "shell" ? "arrow-undo-down" : "arrow-up"}
-                      variant="primary"
-                      class="size-8"
-                      aria-label={stopping() ? language.t("prompt.action.stop") : language.t("prompt.action.send")}
-                    />
-                  </Tooltip>
-                </div>
-              </div>
-
-              <div
-                classList={{
-                  "pointer-events-none absolute bottom-2 left-2": !props.home,
-                  "order-1 min-w-[300px] flex-[1_1_0%]": !!props.home,
-                }}
-              >
-                <div
-                  aria-hidden={store.mode !== "normal"}
-                  class="pointer-events-auto"
-                  classList={{ "min-w-0": !!props.home }}
-                  style={{
-                    "pointer-events": buttonsSpring() > 0.5 ? "auto" : "none",
-                  }}
-                >
-                  <div classList={{ "flex items-center gap-1.5": true, "min-w-0 [&>*]:shrink-0 [&>[data-shrink]]:shrink": !!props.home }}>
-                    <ComposerPlusMenu
-                      style={buttons()}
-                      disabled={store.mode !== "normal"}
-                      tabIndex={store.mode === "normal" ? undefined : -1}
-                      uploadKeybind={command.keybind("file.attach")}
-                      onUpload={pick}
-                      onScreenshot={platform.captureScreen ? () => void takeScreenshot() : undefined}
-                      onConnectors={openConnectors}
-                    />
-                    {/* one agent (a plain chat) means nothing to pick */}
-                    <Show
-                      when={
-                        !props.home && !agentsLoading() && !props.controls.chat && props.controls.agents.options.length > 1
-                      }
-                    >
-                      <div
-                        data-component="prompt-agent-control"
-                        style={agentsShouldFadeIn() ? { animation: "fade-in 0.3s" } : undefined}
-                      >
-                        <TooltipKeybind
-                          placement="top"
-                          gutter={4}
-                          title={language.t("command.agent.cycle")}
-                          keybind={command.keybind("agent.cycle")}
-                        >
-                          <Select
-                            size="normal"
-                            options={props.controls.agents.options}
-                            current={props.controls.agents.current}
-                            onSelect={(value) => {
-                              props.controls.agents.select(value)
-                              restoreFocus()
-                            }}
-                            class="capitalize max-w-[160px] text-text-base"
-                            valueClass="truncate text-13-regular text-text-base"
-                            triggerStyle={control()}
-                            triggerProps={{ "data-action": "prompt-agent" }}
-                            variant="ghost"
-                          />
-                        </TooltipKeybind>
-                      </div>
-                    </Show>
-                    {props.home?.start()}
                   </div>
                 </div>
-              </div>
               </div>
             </div>
           </DockShellForm>
