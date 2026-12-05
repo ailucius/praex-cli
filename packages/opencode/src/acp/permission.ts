@@ -62,7 +62,10 @@ export class Handler {
           kind: toToolKind(permission.permission),
           locations: toLocations(permission.permission, permission.metadata),
         },
-        options: permissionOptions,
+        // 5 Dec: no "Always allow" when it would save nothing (a web fetch of an unusual URL)
+        options: permission.always.length
+          ? permissionOptions
+          : permissionOptions.filter((option) => option.optionId !== "always"),
       })
       .catch(async () => {
         await this.reply(permission.id, "reject", session.cwd)

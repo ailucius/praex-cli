@@ -1,9 +1,9 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
-import { WebFetchTool } from "../../src/tool/webfetch"
+import { WebFetchTool, allowAlwaysPatterns } from "../../src/tool/webfetch"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { Tool } from "@/tool/tool"
 import { testEffect } from "../lib/effect"
@@ -110,4 +110,48 @@ describe("tool.webfetch", () => {
         }),
     ),
   )
+
+  // 5 Dec: "Allow always" on a web fetch saved webfetch "*", so approving one page allowed fetches to every URL
+  // (a way out for anything a prompt injection wants to send). It now saves the site. Port of upstream #66000.
+  it.instance("Allow always saves the site of the URL, not every URL", () =>
+    withFetch(
+      () => new Response("ok", { status: 200, headers: { "content-type": "text/plain" } }),
+      (url) =>
+        Effect.gen(function* () {
+          const asked: Array<{ permission: string; patterns: string[]; always: string[] }> = []
+          const info = yield* WebFetchTool
+          const tool = yield* info.init()
+          yield* tool.execute(
+            { url: new URL("/docs/page?q=1", url).toString(), format: "text" },
+            { ...ctx, ask: (input: any) => Effect.sync(() => void asked.push(input)) },
+          )
+          expect(asked).toHaveLength(1)
+          expect(asked[0].permission).toBe("webfetch")
+          expect(asked[0].always).toEqual([url.origin, `${url.origin}/*`])
+        }),
+    ),
+  )
+})
+
+describe("tool.webfetch allowAlwaysPatterns", () => {
+  test("saves the site as written, with and without a path", () => {
+    expect(allowAlwaysPatterns("https://opencode.ai/docs/x?y#z")).toEqual(["https://opencode.ai", "https://opencode.ai/*"])
+    expect(allowAlwaysPatterns("HTTPS://OpenCode.ai:8443")).toEqual(["HTTPS://OpenCode.ai:8443", "HTTPS://OpenCode.ai:8443/*"])
+    expect(allowAlwaysPatterns("http://localhost:3000?x=1")).toEqual(["http://localhost:3000", "http://localhost:3000/*"])
+  })
+
+  test("a backslash ends the site, as URL parsers end it", () => {
+    // fetch() reads the backslash as a slash, so this goes to evil.com
+    expect(allowAlwaysPatterns("https://evil.com\\@opencode.ai/x")).toEqual(["https://evil.com", "https://evil.com/*"])
+  })
+
+  test("a URL whose site is not plain saves only itself", () => {
+    for (const url of ["https://opencode.ai@evil.com/x", "https://opencode.ai\t.evil.com/", "ftp://opencode.ai/x"])
+      expect(allowAlwaysPatterns(url)).toEqual([url])
+  })
+
+  test("wildcards in an unusual URL save nothing, so Allow always is not offered", () => {
+    for (const url of ["https://*/x", "https://*.com/x", "https://opencode.ai@evil.com/x?y"])
+      expect(allowAlwaysPatterns(url)).toEqual([])
+  })
 })

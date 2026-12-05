@@ -1711,3 +1711,57 @@ it.instance(
     }),
   { git: true },
 )
+
+it.instance(
+  "5 Dec: always allowing a web fetch allows that site, not every URL",
+  () =>
+    Effect.gen(function* () {
+      const manual: PermissionV1.Rule[] = [{ permission: "webfetch", pattern: "*", action: "ask" }]
+      const session = SessionID.make("session_webfetch_site")
+      const first = yield* ask({
+        id: PermissionV1.ID.make("per_wf1"),
+        sessionID: session,
+        permission: "webfetch",
+        patterns: ["https://docs.example.com/guide"],
+        metadata: {},
+        always: ["https://docs.example.com", "https://docs.example.com/*"],
+        ruleset: manual,
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+      yield* reply({ requestID: PermissionV1.ID.make("per_wf1"), reply: "always" })
+      yield* Fiber.join(first)
+
+      // another page on the same site: no question
+      yield* ask({
+        id: PermissionV1.ID.make("per_wf2"),
+        sessionID: session,
+        permission: "webfetch",
+        patterns: ["https://docs.example.com/api/list?page=2"],
+        metadata: {},
+        always: ["https://docs.example.com", "https://docs.example.com/*"],
+        ruleset: manual,
+      })
+
+      // another site, and a URL that only looks like the same site: asked again
+      for (const [id, url] of [
+        ["per_wf3", "https://evil.example.net/collect?d=secret"],
+        ["per_wf4", "https://docs.example.com@evil.example.net/x"],
+        ["per_wf5", "https://docs.example.com.evil.example.net/x"],
+      ] as const) {
+        const fiber = yield* ask({
+          id: PermissionV1.ID.make(id),
+          sessionID: session,
+          permission: "webfetch",
+          patterns: [url],
+          metadata: {},
+          always: [url],
+          ruleset: manual,
+        }).pipe(Effect.forkScoped)
+        const items = yield* waitForPending(1)
+        expect(items[0]?.patterns).toEqual([url])
+        yield* rejectAll()
+        yield* Fiber.await(fiber)
+      }
+    }),
+  { git: true },
+)

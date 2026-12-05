@@ -21,6 +21,20 @@ export const Parameters = Schema.Struct({
   timeout: Schema.optional(Schema.Number).annotate({ description: "Optional timeout in seconds (max 120)" }),
 })
 
+/**
+ * What "Allow always" saves for a fetched URL: its site, so approving one page does not allow every URL
+ * (5 Dec, port of upstream opencode #66000; it used to save "*"). Rules match the URL as written, so the site is
+ * kept as written, with and without a path. The site ends where URL parsing ends it, including at a backslash,
+ * which fetch() reads as a slash. A URL with credentials or whitespace in its site (`https://opencode.ai@evil.com`
+ * goes to evil.com) saves only itself. Rules read `*` and `?` as wildcards, so a site with either gets no pattern,
+ * and neither does an unusual URL with either: then "Allow always" is not offered.
+ */
+export function allowAlwaysPatterns(url: string): string[] {
+  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
+}
+
 export const WebFetchTool = Tool.define(
   "webfetch",
   Effect.gen(function* () {
@@ -39,7 +53,7 @@ export const WebFetchTool = Tool.define(
           yield* ctx.ask({
             permission: "webfetch",
             patterns: [params.url],
-            always: ["*"],
+            always: allowAlwaysPatterns(params.url),
             metadata: {
               url: params.url,
               format: params.format,

@@ -160,8 +160,9 @@ export function SessionPermissionDock(props: {
             >
               {language.t("ui.permission.deny")}
             </Button>
-            {/* an "always" never covers what the guard flagged, so it is not offered there */}
-            <Show when={!guardReason(props.request)}>
+            {/* an "always" never covers what the guard flagged, so it is not offered there; nor when it would save
+                nothing (5 Dec: a web fetch of an unusual URL) */}
+            <Show when={!guardReason(props.request) && props.request.always.length > 0}>
               <Button
                 variant="secondary"
                 size="normal"

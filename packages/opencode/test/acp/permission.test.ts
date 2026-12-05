@@ -94,6 +94,7 @@ function permissionAsked(
   input: {
     permission?: string
     metadata?: Record<string, unknown>
+    always?: string[]
     tool?: { messageID: string; callID: string }
   } = {},
 ) {
@@ -106,7 +107,7 @@ function permissionAsked(
       permission: input.permission ?? "bash",
       patterns: ["*"],
       metadata: input.metadata ?? { command: "printf hello" },
-      always: [],
+      always: input.always ?? ["*"],
       ...(input.tool ? { tool: input.tool } : {}),
     },
   } as PermissionEvent
@@ -163,6 +164,18 @@ describe("acp permissions", () => {
       ],
     })
     expect(harness.replies).toEqual([{ requestID: "perm_1", reply: "once", directory: "/workspace" }])
+  })
+
+  it("leaves out Always allow when the request would save nothing", async () => {
+    const harness = createHarness()
+    await createSession(harness.session, "ses_a")
+
+    harness.subscription.handle(
+      permissionAsked("ses_a", "perm_1", { permission: "webfetch", metadata: { url: "https://*/x" }, always: [] }),
+    )
+
+    await pollUntil(() => harness.replies.length === 1, "permission was never replied")
+    expect(harness.requests[0]?.options.map((option) => option.optionId)).toEqual(["once", "reject"])
   })
 
   it("forwards external_directory metadata and locations to requestPermission", async () => {
