@@ -54,6 +54,9 @@ export function callEnded(req: Request) {
   else inflight.delete(req.session)
 }
 
+/** No call of the session runs, so nobody can be asked about a navigation. */
+const idle = (sid: string) => (inflight.get(sid) ?? 0) === 0
+
 /** Navigations being decided per tab, so an action does not call the page quiet while one waits for an answer. */
 const deciding = new Map<number, number>()
 const begin = (tabId: number) => void deciding.set(tabId, (deciding.get(tabId) ?? 0) + 1)
@@ -95,7 +98,7 @@ async function gate(
   key: string,
   apply?: (allow: boolean) => Promise<void>,
 ): Promise<boolean> {
-  if ((inflight.get(sid) ?? 0) === 0) {
+  if (idle(sid)) {
     emit("navigation.blocked", { url, origin }, sid)
     return false
   }
@@ -188,6 +191,18 @@ async function enable(tabId: number) {
 export function install(sendEvent: Emit) {
   emit = sendEvent
   onAttach.push(enable)
+  chrome.webNavigation.onCreatedNavigationTarget.addListener(onNavigationTarget)
+  trackFocus()
+}
+
+/**
+ * While no call of the session runs, nobody can be asked. A navigation in a tab the user handed over then belongs to the
+ * user (they are driving it) and loads. Praex's own first-use question still runs before the agent's next call on a new
+ * site. In a tab Praex opened, every navigation to a new site is refused while idle: a paused request does not show
+ * whether the page or the user started it (it carries no Sec-Fetch headers yet), so a typed address is refused too.
+ */
+function usersOwn(sid: string, s: SessionState, tabId: number): boolean {
+  return idle(sid) && s.shared.has(tabId)
 }
 
 async function onRequestPaused(tabId: number, p: Record<string, any>) {
@@ -202,7 +217,7 @@ async function onRequestPaused(tabId: number, p: Record<string, any>) {
     if (!(await isTop(tabId, p.frameId))) return void (await send("Fetch.continueRequest"))
     const url = String(p.request?.url ?? "")
     const v = verdict(url, approved(own.s, tabId))
-    if (v.kind === "pass") return void (await send("Fetch.continueRequest"))
+    if (v.kind === "pass" || usersOwn(own.id, own.s, tabId)) return void (await send("Fetch.continueRequest"))
     const allow = await gate(own.id, tabId, url, v.origin, `${tabId}/${requestId}`)
     if (!allow) refusals.set(tabId, v.origin)
     await send(allow ? "Fetch.continueRequest" : "Fetch.failRequest", allow ? {} : { errorReason: REFUSED })
@@ -248,11 +263,12 @@ export async function checkStep(req: Request, tabId: number, url: string) {
 // ---------------------------------------------------------------- popups
 
 /**
- * A window a page opens is announced twice: `Page.windowOpen` on the page that opened it (with the address and a
- * known opener), and `tabs.onCreated` for the new tab. Chrome's `openerTabId` is the active tab, not the page that
- * opened it, so it is no use for background tabs. The page's announcement carries the question, the tab's carries the
- * action: a new tab whose address is the one the page announced joins the session when the answer is yes and is closed
- * when it is no. Any other new tab (one the user opened) is left alone.
+ * A window a page opens is announced three times: `Page.windowOpen` on the page that opened it (with the address),
+ * `tabs.onCreated` for the new tab, and `webNavigation.onCreatedNavigationTarget`, which names the tab whose page opened
+ * it. Chrome's `openerTabId` names the active tab instead (measured: a background session tab's window.open gets the
+ * user's tab), so it cannot carry that link. The page's announcement carries the question, the tab's carries the action:
+ * a new tab that a session tab opened, at the address that tab announced, joins the session when the answer is yes and is
+ * closed when it is no. Any other new tab (one the user opened, even at the same address) is left alone.
  */
 type Opened = { opener: number; session: string; url: string; at: number; taken: boolean; decision: Promise<boolean>; finish: () => void }
 const opened: Opened[] = []
@@ -280,9 +296,18 @@ const same = (a: string, b: string) => {
   }
 }
 
+/** New tab id to the tab whose page opened it, for a few seconds after it opened. */
+const sources = new Map<number, number>()
+function onNavigationTarget(details: { tabId: number; sourceTabId: number }) {
+  sources.set(details.tabId, details.sourceTabId)
+  setTimeout(() => sources.delete(details.tabId), OPENED_FOR_MS)
+}
+
 function onWindowOpen(tabId: number, params: Record<string, any>) {
   const own = owner(tabId)
   if (!own) return
+  // A window a handed-over tab opens while no call runs is the user's: it stays theirs, outside the session.
+  if (idle(own.id) && own.s.shared.has(tabId)) return
   const url = String(params.url ?? "")
   const v = verdict(url, approved(own.s, tabId))
   begin(tabId) // an action on the opener must not call the page quiet while this window waits for its answer
@@ -326,27 +351,100 @@ function firstUrl(tab: chrome.tabs.Tab): Promise<string> {
   })
 }
 
-/** The new tab of a window a session tab opened: it joins the session once approved, and is closed if refused. */
+/**
+ * The new tab of a window a session tab opened: it joins the session once approved, and is closed if refused. Either way
+ * it never keeps the focus: the user's tab and window get it back at once.
+ */
 export async function onTabCreated(tab: chrome.tabs.Tab) {
   const tabId = tab.id
   if (tabId === undefined) return
   const url = await firstUrl(tab)
   const blank = url === "" || url === "about:blank"
   if (blank && creating > 0) return // the extension's own blank tab
-  // The page's announcement may land a moment after the tab's: give it a short while.
+  // The page's announcement and the link to its tab may land a moment after the tab itself: give them a short while.
   let rec: Opened | undefined
   for (const stop = Date.now() + 300; ; await new Promise((r) => setTimeout(r, 25))) {
-    rec = opened.findLast((o) => !o.taken && Date.now() - o.at < OPENED_FOR_MS && same(o.url, url)) // newest: an older one is a window that never came
+    const source = sources.get(tabId)
+    // newest: an older one is a window that never came
+    rec = source === undefined ? undefined : opened.findLast((o) => !o.taken && Date.now() - o.at < OPENED_FOR_MS && o.opener === source && same(o.url, url))
     if (rec || Date.now() > stop) break
   }
-  if (!rec) return // not the window a page opened: a tab the user opened or restored
+  if (!rec) return // not opened by a session tab's page: a tab the user opened or restored
   rec.taken = true
+  const before = await focusBefore(tab)
   try {
+    await giveBack(tabId, before)
     const own = sessions.get(rec.session)
-    if (!own) return void (await chrome.tabs.remove(tabId).catch(() => {}))
+    if (!own || !own.tabs.has(rec.opener)) return void (await chrome.tabs.remove(tabId).catch(() => {}))
     if (await rec.decision) await adopt(own, tabId).catch(() => {})
     else await chrome.tabs.remove(tabId).catch(() => {})
+    await giveBack(tabId, before)
   } finally {
     rec.finish()
+  }
+}
+
+// ---------------------------------------------------------------- focus
+
+/** Per window, the tabs that were active in it, and the windows that had focus: latest first. */
+const activeTabs = new Map<number, number[]>()
+const focusedWindows: number[] = []
+const toFront = (list: number[], id: number) => {
+  const at = list.indexOf(id)
+  if (at >= 0) list.splice(at, 1)
+  list.unshift(id)
+  list.length = Math.min(list.length, 8)
+}
+
+function trackFocus() {
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    const list = activeTabs.get(windowId) ?? []
+    toFront(list, tabId)
+    activeTabs.set(windowId, list)
+  })
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId !== chrome.windows.WINDOW_ID_NONE) toFront(focusedWindows, windowId)
+  })
+  chrome.windows.onRemoved.addListener((windowId) => {
+    activeTabs.delete(windowId)
+    const at = focusedWindows.indexOf(windowId)
+    if (at >= 0) focusedWindows.splice(at, 1)
+  })
+  // A restarted worker starts from what is active and focused now.
+  void chrome.tabs.query({ active: true }).then((tabs) => {
+    for (const t of tabs) if (t.id !== undefined && !activeTabs.has(t.windowId)) activeTabs.set(t.windowId, [t.id])
+  })
+  void chrome.windows.getLastFocused().then(
+    (w) => void (w.id !== undefined && !focusedWindows.length && focusedWindows.push(w.id)),
+    () => {},
+  )
+}
+
+/** What had the focus before a page's new tab came. A window made just for it means the user's window lost the focus. */
+type Focus = { windowId: number; ownWindow: boolean; tabs: number[]; windows: number[] }
+async function focusBefore(tab: chrome.tabs.Tab): Promise<Focus> {
+  const window = await chrome.windows.get(tab.windowId, { populate: true }).catch(() => undefined)
+  return {
+    windowId: tab.windowId,
+    ownWindow: (window?.tabs?.length ?? 0) <= 1,
+    tabs: (activeTabs.get(tab.windowId) ?? []).filter((id) => id !== tab.id),
+    windows: focusedWindows.filter((id) => id !== tab.windowId),
+  }
+}
+
+/** Makes the user's tab active again in the new tab's window, or gives the focus back to the user's window. */
+async function giveBack(tabId: number, before: Focus) {
+  if (before.ownWindow) {
+    const focused = await chrome.windows.getLastFocused().catch(() => undefined)
+    if (focused?.id !== before.windowId) return
+    for (const id of before.windows) if (await chrome.windows.update(id, { focused: true }).then(() => true, () => false)) return
+    return
+  }
+  // Only while the active tab is the new one, or another Praex tab (Chrome activates the opener when a refused tab closes).
+  const [active] = await chrome.tabs.query({ active: true, windowId: before.windowId }).catch(() => [] as chrome.tabs.Tab[])
+  if (active?.id === undefined || (active.id !== tabId && !owner(active.id))) return
+  for (const id of before.tabs) {
+    if (id === active.id) return
+    if (await chrome.tabs.update(id, { active: true }).then(() => true, () => false)) return
   }
 }

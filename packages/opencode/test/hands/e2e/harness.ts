@@ -60,6 +60,8 @@ export type Browser = {
   evalInWorker(expression: string): Promise<unknown>
   /** Opens the extension's popup.html as a page. `init` runs before the page's own scripts. Close it when done. */
   openPopup(init?: string): Promise<Popup>
+  /** Navigates a tab the way the address bar does (Sec-Fetch-Site: none), through the test's own debugger connection. */
+  navigateAsUser(tabId: number, url: string): Promise<void>
   stop(): Promise<void>
   info: { pgid: number; socket: string; userDataDir: string; extensionId: string; socketGoneAfterStop?: boolean }
 }
@@ -243,5 +245,29 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
     }
   }
 
-  return { client: client!, site: { a: site.a, b: site.b }, evalInWorker, openPopup, stop, info }
+  async function navigateAsUser(tabId: number, url: string): Promise<void> {
+    const port = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0].trim()
+    const id = (await evalInWorker(`chrome.debugger.getTargets().then((t) => t.find((x) => x.tabId === ${tabId})?.id ?? null)`)) as string | null
+    if (!id) throw new Error(`No debugger target for tab ${tabId}.`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${id}`)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => resolve()
+        ws.onerror = () => reject(new Error("Could not open the tab's debugger socket."))
+      })
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Page.navigate timed out.")), 15_000)
+        ws.onmessage = (e) => {
+          if (JSON.parse(String(e.data)).id !== 1) return
+          clearTimeout(timer)
+          resolve()
+        }
+        ws.send(JSON.stringify({ id: 1, method: "Page.navigate", params: { url } }))
+      })
+    } finally {
+      ws.close()
+    }
+  }
+
+  return { client: client!, site: { a: site.a, b: site.b }, evalInWorker, openPopup, navigateAsUser, stop, info }
 }

@@ -78,6 +78,7 @@ export async function share(tabId: number, sessionId: string): Promise<void> {
     throw error instanceof Error && "code" in error ? error : fail("failed", `Could not share the tab: ${String(error)}`)
   }
   s.selected ??= tabId
+  s.shared.add(tabId) // while no call of the session runs, the user drives this tab
   // The user handed this page over: moving around its own site is not a new site.
   const origin = webOrigin(url)
   if (origin) s.origins.add(origin)

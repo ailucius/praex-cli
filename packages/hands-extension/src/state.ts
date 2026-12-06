@@ -8,6 +8,8 @@ export type SessionState = {
   origins: Set<string>
   /** The tab the agent last selected or opened. */
   selected?: number
+  /** Tabs the user handed over from the popup. While no call of the session runs, the user drives them. */
+  shared: Set<number>
   /** Per tab: every ref id handed out on the tab's current page, to its backendDOMNodeId. */
   refs: Map<number, Map<string, number>>
 }
@@ -36,21 +38,21 @@ export const sessions = new Map<string, SessionState>()
 export function session(id: string): SessionState {
   let s = sessions.get(id)
   if (!s) {
-    s = { touched: Date.now(), tabs: new Set(), origins: new Set(), refs: new Map() }
+    s = { touched: Date.now(), tabs: new Set(), origins: new Set(), refs: new Map(), shared: new Set() }
     sessions.set(id, s)
   }
   return s
 }
 
-/** The user pressed stop. Kept in chrome.storage.session so a restarted worker still knows. */
+/** The user pressed stop. Kept in chrome.storage.local, so it holds across a restarted worker and a restarted browser. */
 export const state = { stopped: false }
 
-/** Session titles, kept in chrome.storage.session too: the praex side sends a title once, so a restarted worker could not ask again. */
+/** Session titles, kept in chrome.storage.session: the praex side sends a title once, so a restarted worker could not ask again. */
 const titles: Record<string, string> = {}
 
 export async function loadState(): Promise<void> {
-  const saved = await chrome.storage.session.get(["stopped", "titles"])
-  state.stopped = saved.stopped === true
+  const [kept, saved] = await Promise.all([chrome.storage.local.get("stopped"), chrome.storage.session.get("titles")])
+  state.stopped = kept.stopped === true
   const stored = saved.titles
   if (stored && typeof stored === "object") {
     for (const [id, title] of Object.entries(stored)) {
@@ -76,5 +78,5 @@ export async function dropTitle(id: string): Promise<void> {
 
 export async function setStopped(value: boolean): Promise<void> {
   state.stopped = value
-  await chrome.storage.session.set({ stopped: value })
+  await chrome.storage.local.set({ stopped: value })
 }

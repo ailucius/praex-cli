@@ -53,7 +53,7 @@ function render() {
     primary.textContent = "Stop sharing this tab"
     primary.disabled = false
     $("pick").hidden = true
-    $("note").textContent = "Praex asks before this tab opens a new site."
+    $("note").textContent = "Praex asks before it uses a new site in this tab."
   } else {
     primary.textContent = "Let Praex use this tab"
     fillPicker(v.sessions)

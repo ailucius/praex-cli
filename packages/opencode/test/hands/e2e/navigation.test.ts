@@ -520,4 +520,155 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
     { config: { hands: { enabled: true } } },
     120_000,
   )
+
+  const urlOf = async (tabId: number) => (await worker(`chrome.tabs.get(${tabId}).then((t) => t.url || t.pendingUrl || "")`)) as string
+  const waitFor = async (what: string, ms: number, check: () => Promise<boolean>) => {
+    const end = Date.now() + ms
+    while (!(await check())) {
+      if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
+      await sleep(100)
+    }
+  }
+
+  it.instance(
+    "in a shared tab the user's own navigation to a new site loads while no call runs, and the next read still asks first-use",
+    () =>
+      Effect.gen(function* () {
+        const { session, drive } = yield* scenario
+        const b = browser.site.b
+        const blocked: string[] = []
+        const off = browser.client.on("navigation.blocked", (e) => blocked.push(String(e.params.origin)))
+        try {
+          yield* Effect.promise(async () => {
+            const id = (await worker(`chrome.tabs.create({ url: ${JSON.stringify(page("refresh-b-slow"))}, active: false }).then((t) => t.id)`)) as number
+            await waitFor("the tab to load", 10_000, async () => (await worker(`chrome.tabs.get(${id}).then((t) => t.status)`)) === "complete")
+            await worker(`self.praexHands.share(${id}, ${JSON.stringify(session.id)}).then(() => true)`)
+            // the page sends itself to b a few seconds after it loaded, while no call of the session runs
+            await waitFor("the shared tab to reach site b", 15_000, async () => (await urlOf(id)).startsWith(b.origin))
+          })
+          expect(blocked).toEqual([])
+          const read = yield* drive("browser_read", {})
+          const asks = otherSite(read.asks, b)
+          expect(asks).toHaveLength(1)
+          expect(String(asks[0].guard)).toBe(firstUse(b))
+          expect(read.output).toContain(b.origin)
+          expect(read.output).toContain("Index page.") // the page itself, not an error page
+        } finally {
+          off()
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "in a tab Praex opened, an address-bar navigation to a new site is still refused while no call runs",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        const { call, paused, done } = raw("ses_typed", async () => false)
+        const blocked: string[] = []
+        const off = browser.client.on("navigation.blocked", (e) => void (e.session === "ses_typed" && blocked.push(String(e.params.origin))))
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("long") })
+            const start = hits.length
+            // The paused request does not say who started it, so a typed address cannot be told from the page's own.
+            await browser.navigateAsUser(tab.tabId, page("long", b))
+            await waitFor("the refusal", 10_000, async () => blocked.length > 0)
+            expect(blocked).toEqual([b.origin])
+            expect(paused).toEqual([]) // nobody to ask while idle
+            expect(hits.slice(start).filter((h) => h.startsWith(b.origin))).toEqual([])
+          })
+        } finally {
+          off()
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "a tab a session page opens does not take the active tab from the user, and a popup window does not keep focus",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        const { call, done } = raw("ses_focus", async () => true)
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            await call("origins.allow", { origin: b.origin })
+            const listed = async () => (await call<{ tabs: { tabId: number; url: string }[] }>("tabs.list")).tabs
+            // a new tab in the same window
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("popup-b") })
+            const windowId = (await worker(`chrome.tabs.get(${tab.tabId}).then((t) => t.windowId)`)) as number
+            const activeIn = async (win: number) => (await worker(`chrome.tabs.query({ active: true, windowId: ${win} }).then((t) => t[0]?.id ?? -1)`)) as number
+            const user = await activeIn(windowId)
+            expect(user).not.toBe(tab.tabId)
+            await call("click", { tabId: tab.tabId, ref: refOf((await call<{ text: string }>("read", { tabId: tab.tabId })).text, /button "Open popup"/), snapshot: false })
+            await waitFor("the new tab to join", 10_000, async () => (await listed()).length === 2)
+            await sleep(300)
+            const opened = (await listed()).find((t) => t.tabId !== tab.tabId)!
+            expect(await activeIn(windowId)).toBe(user)
+            expect(await worker(`chrome.tabs.get(${opened.tabId}).then((t) => t.active)`)).toBe(false)
+
+            // A popup-type window. Headless Chrome keeps no window focus (every window says focused and nothing moves it),
+            // so the test watches the extension hand the focus back to the window that had it.
+            const before = (await worker(`chrome.windows.getLastFocused().then((w) => w.id)`)) as number
+            await worker(
+              `self.__focusTo = []; self.__update = chrome.windows.update; chrome.windows.update = (id, info) => { if (info && info.focused) self.__focusTo.push(id); return self.__update.call(chrome.windows, id, info) }; true`,
+            )
+            const second = await call<{ tabId: number }>("tabs.open", { url: page("popup-features-b") })
+            await call("click", { tabId: second.tabId, ref: refOf((await call<{ text: string }>("read", { tabId: second.tabId })).text, /button "Open popup window"/), snapshot: false })
+            await waitFor("the popup window to join", 10_000, async () => (await listed()).length === 4)
+            await waitFor("the focus handed back", 5_000, async () => ((await worker(`self.__focusTo`)) as number[]).includes(before))
+            const popupTab = (await listed()).find((t) => ![tab.tabId, opened.tabId, second.tabId].includes(t.tabId))!
+            const popupWindow = (await worker(`chrome.tabs.get(${popupTab.tabId}).then((t) => t.windowId)`)) as number
+            expect(popupWindow).not.toBe(before)
+            expect(((await worker(`self.__focusTo`)) as number[]).includes(popupWindow)).toBe(false)
+          })
+        } finally {
+          yield* Effect.promise(() => worker(`self.__update && (chrome.windows.update = self.__update); true`))
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
+
+  it.instance(
+    "a tab the user opens to the same address as a pending popup is neither adopted nor closed",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        const { call, done } = raw("ses_same_url", async () => false)
+        const blocked: string[] = []
+        const off = browser.client.on("navigation.blocked", (e) => {
+          if (e.session === "ses_same_url") blocked.push(String(e.params.origin))
+        })
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("popup-late-b") })
+            await call("click", { tabId: tab.tabId, ref: refOf((await call<{ text: string }>("read", { tabId: tab.tabId })).text, /button "Open popup later"/) })
+            await waitFor("the page's window announcement", 10_000, async () => blocked.length > 0)
+            // the user opens the very address the page announced
+            const manual = (await worker(`chrome.tabs.create({ url: ${JSON.stringify(page("", b))}, active: false }).then((t) => t.id)`)) as number
+            await sleep(1500)
+            expect(await worker(`chrome.tabs.get(${manual}).then(() => true, () => false)`)).toBe(true)
+            expect((await call<{ tabs: { tabId: number }[] }>("tabs.list")).tabs.map((t) => t.tabId)).toEqual([tab.tabId])
+          })
+        } finally {
+          off()
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
 })

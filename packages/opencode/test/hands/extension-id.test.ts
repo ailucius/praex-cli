@@ -27,7 +27,17 @@ describe("hands extension identity", () => {
   })
 
   test("the manifest asks for exactly the agreed permissions and nothing else", () => {
-    expect([...manifest.permissions].sort()).toEqual(["alarms", "debugger", "nativeMessaging", "storage", "tabGroups", "tabs"])
+    // webNavigation tells which tab opened a popup (tabs.onCreated names the active tab instead). Its install
+    // warning is the one "tabs" already shows.
+    expect([...manifest.permissions].sort()).toEqual([
+      "alarms",
+      "debugger",
+      "nativeMessaging",
+      "storage",
+      "tabGroups",
+      "tabs",
+      "webNavigation",
+    ])
     expect(manifest.host_permissions).toBeUndefined()
     expect(manifest.content_scripts).toBeUndefined()
     expect(manifest.externally_connectable).toBeUndefined()

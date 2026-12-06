@@ -26,6 +26,7 @@ export function owned(req: Request): { s: SessionState; tabId: number } {
 export function forget(s: SessionState, tabId: number) {
   s.tabs.delete(tabId)
   s.refs.delete(tabId)
+  s.shared.delete(tabId)
   if (s.selected === tabId) s.selected = [...s.tabs].at(-1)
 }
 

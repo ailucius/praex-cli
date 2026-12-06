@@ -1,7 +1,7 @@
 import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
 import * as control from "./control"
 import { loadState } from "./state"
-import { saveTitle, session, state } from "./state"
+import { saveTitle, session, sessions, state } from "./state"
 import * as input from "./input"
 import * as navigation from "./navigation"
 import * as tabs from "./tabs"
@@ -46,7 +46,19 @@ let clients = 0
 
 /** The reply to the praex side's `state` call and what the popup draws: one snapshot serves both. */
 function snapshot() {
-  return { connected: port !== undefined && !busy && clients > 0, stopped: state.stopped, sessions: control.rows(), busy, notInstalled }
+  return {
+    connected: port !== undefined && !busy && clients > 0,
+    version: extensionVersion(),
+    stopped: state.stopped,
+    sessions: control.rows(),
+    busy,
+    notInstalled,
+  }
+}
+
+/** The host is gone, so nobody can answer for any session: release them all, as the host does when a praex process ends. */
+async function releaseAll() {
+  for (const id of [...sessions.keys()]) await tabs.release({ id: 0, session: id, method: "session.release", params: {} })
 }
 
 /** Sends an event to the host, which routes it to the praex process that owns the session. */
@@ -110,6 +122,8 @@ function connect() {
     if (port === p) {
       port = undefined
       clients = 0
+      // Detaches every tab and answers every held navigation and open question with no. Tabs stay open and grouped.
+      void releaseAll()
     }
     if (!busy) void chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 })
   })

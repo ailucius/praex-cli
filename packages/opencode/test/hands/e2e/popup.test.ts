@@ -84,4 +84,16 @@ describe.skipIf(!chrome)(`e2e popup (Chrome: ${chrome ?? "none found; set PRAEX_
     await until("the error to clear", async () => (await text(popup, "error")) === null)
     await browser.evalInWorker("self.praexHands.resume().then(() => true)")
   }, 90_000)
+
+  test("on a tab a session uses, the note says Praex asks before it uses a new site in this tab", async () => {
+    const client = await HandsClient.connect({ socket: browser.info.socket, timeoutMs: 5000 })
+    clients.push(client)
+    const url = browser.site.a.href
+    await client.call("ses_note", "origins.allow", { origin: browser.site.a.origin }, { timeoutMs: 15_000 })
+    const { tabId } = await client.call<{ tabId: number }>("ses_note", "tabs.open", { url }, { timeoutMs: 15_000 })
+    const popup = await browser.openPopup(`chrome.tabs.query = async () => [{ id: ${tabId}, url: ${JSON.stringify(url)} }]`)
+    popups.push(popup)
+    await until("Stop sharing", async () => (await text(popup, "primary")) === "Stop sharing this tab")
+    expect(await text(popup, "note")).toBe("Praex asks before it uses a new site in this tab.")
+  }, 90_000)
 })
