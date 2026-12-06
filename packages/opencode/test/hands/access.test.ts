@@ -115,13 +115,14 @@ describe("hands access: interactive sessions", () => {
     expect(Exit.isSuccess(exit)).toBe(true)
   })
 
-  test("fails with not_interactive without one", async () => {
-    const exit = await run([{ permission: "bash", pattern: "*", action: "ask" }])
-    expect(Exit.isFailure(exit)).toBe(true)
-    if (Exit.isFailure(exit)) {
-      const error = Cause.squash(exit.cause)
-      expect(error).toBeInstanceOf(HandsError)
-      expect((error as HandsError).code).toBe("not_interactive")
-    }
+  test("fails with a typed not_interactive HandsError without one", async () => {
+    const error = await Effect.runPromise(
+      requireInteractive({ sessionID: fresh() }).pipe(
+        Effect.flip,
+        Effect.provide(sessionsWith([{ permission: "bash", pattern: "*", action: "ask" }])),
+      ),
+    )
+    expect(error).toBeInstanceOf(HandsError)
+    expect(error.code).toBe("not_interactive")
   })
 })

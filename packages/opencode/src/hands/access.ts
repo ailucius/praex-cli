@@ -38,8 +38,11 @@ export const interactive = Effect.fn("Hands.interactive")(function* (sessionID: 
   return Boolean(session?.permission?.some((rule) => rule.permission === "destructive"))
 })
 
-export const requireInteractive = Effect.fn("Hands.requireInteractive")(function* (ctx: Pick<Tool.Context, "sessionID">) {
-  if (!(yield* interactive(ctx.sessionID))) return yield* Effect.die(new HandsError("not_interactive"))
+/** Fails with `HandsError("not_interactive")` (typed, in the error channel) when the session has no guard rule. */
+export const requireInteractive = Effect.fn("Hands.requireInteractive")(function* (
+  ctx: Pick<Tool.Context, "sessionID">,
+): Effect.fn.Return<void, HandsError, Session.Service> {
+  if (!(yield* interactive(ctx.sessionID))) return yield* Effect.fail(new HandsError("not_interactive"))
 })
 
 type AskContext = Pick<Tool.Context, "sessionID" | "ask">
