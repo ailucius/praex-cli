@@ -1,6 +1,6 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { sessions, session, type SessionState } from "./state"
-import { adopt, cdp, fail, onAttach } from "./tabs"
+import { adopt, fail, onAttach } from "./tabs"
 
 /** How a refused load ends. */
 const REFUSED = "Aborted"
@@ -72,7 +72,6 @@ const permits = new Map<string, number>()
 let steps = 0
 
 const permitKey = (tabId: number, origin: string) => `${tabId}|${origin}`
-const permitted = (tabId: number, origin: string) => (permits.get(permitKey(tabId, origin)) ?? 0) > Date.now()
 const approved = (s: SessionState, tabId: number): ReadonlySet<string> => {
   const now = Date.now()
   const set = new Set(s.origins)
@@ -138,6 +137,8 @@ export function dropTab(tabId: number) {
   for (const entry of [...held.values()]) if (entry.tabId === tabId) void entry.release(false)
   for (const key of [...permits.keys()]) if (key.startsWith(`${tabId}|`)) permits.delete(key)
   mainFrames.delete(tabId)
+  childFrames.delete(tabId)
+  refusals.delete(tabId)
 }
 
 export function dropSession(sid: string) {
@@ -148,19 +149,40 @@ export function dropSession(sid: string) {
 // ---------------------------------------------------------------- document requests
 
 const mainFrames = new Map<number, string>()
+const childFrames = new Map<number, Set<string>>()
 
-async function mainFrame(tabId: number, refresh = false): Promise<string | undefined> {
-  if (!refresh && mainFrames.has(tabId)) return mainFrames.get(tabId)
-  const tree = await cdp<{ frameTree: { frame: { id: string } } }>(tabId, "Page.getFrameTree")
+/** Loads a top frame refused during one call, so the call can say so (a new tab is closed on it). */
+const refusals = new Map<number, string>()
+export const takeRefusal = (tabId: number): string | undefined => {
+  const origin = refusals.get(tabId)
+  refusals.delete(tabId)
+  return origin
+}
+
+/**
+ * True when `frameId` is the tab's top frame. Known frames are answered from what the page events told us; an unknown
+ * one asks the browser directly. This never attaches: a request that arrives after a detach must not re-attach the tab.
+ */
+async function isTop(tabId: number, frameId: string | undefined): Promise<boolean> {
+  if (frameId === undefined) return true
+  if (frameId === mainFrames.get(tabId)) return true
+  if (childFrames.get(tabId)?.has(frameId)) return false
+  const tree = (await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree")) as { frameTree: { frame: { id: string } } }
   mainFrames.set(tabId, tree.frameTree.frame.id)
-  return tree.frameTree.frame.id
+  return frameId === tree.frameTree.frame.id
 }
 
 /** Run on each new attachment: pause document requests, and learn the tab's main frame id. */
 async function enable(tabId: number) {
+  // A site's service worker can answer a navigation from its cache without a network request, which Fetch never sees.
+  // The bypass only holds while the Network domain is on (measured: with the domain off the worker answered again), so
+  // the domain stays on for as long as the tab is attached.
+  await chrome.debugger.sendCommand({ tabId }, "Network.enable")
+  await chrome.debugger.sendCommand({ tabId }, "Network.setBypassServiceWorker", { bypass: true })
   await chrome.debugger.sendCommand({ tabId }, "Fetch.enable", { patterns: [{ resourceType: "Document", requestStage: "Request" }] })
   const tree = (await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree")) as { frameTree: { frame: { id: string } } }
   mainFrames.set(tabId, tree.frameTree.frame.id)
+  childFrames.delete(tabId)
 }
 
 export function install(sendEvent: Emit) {
@@ -175,13 +197,14 @@ async function onRequestPaused(tabId: number, p: Record<string, any>) {
   begin(tabId)
   try {
     const own = owner(tabId)
-    const top = p.frameId === undefined ? true : p.frameId === (await mainFrame(tabId)) || p.frameId === (await mainFrame(tabId, true))
+    if (!own) return void (await send("Fetch.continueRequest")) // not (or no longer) a tab of a session: nothing to judge, no frame lookup
     // Frames load third-party pages by the dozen. Acting inside one asks with that frame's own site, so only the top frame is held.
-    if (!own || !top) return void (await send("Fetch.continueRequest"))
+    if (!(await isTop(tabId, p.frameId))) return void (await send("Fetch.continueRequest"))
     const url = String(p.request?.url ?? "")
     const v = verdict(url, approved(own.s, tabId))
     if (v.kind === "pass") return void (await send("Fetch.continueRequest"))
     const allow = await gate(own.id, tabId, url, v.origin, `${tabId}/${requestId}`)
+    if (!allow) refusals.set(tabId, v.origin)
     await send(allow ? "Fetch.continueRequest" : "Fetch.failRequest", allow ? {} : { errorReason: REFUSED })
   } catch {
     await send("Fetch.failRequest", { errorReason: REFUSED }) // a failure to decide is a no
@@ -194,6 +217,11 @@ export function onEvent(tabId: number, method: string, params: Record<string, an
   if (method === "Fetch.requestPaused") void onRequestPaused(tabId, params)
   else if (method === "Page.windowOpen") onWindowOpen(tabId, params)
   else if (method === "Page.frameNavigated" && !params.frame?.parentId) mainFrames.set(tabId, String(params.frame.id))
+  else if (method === "Page.frameAttached") {
+    const set = childFrames.get(tabId) ?? new Set<string>()
+    set.add(String(params.frameId))
+    childFrames.set(tabId, set)
+  } else if (method === "Page.frameDetached") childFrames.get(tabId)?.delete(String(params.frameId))
 }
 
 // ---------------------------------------------------------------- history steps
@@ -217,33 +245,38 @@ export async function checkStep(req: Request, tabId: number, url: string) {
   }
 }
 
-/** Lets an address the agent asked for load: the tool asked before the call, so this is not asked twice. */
-export const implicitAllow = (s: SessionState, url: string) => {
-  const origin = webOrigin(url)
-  if (origin) s.origins.add(origin)
-}
-
 // ---------------------------------------------------------------- popups
 
 /**
  * A window a page opens is announced twice: `Page.windowOpen` on the page that opened it (with the address and a
  * known opener), and `tabs.onCreated` for the new tab. Chrome's `openerTabId` is the active tab, not the page that
  * opened it, so it is no use for background tabs. The page's announcement carries the question, the tab's carries the
- * action: the new tab joins the session when the answer is yes and is closed when it is no.
+ * action: a new tab whose address is the one the page announced joins the session when the answer is yes and is closed
+ * when it is no. Any other new tab (one the user opened) is left alone.
  */
-type Opened = { opener: number; session: string; at: number; taken: boolean; decision: Promise<boolean>; finish: () => void }
+type Opened = { opener: number; session: string; url: string; at: number; taken: boolean; decision: Promise<boolean>; finish: () => void }
 const opened: Opened[] = []
-const OPENED_FOR_MS = 3_000
-const TAB_WAIT_MS = 500
+const OPENED_FOR_MS = 5_000
+const URL_WAIT_MS = 3_000
 let creating = 0
 
-/** Wraps the extension's own `chrome.tabs.create`, so its tab is not mistaken for a window a page opened. */
+/** Wraps the extension's own `chrome.tabs.create`: a blank tab it makes is never matched to a window a page opened. */
 export async function creatingOwnTab<T>(work: () => Promise<T>): Promise<T> {
   creating++
   try {
     return await work()
   } finally {
     creating--
+  }
+}
+
+const same = (a: string, b: string) => {
+  const blank = (u: string) => u === "" || u === "about:blank"
+  if (blank(a) || blank(b)) return blank(a) && blank(b)
+  try {
+    return new URL(a).href === new URL(b).href
+  } catch {
+    return a === b
   }
 }
 
@@ -264,6 +297,7 @@ function onWindowOpen(tabId: number, params: Record<string, any>) {
   const rec: Opened = {
     opener: tabId,
     session: own.id,
+    url,
     at: Date.now(),
     taken: false,
     decision: v.kind === "pass" ? Promise.resolve(true) : gate(own.id, tabId, url, v.origin, `${tabId}/window-${++steps}`),
@@ -273,20 +307,39 @@ function onWindowOpen(tabId: number, params: Record<string, any>) {
   setTimeout(() => rec.taken || finish(), OPENED_FOR_MS) // no tab came: the browser blocked the window
 }
 
-async function nextOpened(): Promise<Opened | undefined> {
-  for (const end = Date.now() + TAB_WAIT_MS; ; ) {
-    const rec = opened.find((o) => !o.taken && Date.now() - o.at < OPENED_FOR_MS)
-    if (rec || Date.now() > end) return rec
-    await new Promise((r) => setTimeout(r, 25))
-  }
+/** The address a new tab shows first: Chrome reports it empty at creation, so wait for the first one (or for blank). */
+function firstUrl(tab: chrome.tabs.Tab): Promise<string> {
+  const known = tab.pendingUrl || tab.url
+  if (known) return Promise.resolve(known)
+  return new Promise((resolve) => {
+    const finish = (url: string) => {
+      clearTimeout(timer)
+      chrome.tabs.onUpdated.removeListener(listener)
+      resolve(url)
+    }
+    const listener = (id: number, info: chrome.tabs.OnUpdatedInfo, now: chrome.tabs.Tab) => {
+      const url = info.url ?? now.pendingUrl
+      if (id === tab.id && url) finish(url)
+    }
+    const timer = setTimeout(() => finish(""), URL_WAIT_MS)
+    chrome.tabs.onUpdated.addListener(listener)
+  })
 }
 
 /** The new tab of a window a session tab opened: it joins the session once approved, and is closed if refused. */
 export async function onTabCreated(tab: chrome.tabs.Tab) {
   const tabId = tab.id
-  if (tabId === undefined || creating > 0) return
-  const rec = await nextOpened()
-  if (!rec) return // a tab the user opened
+  if (tabId === undefined) return
+  const url = await firstUrl(tab)
+  const blank = url === "" || url === "about:blank"
+  if (blank && creating > 0) return // the extension's own blank tab
+  // The page's announcement may land a moment after the tab's: give it a short while.
+  let rec: Opened | undefined
+  for (const stop = Date.now() + 300; ; await new Promise((r) => setTimeout(r, 25))) {
+    rec = opened.findLast((o) => !o.taken && Date.now() - o.at < OPENED_FOR_MS && same(o.url, url)) // newest: an older one is a window that never came
+    if (rec || Date.now() > stop) break
+  }
+  if (!rec) return // not the window a page opened: a tab the user opened or restored
   rec.taken = true
   try {
     const own = sessions.get(rec.session)

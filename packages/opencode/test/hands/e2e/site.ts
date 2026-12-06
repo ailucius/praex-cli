@@ -68,6 +68,15 @@ onfocus="fetch('/echo?focused')" oninput="fetch('/echo?typed:' + encodeURICompon
   "/chain-end": `<!doctype html><title>Chain end</title><p>Chain finished.</p>`,
   "/meta-refresh-b": ({ b }) => `<!doctype html><title>Refresh to b</title><meta http-equiv="refresh" content="1;url=${b.origin}/"><p>Waiting.</p>`,
   "/popup-b": ({ b }) => `<!doctype html><title>Popup to b</title><button onclick="window.open('${b.origin}/')">Open popup</button>`,
+  "/delayed-b": ({ b }) => `<!doctype html><title>Later to b</title><button onclick="setTimeout(() => { location.href = '${b.origin}/' }, 1500)">Go later</button>`,
+  // The window is opened after the click's user activation has expired, so the browser's popup blocker refuses it.
+  "/popup-late-b": ({ b }) => `<!doctype html><title>Late popup</title><button onclick="setTimeout(() => window.open('${b.origin}/'), 6500)">Open popup later</button>`,
+  "/popup-features-b": ({ b }) => `<!doctype html><title>Popup window to b</title><button onclick="window.open('${b.origin}/', '_blank', 'popup,width=300,height=200')">Open popup window</button>`,
+  // A site with a service worker: once active, it answers navigations on its origin from its own cache.
+  "/sw-register": `<!doctype html><title>Register worker</title><script>
+navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => fetch("/echo?sw-ready"))
+</script>`,
+  "/sw-home": `<!doctype html><title>From the worker</title><p>Cached page.</p>`,
   "/gotoslow": `<!doctype html><title>Go slow</title><button onclick="location.href='/slow'">Open report</button>`,
   "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
 }
@@ -78,6 +87,9 @@ const redirects: Record<string, (o: Origins) => string> = {
   "/chain-mid": ({ a }) => `${a.origin}/chain-end`,
   "/to-b": ({ b }) => `${b.origin}/`,
 }
+
+/** Requests the test site answered, as origin and path, in order. */
+export const hits: string[] = []
 
 /** What pages in the test site reported through /echo, in order. Frames on another origin use it to say what they saw. */
 export const echoes: string[] = []
@@ -96,6 +108,14 @@ export function startSite(): Site {
       async fetch(req) {
         const url = new URL(req.url)
         const path = url.pathname
+        hits.push(`${url.origin}${path}`)
+        if (path === "/sw.js")
+          return new Response(
+            `self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open("v").then((c) => c.add("/sw-home"))) })
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()))
+self.addEventListener("fetch", (e) => { if (e.request.mode === "navigate") e.respondWith(caches.match("/sw-home").then((r) => r || fetch(e.request))) })`,
+            { headers: { "content-type": "text/javascript", "service-worker-allowed": "/" } },
+          )
         if (path === "/echo") {
           echoes.push(decodeURIComponent(url.search.slice(1)))
           return new Response("ok")

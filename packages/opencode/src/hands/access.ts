@@ -25,9 +25,11 @@ export function markUsed(sessionID: string, origin: string): void {
 type OriginSink = (sessionID: string, origin: string, signal?: AbortSignal) => Promise<unknown>
 let sink: OriginSink | undefined
 
-/** Where an approved origin goes next: the extension, so a page that sends the tab there is not asked about again. */
-export function setOriginSink(fn: OriginSink | undefined): void {
+/** Where an approved origin goes next (returns the sink it replaces, so a test can put it back): the extension, so a page that sends the tab there is not asked about again. */
+export function setOriginSink(fn: OriginSink | undefined): OriginSink | undefined {
+  const previous = sink
   sink = fn
+  return previous
 }
 
 /** Marks the origin used and tells the extension before the caller goes on to the action that could navigate there. */

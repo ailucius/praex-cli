@@ -18,6 +18,7 @@ import { ToolRegistry } from "../../../src/tool/registry"
 import { useHooks } from "../../../src/tool/browser/shared"
 import { testEffect } from "../../lib/effect"
 import { chromeBinary, startBrowser } from "./harness"
+import { echoes, hits } from "./site"
 
 const chrome = chromeBinary()
 
@@ -209,7 +210,7 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
         const read = yield* drive("browser_read", {})
         expect(read.asks).toEqual([])
         expect(read.output.startsWith(`The page tried to open ${b.origin} while no action was running. Blocked.`)).toBe(true)
-        expect(yield* tabs()).not.toContain(`${b.origin}/"`)
+        expect(yield* tabs()).not.toContain(b.origin)
         // said once: the following result is clean
         expect((yield* drive("browser_read", {})).output).not.toContain("The page tried to open")
       }),
@@ -316,37 +317,178 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
     120_000,
   )
 
-  // The extension cannot attach before the first request of a new tab, so redirects of that load are judged where they end.
+  /** Extension-level driving: this test plays the praex side and answers `navigation.paused` with `onPaused`. */
+  const raw = (id: string, onPaused: (p: { requestId: string; url: string; origin: string }) => Promise<boolean> | boolean) => {
+    const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+      browser.client.call<T>(id, method, params, { timeoutMs: 40_000 })
+    const paused: string[] = []
+    const off = browser.client.on("navigation.paused", (e) => {
+      if (e.session !== id) return
+      const p = e.params as { requestId: string; url: string; origin: string }
+      paused.push(p.origin)
+      void Promise.resolve(onPaused(p)).then((allow) => browser.client.call(id, "navigation.decide", { requestId: p.requestId, allow }))
+    })
+    const done = async () => {
+      off()
+      await browser.client.call(id, "session.release", {}).catch(() => {})
+    }
+    return { call, paused, done }
+  }
+  const worker = (expression: string) => browser.evalInWorker(expression)
+
+  // The first load of a new tab goes through the hold like any other: the page of the other site is never requested before the answer.
   it.instance(
-    "a new tab whose address redirects to another site asks about that site, and is closed when refused",
+    "a new tab whose address redirects to another site is held before that page loads, and closed when refused",
     () =>
       Effect.gen(function* () {
         const a = browser.site.a
         const b = browser.site.b
-        const id = "ses_open_redirect"
-        const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-          browser.client.call<T>(id, method, params, { timeoutMs: 40_000 })
-        const paused: string[] = []
         let answer = false
-        const off = browser.client.on("navigation.paused", (e) => {
-          if (e.session !== id) return
-          paused.push(String(e.params.origin))
-          void browser.client.call(id, "navigation.decide", { requestId: e.params.requestId, allow: answer })
+        let hitsBeforeAnswer: string[] = []
+        const start = hits.length // earlier tests in this file already visited b
+        const ofB = () => hits.slice(start).filter((h) => h.startsWith(b.origin))
+        const { call, paused, done } = raw("ses_open_redirect", async () => {
+          await sleep(300)
+          hitsBeforeAnswer = ofB()
+          return answer
         })
         try {
           yield* Effect.promise(async () => {
             await call("origins.allow", { origin: a.origin })
             await expect(call("tabs.open", { url: page("to-b") })).rejects.toThrow(`Blocked the page from opening ${b.origin}.`)
             expect(paused).toEqual([b.origin])
-            expect((await call<{ tabs: unknown[] }>("tabs.list")).tabs).toEqual([])
+            expect(hitsBeforeAnswer).toEqual([]) // b was not asked for its page while the question was open
+            expect(ofB()).toEqual([]) // and never after a refusal
+            expect((await call<{ tabs: unknown[] }>("tabs.list")).tabs).toEqual([]) // the tab is closed
             answer = true
             const tab = await call<{ url: string }>("tabs.open", { url: page("to-b") })
             expect(tab.url).toStartWith(b.origin)
-            expect(paused).toEqual([b.origin, b.origin])
+            expect(ofB().length).toBeGreaterThan(0)
+            // a, b, a (typical sign-in): b is asked about even though the chain ends on an approved site
+            paused.length = 0
+            const chain = await call<{ url: string }>("tabs.open", { url: page("chain-out") }).catch((e: Error) => e)
+            expect(paused).toEqual([b.origin])
+            expect(chain).not.toBeInstanceOf(Error)
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
+
+  // A page announces a window that the browser then refuses to open (no user activation left). Its record waits for a tab
+  // that never comes; a tab the user opens meanwhile must not be taken for it.
+  it.instance(
+    "a tab opened by hand while a window announcement waits is neither closed nor listed in the session",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const manual = page("long")
+        const tabUrls = async () =>
+          JSON.parse((await worker(`chrome.tabs.query({}).then((t) => JSON.stringify(t.map((x) => x.url || x.pendingUrl)))`)) as string) as string[]
+        const { call, done } = raw("ses_manual", async () => false)
+        const blocked: string[] = []
+        const off = browser.client.on("navigation.blocked", (e) => {
+          if (e.session === "ses_manual") blocked.push(String(e.params.origin))
+        })
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("popup-late-b") })
+            const ref = refOf((await call<{ text: string }>("read", { tabId: tab.tabId })).text, /button "Open popup later"/)
+            await call("click", { tabId: tab.tabId, ref })
+            for (let i = 0; i < 100 && blocked.length === 0; i++) await sleep(100) // the page's window.open announcement
+            expect(blocked).toEqual([browser.site.b.origin])
+            // the user opens a tab inside the window of that announcement
+            await worker(`chrome.tabs.create({ url: ${JSON.stringify(manual)}, active: false }).then(() => 1)`)
+            await sleep(1500)
+            expect(await tabUrls()).toContain(manual) // still there
+            expect((await call<{ tabs: { url: string }[] }>("tabs.list")).tabs.map((t) => t.url)).toEqual([page("popup-late-b")])
           })
         } finally {
           off()
-          yield* Effect.promise(() => browser.client.call(id, "session.release", {}).catch(() => {}))
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
+
+  it.instance(
+    "a popup-type window joins the session after approval even though it cannot be put in a tab group",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const { call, paused, done } = raw("ses_popup_window", async () => true)
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("popup-features-b") })
+            const ref = refOf((await call<{ text: string }>("read", { tabId: tab.tabId })).text, /button "Open popup window"/)
+            await call("click", { tabId: tab.tabId, ref })
+            expect(paused).toEqual([browser.site.b.origin])
+            const listed = (await call<{ tabs: { tabId: number; url: string }[] }>("tabs.list")).tabs
+            expect(listed).toHaveLength(2)
+            const popup = listed.find((t) => t.url.startsWith(browser.site.b.origin))!
+            expect((await call<{ text: string }>("read", { tabId: popup.tabId })).text).toContain(browser.site.b.origin)
+            // the session's group was not disturbed: a tab opened afterwards joins the same group as the first one
+            const next = await call<{ tabId: number }>("tabs.open", { url: page("long") })
+            const groups = JSON.parse(
+              (await worker(`Promise.all([${tab.tabId}, ${next.tabId}].map((id) => chrome.tabs.get(id))).then((t) => JSON.stringify(t.map((x) => x.groupId)))`)) as string,
+            ) as number[]
+            expect(groups[0]).toBeGreaterThan(-1)
+            expect(groups[1]).toBe(groups[0])
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
+
+  // Site b gets a service worker that answers navigations from its cache, visited in a scratch tab outside any session.
+  // Then a session tab on site a follows a link to b (not approved in that session).
+  it.instance(
+    "a navigation that a service worker would answer is still held, and a refusal keeps the tab where it was",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        echoes.length = 0
+        yield* Effect.promise(async () => {
+          await worker(`chrome.tabs.create({ url: ${JSON.stringify(page("sw-register", b))}, active: false }).then((t) => t.id)`)
+          for (let i = 0; i < 100 && !echoes.includes("sw-ready"); i++) await sleep(100)
+          expect(echoes).toContain("sw-ready")
+        })
+        const { call, paused, done } = raw("ses_worker", async () => false)
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("link-b") })
+            const ref = refOf((await call<{ text: string }>("read", { tabId: tab.tabId })).text, /link "Open site b"/)
+            await call("click", { tabId: tab.tabId, ref })
+            expect(paused).toEqual([b.origin])
+            const listed = (await call<{ tabs: { url: string }[] }>("tabs.list")).tabs
+            expect(listed[0].url).toBe(page("link-b"))
+            // after an action has come and gone (it turns the Network domain on and off), a page that goes to b on its own
+            // timer, with no call running, is still blocked and not served from the worker
+            const blocked: string[] = []
+            const off = browser.client.on("navigation.blocked", (e) => {
+              if (e.session === "ses_worker") blocked.push(String(e.params.origin))
+            })
+            const later = await call<{ tabId: number }>("tabs.open", { url: page("delayed-b") })
+            const go = refOf((await call<{ text: string }>("read", { tabId: later.tabId })).text, /button "Go later"/)
+            await call("click", { tabId: later.tabId, ref: go })
+            await sleep(2500)
+            off()
+            expect(blocked).toEqual([b.origin])
+            expect((await call<{ tabs: { tabId: number; url: string }[] }>("tabs.list")).tabs.find((t) => t.tabId === later.tabId)!.url).toBe(page("delayed-b"))
+          })
+        } finally {
+          yield* Effect.promise(done)
         }
       }),
     { config: { hands: { enabled: true } } },

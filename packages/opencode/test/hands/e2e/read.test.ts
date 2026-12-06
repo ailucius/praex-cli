@@ -10,7 +10,11 @@ describe.skipIf(!chrome)(`e2e read (Chrome: ${chrome ?? "none found; set PRAEX_H
   let browser: Awaited<ReturnType<typeof startBrowser>>
   const call = <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
     browser.client.call<T>(session, method, params, { timeoutMs: 30_000 })
-  const open = (session: string, path: string) => call<Tab>(session, "tabs.open", { url: new URL(path, browser.site.a).href })
+  // The praex side approves a site before it opens it: the extension holds the first load of a site the session has not used.
+  const open = async (session: string, path: string) => {
+    await call(session, "origins.allow", { origin: browser.site.a.origin })
+    return call<Tab>(session, "tabs.open", { url: new URL(path, browser.site.a).href })
+  }
 
   beforeAll(async () => {
     browser = await startBrowser()

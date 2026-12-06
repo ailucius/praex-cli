@@ -183,7 +183,6 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
     try {
       // Answering a dialog comes first: the page is blocked until then.
       if (answering) await work(tabId, t)
-      await chrome.debugger.sendCommand({ tabId }, "Network.enable")
       t.net = { open: new Set(), last: 0 }
       if (!answering) await work(tabId, t)
       await settle(tabId, t, started)
@@ -191,8 +190,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
       return await followUp(s, tabId)
     } finally {
       if (t.epoch === epoch) {
-        t.net = undefined
-        await chrome.debugger.sendCommand({ tabId }, "Network.disable").catch(() => {})
+        t.net = undefined // the Network domain stays on (see navigation.ts): the service worker bypass only holds while it is
       }
     }
   })()

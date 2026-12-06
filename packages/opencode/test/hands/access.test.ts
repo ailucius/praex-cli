@@ -52,7 +52,7 @@ describe("hands access: ask helpers", () => {
 
   test("a resolved ask tells the extension, after the ask and before the ask returns; a rejected one does not", async () => {
     const order: string[] = []
-    setOriginSink(async (sessionID, origin) => {
+    const previous = setOriginSink(async (sessionID, origin) => {
       await Promise.resolve()
       order.push(`allow ${sessionID} ${origin}`)
     })
@@ -72,7 +72,7 @@ describe("hands access: ask helpers", () => {
       await Effect.runPromise(askLook(ctx as never, "https://d.test", "x"))
       expect(used(id, "https://d.test")).toBe(true)
     } finally {
-      setOriginSink(undefined)
+      setOriginSink(previous)
     }
   })
 

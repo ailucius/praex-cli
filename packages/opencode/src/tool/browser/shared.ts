@@ -83,6 +83,11 @@ function watchBlocked(client: Caller) {
   })
 }
 
+// Several calls of one session can be pending at once and each one hears every `navigation.paused` of the session.
+// A navigation is answered by the first listener only, and one origin is asked about once at a time per session.
+const claimed = new Set<string>()
+const asking = new Map<string, Promise<boolean>>()
+
 /** Answers one `navigation.paused`: the first-use question for the site, then the extension's decide. */
 async function answerPaused(
   ctx: Ctx,
@@ -91,17 +96,30 @@ async function answerPaused(
   params: Record<string, unknown>,
   denied: string[],
 ) {
+  const requestId = String(params.requestId)
+  if (claimed.has(requestId)) return
+  claimed.add(requestId)
+  setTimeout(() => claimed.delete(requestId), 300_000).unref?.()
   const origin = String(params.origin)
-  let allow = false
-  try {
-    // The ask needs the calling fiber's services (the project instance), so it runs with the ones the call has.
-    await Effect.runPromiseWith(services)(Access.askLook(ctx, origin, `The page is opening ${short(String(params.url), 200)}`), {
-      signal: ctx.abort,
-    })
-    allow = true
-  } catch {
-    if (!ctx.abort.aborted) denied.push(origin)
+  const key = `${ctx.sessionID}|${origin}`
+  let question = asking.get(key)
+  if (!question) {
+    const ask = (async () => {
+      try {
+        // The ask needs the calling fiber's services (the project instance), so it runs with the ones the call has.
+        await Effect.runPromiseWith(services)(Access.askLook(ctx, origin, `The page is opening ${short(String(params.url), 200)}`), {
+          signal: ctx.abort,
+        })
+        return true
+      } catch {
+        if (!ctx.abort.aborted) denied.push(origin)
+        return false
+      }
+    })()
+    question = ask.finally(() => asking.delete(key))
+    asking.set(key, question)
   }
+  const allow = await question
   await client.call(ctx.sessionID, "navigation.decide", { requestId: params.requestId, allow }).catch(() => {})
 }
 

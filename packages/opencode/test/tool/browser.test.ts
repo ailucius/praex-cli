@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
 import { Session } from "../../src/session/session"
@@ -26,6 +26,7 @@ let installed = true
 let calls: Call[] = []
 let events: string[] = []
 let handler: (method: string, params: any) => unknown = () => ({})
+let listeners: ((e: { event: string; session?: string; params: Record<string, unknown> }) => void)[] = []
 
 // The hooks are module-wide: set them for this file's tests only, so other test files in the process see the real client.
 beforeAll(() =>
@@ -33,6 +34,10 @@ beforeAll(() =>
     installed: () => installed,
     client: async () =>
       ({
+        on: (_event: string, fn: (e: any) => void) => {
+          listeners.push(fn)
+          return () => void (listeners = listeners.filter((l) => l !== fn))
+        },
         call: async (session: string, method: string, params: any, opts: any) => {
           calls.push({ session, method, params, opts })
           events.push(method)
@@ -50,6 +55,7 @@ afterEach(() => {
   installed = true
   calls = []
   events = []
+  listeners = []
   handler = () => ({})
 })
 
@@ -227,6 +233,36 @@ describe("tool.browser", () => {
         total += Token.estimate(def.description)
       }
       expect(total, `descriptions total ${total} tokens (characters / 4)`).toBeLessThan(1500)
+    }),
+  )
+
+  it.instance("two calls in flight hear one held navigation: one question, no false note", () =>
+    Effect.gen(function* () {
+      const { ctx, asked, sessionID } = fakeCtx()
+      markUsed(sessionID, "https://a.test")
+      // the second question about b (if there were one) is refused: that would show up as a false note
+      let questions = 0
+      const refusing = {
+        ...ctx,
+        ask: (input: Asked) =>
+          input.patterns.includes("https://b.test") && ++questions > 1 ? Effect.die(new Error("rejected")) : ctx.ask(input),
+      }
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      handler = (m) => (m === "tabs.list" ? tab() : m === "read" ? gate.then(() => ({ text: "page" })) : {})
+      const first = yield* Effect.forkChild(exec("BrowserReadTool", {}, refusing as never))
+      const second = yield* Effect.forkChild(exec("BrowserReadTool", {}, refusing as never))
+      for (let i = 0; i < 100 && calls.filter((c) => c.method === "read").length < 2; i++) yield* Effect.sleep("20 millis")
+      expect(calls.filter((c) => c.method === "read")).toHaveLength(2)
+      const event = { event: "navigation.paused", session: sessionID, params: { requestId: "4/job-1", tabId: 4, url: "https://b.test/", origin: "https://b.test" } }
+      for (const listener of [...listeners]) listener(event as never)
+      for (let i = 0; i < 100 && !calls.some((c) => c.method === "navigation.decide"); i++) yield* Effect.sleep("20 millis")
+      release()
+      const outputs = [(yield* Fiber.join(first)).output, (yield* Fiber.join(second)).output]
+      expect(asked.filter((a) => a.patterns.includes("https://b.test"))).toHaveLength(1)
+      expect(calls.filter((c) => c.method === "navigation.decide")).toHaveLength(1)
+      expect(calls.find((c) => c.method === "navigation.decide")!.params).toEqual({ requestId: "4/job-1", allow: true })
+      for (const output of outputs) expect(output).not.toContain("Blocked the page")
     }),
   )
 

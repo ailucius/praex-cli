@@ -1,7 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
 import { session, sessions, type SessionState } from "./state"
-import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, implicitAllow } from "./navigation"
+import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, takeRefusal } from "./navigation"
 
 export const READ_CAP = 24_000
 export const SETTLE_MS = 10_000
@@ -123,14 +123,21 @@ async function group(s: SessionState, tabId: number) {
       s.groupId = undefined // the user dissolved the group; start a new one
     }
   }
-  s.groupId = await chrome.tabs.group({ tabIds: [tabId] })
+  // In the tab's own window: without it Chrome uses the current window, which can be a popup-type window.
+  const { windowId } = await chrome.tabs.get(tabId)
+  s.groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId } })
   await chrome.tabGroups.update(s.groupId, { title: "Praex", color: "purple" })
 }
 
-/** A window the page opened joins the session of the tab that opened it. */
+/**
+ * A window the page opened joins the session of the tab that opened it. A popup-type window cannot be put in a tab
+ * group, so it is attached and listed without one, and the session's group is left as it is.
+ */
 export async function adopt(s: SessionState, tabId: number) {
   s.tabs.add(tabId)
-  await group(s, tabId)
+  const tab = await chrome.tabs.get(tabId)
+  const window = await chrome.windows.get(tab.windowId).catch(() => undefined)
+  if (!window || window.type === "normal") await group(s, tabId)
   await attach(tabId)
 }
 
@@ -153,27 +160,25 @@ export async function info(tabId: number) {
 export const tabsOpen = async (req: Request) => {
   const url = webUrl(req.params.url)
   const s = session(req.session)
-  implicitAllow(s, url) // the tool asked about this address before the call
+  // Blank first, then attached, then sent to the address: the first load and each redirect hop go through the same hold
+  // as any later navigation, so a site the session has not used is asked about before its page loads.
   const tabId = await creatingOwnTab(async () => {
-    const tab = await chrome.tabs.create({ url, active: false })
+    // Not in whatever window is current: after a popup-type window opens, that is a window tabs cannot be grouped in.
+    const [normal] = await chrome.windows.getAll({ windowTypes: ["normal"] })
+    const tab = await chrome.tabs.create({ url: "about:blank", active: false, ...(normal?.id === undefined ? {} : { windowId: normal.id }) })
     s.tabs.add(tab.id!)
     return tab.id!
   })
   s.selected = tabId
   try {
     await group(s, tabId)
-    await loaded(tabId, async () => {})
-    await attach(tabId) // the agent is going to read this tab: pay for the attachment here, not in the first read
-    // The debugger cannot be attached before the first request goes out, so redirects of the first load are judged where
-    // they ended: a page that landed on another site is asked about, and closed if the answer is no.
-    try {
-      await checkStep(req, tabId, (await info(tabId)).url)
-    } finally {
-      endStep(tabId)
-    }
+    await attach(tabId)
+    await loaded(tabId, () => chrome.tabs.update(tabId, { url }))
+    const refused = takeRefusal(tabId)
+    if (refused) throw fail("failed", `Blocked the page from opening ${refused}.`)
   } catch (error) {
     forget(s, tabId)
-    await chrome.tabs.remove(tabId).catch(() => {})
+    await chrome.tabs.remove(tabId).catch(() => {}) // a refused tab is closed, it never shows the page
     throw error
   }
   return { tabId, ...(await info(tabId)) }
@@ -209,11 +214,10 @@ export const tabsClose = async (req: Request) => {
 }
 
 export const navigate = async (req: Request) => {
-  const { s, tabId } = owned(req)
+  const { tabId } = owned(req)
   const { url, action } = req.params
   if (url !== undefined) {
     const target = webUrl(url)
-    implicitAllow(s, target) // the tool asked about this address before the call
     await loaded(tabId, () => chrome.tabs.update(tabId, { url: target }))
   } else if (action === "back" || action === "forward") {
     try {
@@ -345,9 +349,13 @@ export const screenshot = async (req: Request) => {
     // (visible, focused, animation frames firing). Applying the same override again lets a new request through, so keep
     // asking until one answers.
     const shot = await new Promise<{ data: string }>((resolve, reject) => {
-      const ask = () => void cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" }).then(resolve, reject)
+      // An attempt that fails only waits for the next one; the tab being gone or the limit ends it.
+      const ask = () =>
+        void cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" }).then(resolve, (error) => {
+          if ((error as { code?: string }).code === "tab_closed") reject(error)
+        })
       ask()
-      retry = setInterval(() => void override().then(ask, () => {}), CAPTURE_RETRY_MS)
+      retry = setInterval(() => void override().then(ask, (error) => (error as { code?: string }).code === "tab_closed" && reject(error)), CAPTURE_RETRY_MS)
       give = setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), CAPTURE_LIMIT_MS)
     })
     return { png: shot.data }

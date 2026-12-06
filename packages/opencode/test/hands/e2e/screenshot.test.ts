@@ -36,6 +36,8 @@ describe.skipIf(!chrome)(`e2e screenshot after cross-origin navigation (Chrome: 
     const failures: string[] = []
     try {
       for (let round = 0; round < 8; round++) {
+        await call("origins.allow", { origin: browser.site.a.origin })
+        await call("origins.allow", { origin: browser.site.b.origin })
         const tab = await call<{ tabId: number }>("tabs.open", { url: new URL("fields", browser.site.a).href })
         const text = (await call<{ text: string }>("read", { tabId: tab.tabId })).text
         await call("click", { tabId: tab.tabId, ref: refOf(text, /button "Plain button"/) })
