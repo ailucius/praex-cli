@@ -37,10 +37,15 @@ export function dropPage(tabId: number) {
   if (pages.delete(tabId)) savePages()
 }
 
+/** The number of the document a ref was read from. Undefined for anything that is not a ref. */
+export function refDoc(ref: unknown): number | undefined {
+  const parts = typeof ref === "string" ? /^e(\d+)-\d+$/.exec(ref) : null
+  return parts ? Number(parts[1]) : undefined
+}
+
 /** The node a ref names on the tab's current document. A ref of another document answers nothing, without a lookup. */
 export function refNode(s: SessionState, tabId: number, ref: unknown): number | undefined {
-  const parts = typeof ref === "string" ? /^e(\d+)-\d+$/.exec(ref) : null
-  if (!parts || Number(parts[1]) !== pageOf(tabId)) return undefined
+  if (refDoc(ref) !== pageOf(tabId)) return undefined
   return s.refs.get(tabId)?.get(ref as string)
 }
 

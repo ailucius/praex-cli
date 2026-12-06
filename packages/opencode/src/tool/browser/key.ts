@@ -7,6 +7,7 @@ import {
   SNAPSHOT,
   actionOutput,
   currentTab,
+  frameSite,
   inspect,
   openDialog,
   originOf,
@@ -56,6 +57,8 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
             }),
           )
           const detail = `Presses ${short(params.keys, 100)}`
+          // The site the question is about: the page's for a dialog, else the site of the focused element's document.
+          let site = originOf(tab.url)
           if ("dialog" in seen) {
             const { type, message } = seen.dialog
             // Accepting a confirm (or a leave-the-page prompt) is a final step; dismissing, or accepting an alert, is not.
@@ -71,14 +74,15 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
             const enter = presses(params.keys, "enter") || presses(params.keys, "return")
             // A text field's own name is not a final step; Enter in it is judged by the form's submit button.
             const name = TEXT_ROLES.has(seen.role) || !activates(params.keys) ? "" : seen.name
+            site = originOf(seen.origin || tab.url)
             yield* Access.askAct(
               ctx,
-              originOf(seen.origin || tab.url),
+              site,
               { role: seen.role, name, ...(enter && seen.submitName ? { submitName: seen.submitName } : {}) },
               `${detail} in ${seen.role} ${JSON.stringify(short(seen.name))}`,
             )
           }
-          const result = yield* runOn<Action>(ctx, tab, "key", { keys: params.keys, ...quiet(params.snapshot) })
+          const result = yield* runOn<Action>(ctx, tab, "key", { keys: params.keys, ...frameSite(tab, site), ...quiet(params.snapshot) })
           return {
             title: `Pressed ${short(params.keys, 40)}`,
             output: actionOutput(`Pressed ${short(params.keys, 100)}.`, result, params.snapshot ?? true),

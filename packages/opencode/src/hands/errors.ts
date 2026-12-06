@@ -34,6 +34,9 @@ const TEXT: Record<HandsErrorCode, string> = {
 /** What a call that was running when the user stopped browser control is told (its code is still `stopped`). */
 export const STOPPED_WHILE_RUNNING = "The user stopped browser control."
 
+/** In place of an action's follow-up page text: the action ran, then the tab moved to a site the session has not approved. */
+export const MOVED_AFTER = "The tab then moved to another site. List the tabs again."
+
 /** A click by ref whose point is covered by another element (code `failed`). */
 export const COVERED = "Another element covers it. Read the page again."
 

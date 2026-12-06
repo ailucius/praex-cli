@@ -25,12 +25,28 @@ export function owned(req: Request): { s: SessionState; tabId: number } {
 
 export const siteChanged = () => fail("site_changed", errorText("site_changed"))
 
-/** True when the tab shows `origin`: by the page events (the first word on a commit) and by the tabs API, as tabs.list reports. */
-export async function shows(tabId: number, origin: string): Promise<boolean> {
-  if (shownOrigin(tabId) !== origin) return false
+/** True when the tab shows a site `ok` accepts: by the page events (the first word on a commit) and by the tabs API, as tabs.list reports. */
+async function showsSite(tabId: number, ok: (origin: string) => boolean): Promise<boolean> {
+  const shown = shownOrigin(tabId)
+  if (shown === undefined || !ok(shown)) return false
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
   if (!tab) throw tabClosed()
-  return webOrigin(tab.url ?? "") === origin
+  return webOrigin(tab.url ?? "") === shown
+}
+
+/** True when the tab shows `origin`. */
+export const shows = (tabId: number, origin: string) => showsSite(tabId, (o) => o === origin)
+
+/**
+ * The check after a page method has collected what it returns from the page (text, a picture, facts about an element),
+ * right before it returns them: true while the tab still shows the site the request names. A page can come back with no
+ * request the extension could pause (a restore from the back-forward cache), so this is what keeps such a page out of a
+ * result. `also` accepts more sites: an action's follow-up read passes the ones the session approved.
+ */
+export function stillShows(req: Request, also?: (origin: string) => boolean): Promise<boolean> {
+  const { tabId } = owned(req)
+  const origin = String(req.params.origin)
+  return showsSite(tabId, (o) => o === origin || also?.(o) === true)
 }
 
 /**
@@ -336,7 +352,7 @@ export const read = async (req: Request) => {
     max: cap,
   })
   // The tab may have moved on while the text was collected: text from a site the request did not name is never returned.
-  if (!(await shows(tabId, String(req.params.origin)))) throw siteChanged()
+  if (!(await stillShows(req))) throw siteChanged()
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -403,6 +419,8 @@ export const screenshot = async (req: Request) => {
       retry = setInterval(() => void override().then(ask, (error) => (error as { code?: string }).code === "tab_closed" && reject(error)), CAPTURE_RETRY_MS)
       give = setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), CAPTURE_LIMIT_MS)
     })
+    // The capture can take seconds: a picture of a page on another site by then is never returned.
+    if (!(await stillShows(req))) throw siteChanged()
     return { png: shot.data }
   } finally {
     clearInterval(retry)

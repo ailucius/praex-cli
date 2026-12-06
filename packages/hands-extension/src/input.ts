@@ -1,11 +1,11 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { classifyField, type FieldFacts, type FieldKind } from "./fields"
 import { parseCombo, parseKeys, type Combo } from "./keys"
-import { holding, stillOn } from "./navigation"
+import { approvedFor, holding, stillOn } from "./navigation"
 import { format } from "./snapshot"
-import { COVERED } from "../../opencode/src/hands/errors"
-import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS, siteChanged } from "./tabs"
-import { keepRefs, newPage, pageOf, refNode, type SessionState } from "./state"
+import { COVERED, MOVED_AFTER } from "../../opencode/src/hands/errors"
+import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS, siteChanged, stillShows } from "./tabs"
+import { keepRefs, newPage, pageOf, refDoc, refNode, type SessionState } from "./state"
 
 /** Action follow-up read cap, in characters (about 3,000 tokens). */
 export const ACTION_CAP = 12_000
@@ -152,10 +152,19 @@ async function settle(tabId: number, t: TabInput, started: number) {
   await Promise.race([frames, sleep(Math.min(left, 500))])
 }
 
-async function followUp(s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
+/**
+ * True while the tab shows a site an action's result may come from: the site the request names, or one the session
+ * approved (a move there went through the question, or needed none). Not a page the tab came back to with no request
+ * to pause, such as a restore from the back-forward cache.
+ */
+const resultSite = (req: Request, s: SessionState, tabId: number) => stillShows(req, (o) => approvedFor(s, tabId, o))
+
+async function followUp(req: Request, s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
   const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const snap = format(nodes, { url, title, doc: page, max: ACTION_CAP })
+  // The action itself ran on the approved site, so it is not a failure: its result says where the tab went instead.
+  if (!(await resultSite(req, s, tabId))) return { text: MOVED_AFTER }
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -185,7 +194,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
       await settle(tabId, t, started)
       if (t.epoch !== epoch) return undefined
       if (req.params.snapshot === false) return {}
-      return await followUp(s, tabId)
+      return await followUp(req, s, tabId)
     } finally {
       if (t.epoch === epoch) {
         t.net = undefined // the Network domain stays on (see navigation.ts): the service worker bypass only holds while it is
@@ -195,7 +204,11 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
   body.catch(() => {}) // when a dialog wins the race, the rest of the action may still fail later
   try {
     const first = await Promise.race([body, dialogOpened, watch.promise])
-    if (first === "dialog") return { dialog: { type: t.dialog!.type, message: t.dialog!.message } }
+    if (first === "dialog") {
+      const dialog = { type: t.dialog!.type, message: t.dialog!.message }
+      // A dialog's message is page text too.
+      return (await resultSite(req, s, tabId)) ? { dialog } : { text: MOVED_AFTER }
+    }
     const note = t.chooser ? `${FILE_PICKER}\n` : ""
     return { ...first, text: `${note}${first?.text ?? ""}` }
   } finally {
@@ -208,9 +221,24 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
 
 const stale = () => fail("stale_ref", "The page changed. Read it again.")
 
-/** Right before input goes to the page: the tab still shows the site the request names, and is not on its way elsewhere. */
+/**
+ * Right before input goes to the page: the tab still shows the site the request names and is not on its way elsewhere,
+ * and a ref's document is still the tab's (a new document of the same site can hand out the same node ids).
+ */
 function onSiteNow(req: Request, tabId: number) {
   if (!stillOn(tabId, String(req.params.origin))) throw siteChanged()
+  if (req.params.ref !== undefined && refDoc(req.params.ref) !== pageOf(tabId)) throw stale()
+}
+
+/**
+ * The site the question about an input named: `frameOrigin` when it was about a frame's own site (a click into an
+ * embedded frame), else the page's.
+ */
+const askedSite = (req: Request) => String(typeof req.params.frameOrigin === "string" ? req.params.frameOrigin : req.params.origin)
+
+/** The element that would get the input is in a document of the site the question named. A frame that moved on is not. */
+function inAskedSite(req: Request, facts: Facts) {
+  if (facts.origin !== askedSite(req)) throw siteChanged()
 }
 
 /** Runs on the element in the page. Plain data out. */
@@ -438,6 +466,18 @@ async function underFrame(tabId: number, target: Target, facts: Facts): Promise<
 
 export const inspect = async (req: Request) => {
   const { s, tabId } = owned(req)
+  const out = await described(req, s, tabId).catch(async (error) => {
+    // The open-dialog error carries the dialog's message, which is page text too.
+    if ((error as { code?: string }).code !== "tab_closed" && !(await stillShows(req).catch(() => true))) throw siteChanged()
+    throw error
+  })
+  // Facts about an element (its name, its site) come back only from the site the request names.
+  if (!(await stillShows(req))) throw siteChanged()
+  return out
+}
+
+/** What inspect reports about its target: role, name, the site of its document, the field kind, the form's submit button. */
+function described(req: Request, s: SessionState, tabId: number) {
   return guarded(tabId, async () => {
     const target = await targetOf(s, tabId, req.params, true)
     if (!target) return { role: "none", name: "", origin: "", field: null }
@@ -497,21 +537,27 @@ export const click = async (req: Request) => {
       y = req.params.y
     } else throw fail("failed", "Give a ref, or x and y.")
     // Judge the element that will really get the click, whatever the ref said: before the pointer moves there, so a
-    // refused field does not even see it pass, and again after, because hovering can put something else on top.
-    await checked(tabId, await pointTarget(tabId, x, y), { ref: false })
+    // refused field, a covering element or a frame on another site does not even see it pass, and again after, because
+    // hovering can put something else on top. The frame under the point must still be on the site the question named.
+    const aim = async () => {
+      const hit = await pointTarget(tabId, x, y)
+      const facts = await checked(tabId, hit, { ref: false })
+      if (target && !(await lands(tabId, target, hit))) throw fail("failed", COVERED)
+      inAskedSite(req, facts)
+    }
     const name = right ? "right" : "left"
     const mask = right ? 2 : 1
     const mouse = (type: string, clickCount: number, buttons: number) =>
       cdp(tabId, "Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : name, buttons, clickCount })
+    await aim()
     onSiteNow(req, tabId)
     await mouse("mouseMoved", 0, 0)
-    const hit = await pointTarget(tabId, x, y)
-    await checked(tabId, hit, { ref: false })
-    if (target && !(await lands(tabId, target, hit))) throw fail("failed", COVERED)
+    await aim()
     onSiteNow(req, tabId)
     await mouse("mousePressed", 1, mask)
     await mouse("mouseReleased", 1, 0)
     if (double === true) {
+      onSiteNow(req, tabId)
       await mouse("mousePressed", 2, mask)
       await mouse("mouseReleased", 2, 0)
     }
@@ -561,7 +607,7 @@ export const key = async (req: Request) => {
     // Every combo may move focus (Tab) or type into it, so each one is judged on where focus is right now.
     for (const combo of combos) {
       const focused = await focusedTarget(tabId)
-      if (focused) await checked(tabId, focused, { ref: false, typing: true })
+      if (focused) inAskedSite(req, await checked(tabId, focused, { ref: false, typing: true }))
       onSiteNow(req, tabId)
       await press(tabId, combo)
     }
@@ -577,6 +623,7 @@ export const type = async (req: Request) => {
   return act(req, async () => {
     const target = await refTarget(s, tabId, ref)
     const facts = await checked(tabId, target, { ref: true, typing: true })
+    inAskedSite(req, facts)
     if (!facts.editable) throw fail("failed", "That element does not take text. Click it, or use the key tool.")
     onSiteNow(req, tabId)
     try {
@@ -585,11 +632,20 @@ export const type = async (req: Request) => {
       if ((error as { code?: string }).code === "tab_closed") throw error
       throw fail("failed", "That element cannot be focused, so it cannot take text.")
     }
+    // Each step sends input of its own, so each one checks again.
     if (clear === true) {
+      onSiteNow(req, tabId)
       await press(tabId, parseCombo("Control+A"))
+      onSiteNow(req, tabId)
       await press(tabId, parseCombo("Backspace"))
     }
-    if (text) await cdp(tabId, "Input.insertText", { text })
-    if (submit === true) await press(tabId, parseCombo("Enter"))
+    if (text) {
+      onSiteNow(req, tabId)
+      await cdp(tabId, "Input.insertText", { text })
+    }
+    if (submit === true) {
+      onSiteNow(req, tabId)
+      await press(tabId, parseCombo("Enter"))
+    }
   })
 }

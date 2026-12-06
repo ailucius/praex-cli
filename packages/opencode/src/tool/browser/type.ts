@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./type.txt"
-import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, runOn, settle, short, type Action } from "./shared"
+import { SNAPSHOT, actionOutput, currentTab, defined, frameSite, inspectChecked, originOf, quiet, runOn, settle, short, type Action } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.String.annotate({ description: "Field to type into, from browser_read" }),
@@ -27,14 +27,16 @@ export const BrowserTypeTool = Tool.define<typeof Parameters, Record<string, nev
           const label = `${seen.role} ${JSON.stringify(short(seen.name))}`
           // Typing is not a final step: the field's own name is left out of the final-control check.
           // Only the form's submit button counts, and only when Enter is pressed after.
+          const site = originOf(seen.origin || tab.url)
           yield* Access.askAct(
             ctx,
-            originOf(seen.origin || tab.url),
+            site,
             { role: seen.role, name: "", ...(params.submit && seen.submitName ? { submitName: seen.submitName } : {}) },
             `Types ${JSON.stringify(short(params.text, 200))} into ${label}${params.submit ? " and presses Enter" : ""}`,
           )
           const result = yield* runOn<Action>(ctx, tab, "type", {
             ref: params.ref,
+            ...frameSite(tab, site),
             text: params.text,
             ...defined({ clear: params.clear, submit: params.submit }),
             ...quiet(params.snapshot),

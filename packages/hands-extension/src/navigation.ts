@@ -82,6 +82,9 @@ const approved = (s: SessionState, tabId: number): ReadonlySet<string> => {
   return set
 }
 
+/** True when `origin` may load in the tab with no question: a site the session approved, or a history step's own destination. */
+export const approvedFor = (s: SessionState, tabId: number, origin: string) => approved(s, tabId).has(origin)
+
 function owner(tabId: number): { id: string; s: SessionState } | undefined {
   for (const [id, s] of sessions) if (s.tabs.has(tabId)) return { id, s }
 }

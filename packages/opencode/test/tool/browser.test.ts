@@ -197,6 +197,33 @@ describe("tool.browser", () => {
     }),
   )
 
+  it.instance("an input into a frame also names the frame's site the question was about; one on the page's own site does not", () =>
+    Effect.gen(function* () {
+      const { ctx } = fakeCtx()
+      let origin = "https://frame.test"
+      handler = (m) => (m === "tabs.list" ? tab("https://a.test/") : m === "inspect" ? field({ origin }) : {})
+      yield* exec("BrowserClickTool", { x: 1, y: 2 }, ctx)
+      yield* exec("BrowserTypeTool", { ref: "e1-2", text: "x" }, ctx)
+      yield* exec("BrowserKeyTool", { keys: "Escape" }, ctx)
+      origin = "https://a.test"
+      yield* exec("BrowserClickTool", { x: 1, y: 2 }, ctx)
+      const inputs = calls.filter((c) => c.method === "click" || c.method === "type" || c.method === "key")
+      expect(inputs.map((c) => c.params.frameOrigin)).toEqual(["https://frame.test", "https://frame.test", "https://frame.test", undefined])
+      expect(inputs.map((c) => c.params.origin)).toEqual(Array(4).fill("https://a.test"))
+    }),
+  )
+
+  it.instance("an action whose tab moved on afterwards is reported as done, with the extension's note in place of the page", () =>
+    Effect.gen(function* () {
+      const { ctx, sessionID } = fakeCtx()
+      markUsed(sessionID, "https://a.test")
+      handler = (m) =>
+        m === "tabs.list" ? tab() : m === "inspect" ? field() : { text: "The tab then moved to another site. List the tabs again." }
+      const result = yield* exec("BrowserClickTool", { ref: "e1-2" }, ctx)
+      expect(result.output).toBe('Clicked button "Next".\nThe tab then moved to another site. List the tabs again.')
+    }),
+  )
+
   it.instance("every page request names the site of the tab the tool saw, the page's own site even for a click into a frame", () =>
     Effect.gen(function* () {
       const { ctx } = fakeCtx()

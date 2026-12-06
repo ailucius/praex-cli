@@ -870,6 +870,91 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
     90_000,
   )
 
+  // ---------------------------------------------------------------- a page result is checked once more after it is collected
+
+  const MOVED_AFTER = "The tab then moved to another site. List the tabs again."
+  /** A tab the user opened on `first` and then moved to `then` themselves: `first` stays in its history, unapproved. */
+  const historyTab = async (sessionID: string, first: string, then: string) => {
+    const id = (await worker(`chrome.tabs.create({ url: ${JSON.stringify(first)}, active: false }).then((t) => t.id)`)) as number
+    await waitFor("the first page to load", 10_000, async () => (await urlOf(id)) === first && (await statusOf(id)) === "complete")
+    // An earlier test leaves a service worker on site b that answers its navigations with a page of its own. A reload that
+    // skips the cache skips the worker too, so the tab holds the page itself, from the network.
+    const start = hits.length
+    await worker(`chrome.tabs.reload(${id}, { bypassCache: true }).then(() => true)`)
+    await waitFor("the page itself from the network", 10_000, async () => hits.slice(start).includes(first) && (await statusOf(id)) === "complete")
+    await moveTab(id, then)
+    await worker(`self.praexHands.share(${id}, ${JSON.stringify(sessionID)}).then(() => true)`)
+    return id
+  }
+
+  it.instance(
+    "a click whose page goes back to a site nobody approved returns no text from it and says the tab moved",
+    () =>
+      Effect.gen(function* () {
+        const { session, drive, tabs } = yield* scenario
+        const b = browser.site.b
+        echoes.length = 0
+        yield* Effect.promise(() => historyTab(session.id, page("cached", b), page("back")))
+        const read = yield* drive("browser_read", {})
+        const start = hits.length
+        const clicked = yield* drive("browser_click", { ref: refOf(read.output, /button "Go back"/) })
+        // The click ran on site a: it is reported as done, and nothing from b comes with it.
+        expect(clicked.output).toBe(`Clicked button "Go back".\n${MOVED_AFTER}`)
+        expect(clicked.output).not.toContain("Cached page text.")
+        // The kind of return this test got: out of the back-forward cache, with no request for b's page and no question.
+        expect(echoes).toContain(`restored:${b.port}`)
+        expect(hits.slice(start)).not.toContain(`${b.origin}/cached`)
+        expect(otherSite(clicked.asks, b)).toEqual([])
+        expect(yield* tabs()).toContain(page("cached", b))
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  // The test holds the extension's first capture until the page has gone back to b, so the move lands inside the capture.
+  it.instance(
+    "a screenshot that the tab leaves during the capture returns site_changed and no picture",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        echoes.length = 0
+        const { call, paused, done } = raw("ses_shot_moved", async () => false)
+        try {
+          yield* Effect.promise(async () => {
+            const tabId = await historyTab("ses_shot_moved", page("cached", b), page("back"))
+            await worker(`self.__send = chrome.debugger.sendCommand; self.__held = false
+chrome.debugger.sendCommand = async function (target, method, params) {
+  if (method === "Page.captureScreenshot" && target.tabId === ${tabId} && !self.__held) {
+    self.__held = true
+    await self.__send.call(chrome.debugger, target, "Runtime.evaluate", { expression: "history.back()" })
+    for (let i = 0; i < 200; i++) {
+      const t = await chrome.tabs.get(target.tabId)
+      if (t.url.startsWith(${JSON.stringify(b.origin)}) && t.status === "complete") break
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+  return self.__send.call(chrome.debugger, target, method, params)
+}; true`)
+            const shot = await call<{ png: string }>("screenshot", { tabId, origin: a.origin }).then(
+              (r) => `picture of ${r.png.length} characters`,
+              (e: { code: string; message: string }) => `${e.code}: ${e.message}`,
+            )
+            expect(shot).toBe(`site_changed: ${MOVED}`)
+            // the premise: the tab really is on b now, back out of the back-forward cache, with no request to pause or ask about
+            expect(await urlOf(tabId)).toBe(page("cached", b))
+            expect(echoes).toContain(`restored:${b.port}`)
+            expect(paused).toEqual([])
+          })
+        } finally {
+          yield* Effect.promise(() => worker(`self.__send && (chrome.debugger.sendCommand = self.__send); true`))
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
   it.instance(
     "a tab opened by a page stays open when its opener was taken back before the answer",
     () =>

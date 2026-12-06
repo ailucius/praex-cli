@@ -5,7 +5,9 @@ export const PROTOCOL_VERSION = 2
 
 /**
  * Requests that read from or act on a page. Each carries `origin`: the origin of the tab's address when the tool layer
- * asked about it. The extension refuses one whose tab shows another site by the time it runs.
+ * asked about it. The extension refuses one whose tab shows another site by the time it runs, and returns nothing it
+ * collected from another site. Input (click, type, key) aimed into a frame of another site also carries `frameOrigin`,
+ * the frame's site the question named; the input is refused when the frame there is on another site by then.
  */
 export const PAGE_METHODS = ["read", "scroll", "screenshot", "inspect", "click", "type", "key"] as const
 export type PageMethod = (typeof PAGE_METHODS)[number]

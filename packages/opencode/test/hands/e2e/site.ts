@@ -108,6 +108,15 @@ addEventListener("click", () => say("record-click"), true)
 addEventListener("keydown", () => say("record-keydown"), true)
 document.getElementById("field").focus()
 </script>`,
+  // A page whose button sends the tab one step back in its history.
+  "/back": `<!doctype html><title>Back</title><p>Back page text.</p><button onclick="history.back()">Go back</button>`,
+  // Says through /echo when it comes back out of the back-forward cache, so a test knows which kind of return it got.
+  "/cached": `<!doctype html><title>Cached</title><p>Cached page text.</p><script>
+addEventListener("pageshow", (e) => { if (e.persisted) fetch("/echo?restored:" + location.port) })
+</script>`,
+  // The /record page in a frame from another site, out of process (www.embed.test is mapped by the test).
+  "/framemove": ({ b }) => `<!doctype html><title>Frame move</title>
+<iframe id="f" title="Moving frame" src="http://www.embed.test:${b.port}/record" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></iframe>`,
 }
 
 /** Server redirects: a to b to a. Both servers answer every path, so the chain starts on whichever origin the page came from. */

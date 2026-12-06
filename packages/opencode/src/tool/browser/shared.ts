@@ -227,6 +227,13 @@ export const refusal = (field: NonNullable<Inspect["field"]>) =>
 export const inspect = (ctx: Ctx, tab: Tab, target: { ref?: string; x?: number; y?: number }) =>
   runOn<Inspect>(ctx, tab, "inspect", defined(target))
 
+/**
+ * The site an input's question was about, as the input request names it: `frameOrigin` when that is a frame's own site
+ * (the extension then refuses the input if the frame under the point is on another site by then). Nothing when it is the
+ * page's own site, which the request already names as `origin`.
+ */
+export const frameSite = (tab: Tab, site: string): { frameOrigin?: string } => (site === originOf(tab.url) ? {} : { frameOrigin: site })
+
 /** Like `inspect`, but a password, card, CAPTCHA or unchecked frame target fails with `refused_field`. */
 export const inspectChecked = (ctx: Ctx, tab: Tab, target: { ref?: string; x?: number; y?: number }) =>
   Effect.flatMap(inspect(ctx, tab, target), (seen) => (seen.field ? Effect.fail(refusal(seen.field)) : Effect.succeed(seen)))

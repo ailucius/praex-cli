@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./click.txt"
-import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, runOn, settle, short, type Action } from "./shared"
+import { SNAPSHOT, actionOutput, currentTab, defined, frameSite, inspectChecked, originOf, quiet, runOn, settle, short, type Action } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.optional(Schema.String).annotate({ description: "Element to click, from browser_read" }),
@@ -34,14 +34,16 @@ export const BrowserClickTool = Tool.define<typeof Parameters, Record<string, ne
           const seen = yield* inspectChecked(ctx, tab, target)
           const label = `${seen.role} ${JSON.stringify(short(seen.name))}`
           // For a click inside a frame, inspect names the frame's own site; that is the site the click lands on.
+          const site = originOf(seen.origin || tab.url)
           yield* Access.askAct(
             ctx,
-            originOf(seen.origin || tab.url),
+            site,
             { role: seen.role, name: seen.name },
             `${params.double ? "Double clicks" : params.button === "right" ? "Right clicks" : "Clicks"} ${label}`,
           )
           const result = yield* runOn<Action>(ctx, tab, "click", {
             ...target,
+            ...frameSite(tab, site),
             ...defined({ button: params.button, double: params.double }),
             ...quiet(params.snapshot),
           })

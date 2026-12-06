@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { chromeBinary, startBrowser, withSite } from "./harness"
-import { echoes } from "./site"
+import { echoes, hits } from "./site"
 
 const chrome = chromeBinary()
 
@@ -153,7 +153,8 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
 
   test("keys and typing into a field inside a cross-origin frame are refused; clicking in is allowed", async () => {
     const tab = await open("ses_xfield", "crossfield")
-    const clicked = await call<Action>("ses_xfield", "click", { tabId: tab.tabId, x: 100, y: 120 })
+    // the tool layer asks about the frame's own site and names it in the click
+    const clicked = await call<Action>("ses_xfield", "click", { tabId: tab.tabId, x: 100, y: 120, frameOrigin: browser.site.b.origin })
     expect(clicked.text).toBeDefined()
     await waitFor("the frame to report focus", async () => (await frameTitles()).includes("focused"))
     await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({
@@ -176,7 +177,7 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     const seen = await call<Inspect>("ses_embed", "inspect", { tabId: tab.tabId, ref })
     expect(seen.field).toBeNull()
     expect(seen.origin).toBe(`http://www.embed.test:${browser.site.b.port}`)
-    const clicked = await call<Action>("ses_embed", "click", { tabId: tab.tabId, x: 100, y: 120 })
+    const clicked = await call<Action>("ses_embed", "click", { tabId: tab.tabId, x: 100, y: 120, frameOrigin: seen.origin })
     expect(clicked.text).toBeDefined()
     await waitFor("the embed to report the click", async () => echoes.includes("focused"))
     await expect(call("ses_embed", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({
@@ -185,6 +186,29 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     })
     expect((await call<Inspect>("ses_embed", "inspect", { tabId: tab.tabId })).field).toBe("frame")
     expect(echoes.filter((e) => e.startsWith("typed:"))).toEqual([])
+  }, 60_000)
+
+  test("a click by position into a frame that moved to another site after the question is refused, and that site gets nothing", async () => {
+    const embed = `http://www.embed.test:${browser.site.b.port}`
+    const tab = await open("ses_fmove", "framemove")
+    await waitFor("the frame to load", async () => hits.includes(`${embed}/record`))
+    // what the question named: the frame's own site
+    const seen = await call<Inspect>("ses_fmove", "inspect", { tabId: tab.tabId, x: 100, y: 200 })
+    expect(seen.origin).toBe(embed)
+    // while the question is open, the page sends its frame to site b
+    const frames = async () =>
+      (await browser.evalInWorker(
+        `chrome.debugger.sendCommand({ tabId: ${tab.tabId} }, "Page.getFrameTree").then((r) => (r.frameTree.childFrames ?? []).map((c) => c.frame.url))`,
+      )) as string[]
+    await pageEval(tab.tabId, `document.getElementById("f").src = ${JSON.stringify(new URL("record", browser.site.b).href)}; true`)
+    await waitFor("the frame to show site b", async () => (await frames()).some((u) => u.startsWith(browser.site.b.origin)))
+    await new Promise((r) => setTimeout(r, 300)) // its field is laid out
+    echoes.length = 0
+    await expect(call("ses_fmove", "click", { tabId: tab.tabId, x: 100, y: 200, frameOrigin: embed })).rejects.toMatchObject({
+      code: "site_changed",
+    })
+    await new Promise((r) => setTimeout(r, 500))
+    expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
   }, 60_000)
 
   // Skipped: clicks into this out-of-process frame are unreliable on tabs navigated after the debugger attached (known gap, tracked separately).
