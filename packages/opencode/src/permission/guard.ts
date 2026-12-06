@@ -398,20 +398,32 @@ function inside(target: string, root: string) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
 }
 
-// Why a write to this resolved path needs a look because the file runs code by itself (see CODE_FILES). Inside the
-// project the path is matched from the project folder down, so a project that itself sits in such a folder does not
-// ask for every edit.
-function runsCode(target: string, ctx: GuardContext): string | undefined {
-  const root = ctx.roots.find((root) => inside(target, root))
-  const parts = (root ? path.relative(root, target) : target)
+// A path's segments in lower case, split on either separator.
+function segments(file: string) {
+  return file
     .toLowerCase()
     .split(/[\\/]/)
     .filter((part) => part && part !== ".")
+}
+
+// Why a write to this resolved path needs a look because the file runs code by itself (see CODE_FILES). Inside the
+// project the path is matched from the project folder down, so a project that itself sits in such a folder does not
+// ask for every edit. `located` is false when the path was relative to a folder that is not known (after "cd $DIR").
+function runsCode(target: string, ctx: GuardContext, located = true): string | undefined {
+  const roots = ctx.roots.filter((root) => inside(target, root))
+  const parts = segments(roots.length ? path.relative(roots[0]!, target) : target)
   const file = parts.at(-1) ?? ""
   const pair = parts.slice(-2).join("/")
-  // the plan agent writes its plan to .praex/plans/<name>.md by itself; nothing loads that folder as settings
-  const folder = parts.at(-3)
-  if ((folder === ".praex" || folder === ".opencode") && parts.at(-2) === "plans" && file.endsWith(".md")) return
+  // The plan agent writes its plan to <worktree>/.praex/plans/<name>.md by itself (session.ts plan(); older plans sit
+  // in .opencode/plans), and nothing loads that folder. Only that exact place is left alone, matched from the
+  // outermost project folder (the worktree): the same names deeper down can sit in a folder that loads, as in
+  // .praex/command/.praex/plans/x.md, which is a command.
+  if (located && roots.length) {
+    const outer = roots.reduce((a, b) => (inside(a, b) ? b : a))
+    const plan = segments(path.relative(outer, target))
+    const folder = plan[0] === ".praex" || plan[0] === ".opencode"
+    if (plan.length === 3 && folder && plan[1] === "plans" && plan[2]!.endsWith(".md")) return
+  }
   return CODE_FILES.find(
     (entry) =>
       entry.folders?.some((folder) => parts.includes(folder)) ||
@@ -428,7 +440,7 @@ function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | 
     for (const text of braces(word.text)) {
       const target = path.resolve(ctx.cwd, expandHome(text, ctx.home))
       if (!ctx.roots.some((root) => inside(target, root)) && inScratch(target, ctx)) continue
-      const reason = runsCode(target, ctx)
+      const reason = runsCode(target, ctx, !ctx.unknownCwd || path.isAbsolute(text) || text.startsWith("~"))
       if (reason) return `${reason} (${text})`
     }
   }

@@ -420,6 +420,54 @@ describe("files that run code by themselves ask before a change", () => {
     expect(checkWritePaths([".praex/plans.md"], ctx)).toBe(AGENT(".praex/plans.md"))
   })
 
+  test.each([
+    ".praex/plans/x.md",
+    ".opencode/plans/x.md",
+    "/work/proj/.praex/plans/x.md",
+    "/work/proj/.opencode/plans/x.md",
+  ])("a plan at the project root keeps running, as an edit and as a shell write: %s", (file) => {
+    expect(checkWritePaths([file], ctx)).toBeUndefined()
+    expect(asks(`echo hi > ${file}`)).toBeUndefined()
+  })
+
+  // .praex/command/**/*.md loads as a command and .praex/agent/**/*.md as an agent, so a plan-shaped path below the
+  // project root is not a plan
+  test.each([
+    ".praex/command/.praex/plans/x.md",
+    ".praex/agent/.praex/plans/x.md",
+    ".opencode/command/.opencode/plans/x.md",
+    "/work/proj/.praex/agent/.praex/plans/x.md",
+    "sub/.praex/plans/x.md",
+    ".praex/plans/x.json",
+  ])("a plan-shaped path that is not a plan at the project root asks, as an edit and as a shell write: %s", (file) => {
+    expect(checkWritePaths([file], ctx)).toBe(AGENT(file))
+    expect(asks(`echo hi > ${file}`)).toBe(AGENT(file))
+    expect(asks(`printf hi | tee ${file}`)).toBe(AGENT(file))
+  })
+
+  test("the plan folder is the one at the outermost project folder, where plans are written", () => {
+    const sub = { cwd: "/work/proj/sub", roots: ["/work/proj/sub", "/work/proj"], home: "/home/dev" }
+    expect(checkWritePaths(["/work/proj/.praex/plans/x.md"], sub)).toBeUndefined()
+    expect(asks("echo hi > ../.praex/plans/x.md", sub)).toBeUndefined()
+    expect(checkWritePaths([".praex/plans/x.md"], sub)).toBe(AGENT(".praex/plans/x.md"))
+    expect(asks("echo hi > .praex/plans/x.md", sub)).toBe(AGENT(".praex/plans/x.md"))
+    // started inside a folder that loads: this path is a command of the project's .praex folder
+    const inner = {
+      cwd: "/work/proj/.praex/command",
+      roots: ["/work/proj/.praex/command", "/work/proj"],
+      home: "/home/dev",
+    }
+    expect(checkWritePaths([".praex/plans/x.md"], inner)).toBe(AGENT(".praex/plans/x.md"))
+  })
+
+  test("a plan-shaped shell write whose folder is not known asks", () => {
+    expect(asks("cd .praex/command && echo hi > .praex/plans/x.md")).toBe(AGENT(".praex/plans/x.md"))
+    expect(asks('cd "$D" && echo hi > .praex/plans/x.md')).toBe(AGENT(".praex/plans/x.md"))
+    expect(asks('cd "$D" && echo hi > /work/proj/.praex/plans/x.md')).toBeUndefined()
+    // outside the project there is no plan folder: ~/.praex/command/**/*.md is a command for every project
+    expect(asks("echo hi > ~/.praex/command/.praex/plans/x.md")).toBe(AGENT("~/.praex/command/.praex/plans/x.md"))
+  })
+
   test("scratch work keeps running", () => {
     expect(checkWritePaths(["/tmp/x/.git/hooks/pre-commit"], tmp)).toBeUndefined()
     expect(asks("echo x > /tmp/x/.git/hooks/pre-commit", tmp)).toBeUndefined()
@@ -447,7 +495,7 @@ describe("files that run code by themselves ask before a change", () => {
         },
         ctx,
       ),
-    )?.toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
+    ).toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
   })
 
   test("check reads where a patch moves a file to", () => {
@@ -460,8 +508,8 @@ describe("files that run code by themselves ask before a change", () => {
         },
         ctx,
       )
-    expect(move("/work/proj/.git/hooks/pre-commit"))?.toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
-    expect(move("/etc/x.sh"))?.toMatchObject({ reason: "Writes outside the project folder (/etc/x.sh)" })
+    expect(move("/work/proj/.git/hooks/pre-commit")).toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
+    expect(move("/etc/x.sh")).toMatchObject({ reason: "Writes outside the project folder (/etc/x.sh)" })
     expect(move("/work/proj/src/b.sh")).toBeUndefined()
   })
 
