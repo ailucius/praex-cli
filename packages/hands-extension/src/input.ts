@@ -10,7 +10,7 @@ const FILE_PICKER = "A file picker opened. Ask the user to choose the file."
 const QUIET_MS = 150
 
 type Dialog = { type: string; message: string; defaultPrompt?: string }
-type Action = { text?: string; dialog?: { type: string; message: string } }
+type Action = { text?: string; next?: number; dialog?: { type: string; message: string } }
 
 /** What the page-side function reports about one element. */
 type Facts = FieldFacts & { connected: boolean; origin: string; editable: boolean; submitName?: string }
@@ -121,11 +121,11 @@ async function settle(tabId: number, t: TabInput, started: number) {
   await Promise.race([frames, sleep(Math.min(left, 500))])
 }
 
-async function followUp(s: SessionState, tabId: number): Promise<string> {
+async function followUp(s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const snap = format(nodes, { url, title, max: ACTION_CAP })
   s.refs.set(tabId, snap.refs)
-  return snap.text
+  return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
 
 /**
@@ -166,7 +166,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
     const first = await Promise.race([body, dialogOpened, watch.promise])
     if (first === "dialog") return { dialog: { type: t.dialog!.type, message: t.dialog!.message } }
     const note = t.chooser ? `${FILE_PICKER}\n` : ""
-    return { text: `${note}${first ?? ""}` }
+    return { ...first, text: `${note}${first?.text ?? ""}` }
   } finally {
     t.onDialog.delete(wake)
     watch.stop()
@@ -190,6 +190,9 @@ const FACTS = `function () {
   const by = attr("aria-labelledby")
   if (by) for (const id of by.split(/\\s+/)) parts.push(doc.getElementById(id)?.textContent)
   const frame = tag === "iframe" || tag === "frame"
+  // A click on a frame lands in the frame's own document, so its origin is the frame's, not the page's.
+  let frameOrigin
+  if (frame) { try { frameOrigin = new URL(el.src).origin } catch {} }
   const type = typeof el.type === "string" ? el.type : undefined
   const textual = tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color", "hidden"].includes(type))
   let submitName
@@ -202,7 +205,7 @@ const FACTS = `function () {
     tag, type, autocomplete: attr("autocomplete"), name: attr("name"), id: el.id || undefined,
     label: parts.filter(Boolean).join(" ").trim() || undefined,
     frameUrl: frame ? el.src : doc.location ? doc.location.href : undefined,
-    connected: el.isConnected, origin: doc.location ? doc.location.origin : "",
+    connected: el.isConnected, origin: frameOrigin || (doc.location ? doc.location.origin : ""),
     editable: el.isContentEditable || textual, submitName,
   }
 }`

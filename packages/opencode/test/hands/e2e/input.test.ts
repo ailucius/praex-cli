@@ -90,6 +90,28 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     expect(targets).not.toContain("clicked")
   }, 60_000)
 
+  test("inspect of a cross-origin iframe names the frame's own origin", async () => {
+    const tab = await open("ses_origin", "crossframe")
+    const seen = await call<Inspect>("ses_origin", "inspect", { tabId: tab.tabId, x: 100, y: 120 })
+    expect(seen.origin).toBe(browser.site.b.origin)
+    expect(seen.origin).not.toBe(browser.site.a.origin)
+    expect(seen.field).toBeNull()
+  }, 60_000)
+
+  test("an action on a page longer than the cap returns next, and the text stays under the cap", async () => {
+    const tab = await open("ses_next", "big")
+    const ref = refOf(await read("ses_next", tab.tabId), /button "Item 1"/)
+    const result = await call<Action & { next?: number }>("ses_next", "click", { tabId: tab.tabId, ref })
+    expect(result.text!.length).toBeLessThanOrEqual(12_000)
+    expect(result.next).toBeGreaterThan(0)
+    const rest = await call<{ text: string }>("ses_next", "read", { tabId: tab.tabId, from: result.next })
+    expect(rest.text).toContain('button "Item ')
+    // a short page has no next
+    const short = await open("ses_next", "trusted")
+    const r = await call<Action & { next?: number }>("ses_next", "click", { tabId: short.tabId, ref: refOf(await read("ses_next", short.tabId), /button "Press me"/) })
+    expect(r.next).toBeUndefined()
+  }, 60_000)
+
   test("inspect names a button and its role, and reports the form's submit button for a field", async () => {
     const tab = await open("ses_inspect", "fields")
     const text = await read("ses_inspect", tab.tabId)

@@ -33,6 +33,8 @@ document.getElementById("b").addEventListener("click", (e) => { document.getElem
 <button id="plain" onclick="document.getElementById('log').textContent = 'plain'">Plain button</button>`,
   "/captcha": ({ b }) => `<!doctype html><title>Captcha</title><p id="log">idle</p>
 <iframe title="Challenge" src="http://www.recaptcha.net:${b.port}/recaptcha/" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  "/crossframe": ({ b }) => `<!doctype html><title>Cross frame</title>
+<iframe title="Report" src="${b.origin}/frame" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
   "/recaptcha/": `<!doctype html><title>Challenge frame</title><button id="b" style="width:280px;height:100px" onclick="document.title='clicked'">I am not a robot</button>`,
   "/dialog": `<!doctype html><title>Dialog</title><p id="log">idle</p>
 <button onclick="document.getElementById('log').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Delete</button>
