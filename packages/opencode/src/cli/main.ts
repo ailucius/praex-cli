@@ -26,6 +26,7 @@ import { SessionCommand } from "./cmd/session"
 import { DbCommand } from "./cmd/db"
 import { errorMessage } from "../util/error"
 import { PluginCommand } from "./cmd/plug"
+import { HandsCommand } from "./cmd/hands"
 import { Heap } from "./heap"
 
 const args = hideBin(process.argv)
@@ -113,6 +114,7 @@ const cli = yargs(args)
   .command(DbCommand)
   .command(UninstallCommand)
   .command(GenerateCommand)
+  .command(HandsCommand)
   .completion("completion", "generate shell completion script")
   .fail((msg, err) => {
     if (
