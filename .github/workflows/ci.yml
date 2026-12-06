@@ -109,3 +109,10 @@ jobs:
       - name: Smoke test binary
         working-directory: packages/opencode
         run: ./dist/opencode-linux-x64/bin/opencode --version
+
+      # 12-06: CLI 0.1.67 shipped a server that answered nothing for about 72 s on a fresh profile (npm audit during the
+      # plugin install). This runs the built binary's server with an empty home and fails on a stall. The limit here is
+      # 5 s because runners are noisy; release.sh runs the same check at 2 s before anything is uploaded.
+      - name: Fresh start check (the server keeps answering through a new user's first minute)
+        working-directory: packages/opencode
+        run: python3 -I ../../script/release-check/fresh-start-check.py --bin dist/opencode-linux-x64/bin/opencode --secs 45 --stall-ms 5000
