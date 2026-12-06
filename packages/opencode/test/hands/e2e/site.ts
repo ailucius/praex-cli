@@ -78,6 +78,23 @@ navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.re
 </script>`,
   "/sw-home": `<!doctype html><title>From the worker</title><p>Cached page.</p>`,
   "/gotoslow": `<!doctype html><title>Go slow</title><button onclick="location.href='/slow'">Open report</button>`,
+  // Add puts a new button before Target; Remove takes Gone out, and the same buttons follow it.
+  "/refs": `<!doctype html><title>Refs</title><p id="log">idle</p><script>const log = (t) => (document.getElementById("log").textContent = t)</script>
+<div id="list"><button id="target" onclick="log('target')">Target</button></div>
+<button onclick="const b = document.createElement('button'); b.textContent = 'New'; b.onclick = () => log('new'); document.getElementById('list').prepend(b)">Add</button>
+<button onclick="document.getElementById('gone').remove()">Remove</button>
+<button id="gone" onclick="log('gone')">Gone</button>
+<button onclick="log('other 1')">Other</button><button onclick="log('other 2')">Other</button><button onclick="log('other 3')">Other</button>`,
+  // Next sits under a transparent layer that has its own click handler. Hover shows a layer over itself when the mouse arrives.
+  "/covered": `<!doctype html><title>Covered</title><p id="log">idle</p><script>const log = (t) => (document.getElementById("log").textContent = t)</script>
+<button style="position:absolute;left:20px;top:80px;width:200px;height:60px" onclick="log('next clicked')">Next</button>
+<div style="position:absolute;left:0;top:60px;width:300px;height:120px" onclick="log('buy clicked')"></div>
+<button style="position:absolute;left:20px;top:220px;width:200px;height:60px" onmouseover="document.getElementById('pop').style.display = 'block'" onclick="log('hover clicked')">Hover</button>
+<div id="pop" style="display:none;position:absolute;left:0;top:200px;width:300px;height:120px" onclick="log('pop clicked')"></div>
+<button style="position:absolute;left:20px;top:1600px;width:200px;height:60px" onclick="log('free clicked')"><span>Free</span></button>
+<div style="height:2400px"></div>`,
+  // Sends itself to site b a few seconds after it loads: long enough to hand the tab over or cut the bridge first.
+  "/refresh-b-slow": ({ b }) => `<!doctype html><title>Refresh to b later</title><meta http-equiv="refresh" content="4;url=${b.origin}/"><p>Waiting.</p>`,
   "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
 }
 

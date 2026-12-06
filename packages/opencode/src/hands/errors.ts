@@ -31,6 +31,9 @@ const TEXT: Record<HandsErrorCode, string> = {
 /** What a call that was running when the user stopped browser control is told (its code is still `stopped`). */
 export const STOPPED_WHILE_RUNNING = "The user stopped browser control."
 
+/** A click by ref whose point is covered by another element (code `failed`). */
+export const COVERED = "Another element covers it. Read the page again."
+
 /** User-facing text for an error code. */
 export function message(code: HandsErrorCode): string {
   return TEXT[code]

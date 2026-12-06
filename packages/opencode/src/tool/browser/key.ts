@@ -10,6 +10,7 @@ import {
   inspect,
   openDialog,
   originOf,
+  quiet,
   refusal,
   run,
   settle,
@@ -77,7 +78,7 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
               `${detail} in ${seen.role} ${JSON.stringify(short(seen.name))}`,
             )
           }
-          const result = yield* run<Action>(ctx, "key", { tabId: tab.tabId, keys: params.keys })
+          const result = yield* run<Action>(ctx, "key", { tabId: tab.tabId, keys: params.keys, ...quiet(params.snapshot) })
           return {
             title: `Pressed ${short(params.keys, 40)}`,
             output: actionOutput(`Pressed ${short(params.keys, 100)}.`, result, params.snapshot ?? true),

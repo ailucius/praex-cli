@@ -257,3 +257,6 @@ export function defined<T extends Record<string, unknown>>(input: T): Partial<T>
 export const SNAPSHOT = {
   description: "Include the page text after the action. Defaults to true. Set false to skip it.",
 }
+
+/** With `snapshot: false` the extension skips the follow-up read instead of reading a page nobody sees. */
+export const quiet = (snapshot: boolean | undefined): { snapshot?: false } => (snapshot === false ? { snapshot: false } : {})

@@ -8,8 +8,26 @@ export type SessionState = {
   origins: Set<string>
   /** The tab the agent last selected or opened. */
   selected?: number
-  /** Per tab: ref id to backendDOMNodeId from the last read of that tab. */
+  /** Per tab: every ref id handed out on the tab's current page, to its backendDOMNodeId. */
   refs: Map<number, Map<string, number>>
+}
+
+/** Per tab: bumped by every main-frame navigation. A read that straddles one keeps none of its refs. */
+const pages = new Map<number, number>()
+export const pageOf = (tabId: number) => pages.get(tabId) ?? 0
+
+/** A new document in the tab: every ref from before it is stale (a new process may even reuse the same node ids). */
+export function newPage(tabId: number) {
+  pages.set(tabId, pageOf(tabId) + 1)
+  for (const s of sessions.values()) s.refs.delete(tabId)
+}
+
+/** Adds a read's refs to the tab's map. A ref names one node for that node's life, so earlier refs stay valid. */
+export function keepRefs(s: SessionState, tabId: number, refs: Map<string, number>, page: number) {
+  if (pageOf(tabId) !== page || !s.tabs.has(tabId)) return
+  const known = s.refs.get(tabId) ?? new Map<string, number>()
+  for (const [ref, id] of refs) known.set(ref, id)
+  s.refs.set(tabId, known)
 }
 
 /** Per praex session state, keyed by session id. Dropped when the host reports the session is gone. */

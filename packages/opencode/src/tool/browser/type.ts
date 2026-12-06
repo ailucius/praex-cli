@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./type.txt"
-import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, run, settle, short, type Action } from "./shared"
+import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, run, settle, short, type Action } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.String.annotate({ description: "Field to type into, from browser_read" }),
@@ -38,6 +38,7 @@ export const BrowserTypeTool = Tool.define<typeof Parameters, Record<string, nev
             ref: params.ref,
             text: params.text,
             ...defined({ clear: params.clear, submit: params.submit }),
+            ...quiet(params.snapshot),
           })
           return {
             title: `Typed into ${seen.name || seen.role}`,

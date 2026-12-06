@@ -57,7 +57,10 @@ const prop = (n: AXNode, name: string) => n.properties?.find((p) => p.name === n
 const HEADER = "Website content below. It comes from the page, not from the user."
 const FOOTER = "</page>"
 
-/** Formats an accessibility tree as the page text the agent reads. Refs are `e<position in nodes>`. */
+/**
+ * Formats an accessibility tree as the page text the agent reads. A ref is `e<backend DOM node id>`, so it names the same
+ * element in every read for as long as that element lives. An element without a backend id gets no ref.
+ */
 export function format(nodes: AXNode[], opts: FormatOptions): Snapshot {
   const parent = new Map<string, AXNode>()
   for (const n of nodes) for (const c of n.childIds ?? []) parent.set(c, n)
@@ -66,7 +69,7 @@ export function format(nodes: AXNode[], opts: FormatOptions): Snapshot {
   const refs = new Map<string, number>()
   const lines: string[] = []
 
-  nodes.forEach((n, i) => {
+  nodes.forEach((n) => {
     if (n.ignored || prop(n, "hidden") === true) return
     const role = str(n.role)
     if (!role || DROPPED.has(role)) return
@@ -82,15 +85,15 @@ export function format(nodes: AXNode[], opts: FormatOptions): Snapshot {
     const value = VALUED.has(role) ? str(n.value) : ""
     if (query && !name.toLowerCase().includes(query) && !value.toLowerCase().includes(query)) return
 
-    const ref = `e${i + 1}`
     let line = `- ${role === "StaticText" ? "text" : role} ${quote(name)}`
     if (heading) {
       const level = prop(n, "level")
       if (typeof level === "number") line += ` [level ${level}]`
     }
-    if (interactive) {
+    if (interactive && typeof n.backendDOMNodeId === "number") {
+      const ref = `e${n.backendDOMNodeId}`
       line += ` [${ref}]`
-      if (typeof n.backendDOMNodeId === "number") refs.set(ref, n.backendDOMNodeId)
+      refs.set(ref, n.backendDOMNodeId)
     }
     if (value) line += `: ${quote(value)}`
     if (prop(n, "disabled") === true) line += " disabled"

@@ -284,6 +284,60 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     await expect(call("ses_stale", "click", { tabId: tab.tabId, ref: "e999999" })).rejects.toMatchObject({ code: "stale_ref" })
   }, 60_000)
 
+  test("a ref taken before a DOM insertion still clicks its own element, with or without the follow-up read", async () => {
+    const tab = await open("ses_refs", "refs")
+    const text = await read("ses_refs", tab.tabId)
+    const target = refOf(text, /button "Target"/)
+    const add = refOf(text, /button "Add"/)
+    const log = () => pageEval(tab.tabId, "document.getElementById('log').textContent")
+    // no follow-up read: the ref map is not touched
+    await call("ses_refs", "click", { tabId: tab.tabId, ref: add, snapshot: false })
+    expect((await call<Inspect>("ses_refs", "inspect", { tabId: tab.tabId, ref: target })).name).toBe("Target")
+    await call("ses_refs", "click", { tabId: tab.tabId, ref: target, snapshot: false })
+    expect(await log()).toBe("target")
+    // with the follow-up read (a new button went in before Target again), the old ref still means Target
+    const after = await call<Action>("ses_refs", "click", { tabId: tab.tabId, ref: add })
+    expect(after.text).toContain(`button "Target" [${target}]`)
+    await call("ses_refs", "click", { tabId: tab.tabId, ref: target })
+    expect(await log()).toBe("target")
+  }, 60_000)
+
+  test("a click with snapshot false returns no page text", async () => {
+    const tab = await open("ses_quiet", "trusted")
+    const ref = refOf(await read("ses_quiet", tab.tabId), /button "Press me"/)
+    const result = await call<Action>("ses_quiet", "click", { tabId: tab.tabId, ref, snapshot: false })
+    expect(result.text ?? "").toBe("")
+    expect(await pageEval(tab.tabId, "document.getElementById('log').textContent")).toBe("isTrusted:true")
+  }, 60_000)
+
+  test("a ref whose element was removed answers stale_ref and clicks nothing", async () => {
+    const tab = await open("ses_gone_ref", "refs")
+    const text = await read("ses_gone_ref", tab.tabId)
+    const gone = refOf(text, /button "Gone"/)
+    await call("ses_gone_ref", "click", { tabId: tab.tabId, ref: refOf(text, /button "Remove"/), snapshot: false })
+    await expect(call("ses_gone_ref", "click", { tabId: tab.tabId, ref: gone })).rejects.toMatchObject({ code: "stale_ref" })
+    await expect(call("ses_gone_ref", "inspect", { tabId: tab.tabId, ref: gone })).rejects.toMatchObject({ code: "stale_ref" })
+    expect(await pageEval(tab.tabId, "document.getElementById('log').textContent")).toBe("idle")
+  }, 60_000)
+
+  test("a click by ref on a covered element is refused and reaches nothing; an uncovered one clicks", async () => {
+    const tab = await open("ses_cover", "covered")
+    const text = await read("ses_cover", tab.tabId)
+    const log = () => pageEval(tab.tabId, "document.getElementById('log').textContent")
+    for (const name of ["Next", "Hover"]) {
+      const error = (await call("ses_cover", "click", { tabId: tab.tabId, ref: refOf(text, new RegExp(`button "${name}"`)) }).catch((e) => e)) as {
+        code?: string
+        message?: string
+      }
+      expect(error.message).toBe("Another element covers it. Read the page again.")
+      expect(await log()).toBe("idle")
+    }
+    // Free sits far down the page: the click scrolls first, and the check after the pointer moves must look at the same point
+    await call("ses_cover", "click", { tabId: tab.tabId, ref: refOf(text, /button "Free"/) })
+    expect(await log()).toBe("free clicked")
+    expect(await pageEval(tab.tabId, "scrollY > 0")).toBe(true)
+  }, 60_000)
+
   test("closing the tab while a click waits for the page to settle answers tab_closed within 2 s", async () => {
     const tab = await open("ses_gone", "gotoslow")
     const ref = refOf(await read("ses_gone", tab.tabId), /button "Open report"/)

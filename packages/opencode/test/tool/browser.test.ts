@@ -356,6 +356,11 @@ describe("tool.browser", () => {
       const quiet = yield* exec("BrowserClickTool", { ref: "e1", snapshot: false }, ctx)
       expect(quiet.output).not.toContain("file picker")
       expect(quiet.output).not.toContain("from set to")
+      // the extension is told, so it skips the follow-up read instead of reading a page nobody sees
+      expect(calls.filter((c) => c.method === "click").map((c) => c.params)).toEqual([
+        { tabId: 4, ref: "e1" },
+        { tabId: 4, ref: "e1", snapshot: false },
+      ])
     }),
   )
 

@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./click.txt"
-import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, run, settle, short, type Action } from "./shared"
+import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, run, settle, short, type Action } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.optional(Schema.String).annotate({ description: "Element to click, from browser_read" }),
@@ -44,6 +44,7 @@ export const BrowserClickTool = Tool.define<typeof Parameters, Record<string, ne
             tabId: tab.tabId,
             ...target,
             ...defined({ button: params.button, double: params.double }),
+            ...quiet(params.snapshot),
           })
           return {
             title: `Clicked ${seen.name || seen.role}`,

@@ -3,8 +3,9 @@ import { classifyField, type FieldFacts, type FieldKind } from "./fields"
 import { parseCombo, parseKeys, type Combo } from "./keys"
 import { holding } from "./navigation"
 import { format } from "./snapshot"
+import { COVERED } from "../../opencode/src/hands/errors"
 import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS } from "./tabs"
-import { sessions, type SessionState } from "./state"
+import { keepRefs, newPage, pageOf, type SessionState } from "./state"
 
 /** Action follow-up read cap, in characters (about 3,000 tokens). */
 export const ACTION_CAP = 12_000
@@ -57,11 +58,6 @@ onAttach.push(async (tabId) => {
   await chrome.debugger.sendCommand({ tabId }, "Page.setInterceptFileChooserDialog", { enabled: true })
 })
 
-/** A main-frame navigation makes every ref from before it stale. */
-function clearRefs(tabId: number) {
-  for (const s of sessions.values()) if (s.tabs.has(tabId)) s.refs.delete(tabId)
-}
-
 export function onEvent(tabId: number, method: string, params: Record<string, any>) {
   const t = state(tabId)
   if (method === "Page.javascriptDialogOpening") {
@@ -69,7 +65,7 @@ export function onEvent(tabId: number, method: string, params: Record<string, an
     for (const wake of [...t.onDialog]) wake()
   } else if (method === "Page.javascriptDialogClosed") t.dialog = undefined
   else if (method === "Page.fileChooserOpened") t.chooser = true
-  else if (method === "Page.frameNavigated" && !params.frame?.parentId) clearRefs(tabId)
+  else if (method === "Page.frameNavigated" && !params.frame?.parentId) newPage(tabId) // every ref from before it is stale
   else if (t.net) {
     if (method === "Network.requestWillBeSent" && ["Document", "XHR", "Fetch"].includes(params.type)) t.net.open.add(params.requestId)
     else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") t.net.open.delete(params.requestId)
@@ -157,15 +153,16 @@ async function settle(tabId: number, t: TabInput, started: number) {
 }
 
 async function followUp(s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
+  const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const snap = format(nodes, { url, title, max: ACTION_CAP })
-  s.refs.set(tabId, snap.refs)
+  keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
 
 /**
- * Runs one action: `work`, then settle, then the follow-up read. A dialog that opens first ends the wait early, because a
- * confirm blocks the page inside the click; a closed tab ends it with tab_closed.
+ * Runs one action: `work`, then settle, then the follow-up read (skipped when the caller sent `snapshot: false`). A dialog
+ * that opens first ends the wait early, because a confirm blocks the page inside the click; a closed tab ends it with tab_closed.
  */
 async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<void>, answering = false): Promise<Action> {
   const { s, tabId } = owned(req)
@@ -179,7 +176,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
   let wake!: () => void
   const dialogOpened = new Promise<"dialog">((r) => (wake = () => r("dialog")))
   t.onDialog.add(wake)
-  const body = (async () => {
+  const body = (async (): Promise<{ text?: string; next?: number } | undefined> => {
     try {
       // Answering a dialog comes first: the page is blocked until then.
       if (answering) await work(tabId, t)
@@ -187,6 +184,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
       if (!answering) await work(tabId, t)
       await settle(tabId, t, started)
       if (t.epoch !== epoch) return undefined
+      if (req.params.snapshot === false) return {}
       return await followUp(s, tabId)
     } finally {
       if (t.epoch === epoch) {
@@ -255,7 +253,8 @@ const ACTIVE = `(() => {
   return a
 })()`
 
-type Target = { objectId: string; backendNodeId?: number }
+/** An element to act on. `frameId` is the frame a hit test found it in. */
+type Target = { objectId: string; backendNodeId?: number; frameId?: string }
 
 const asStale = (error: unknown) => {
   if ((error as { code?: string }).code === "tab_closed") return error
@@ -274,16 +273,51 @@ async function refTarget(s: SessionState, tabId: number, ref: unknown): Promise<
   }
 }
 
+/** The element at a viewport point (where the mouse lands). DOM.getNodeForLocation counts from the document's top left, so add the scroll. */
 async function pointTarget(tabId: number, x: number, y: number): Promise<Target> {
-  let hit: { backendNodeId: number }
+  let hit: { backendNodeId: number; frameId?: string }
   try {
-    hit = await cdp(tabId, "DOM.getNodeForLocation", { x: Math.round(x), y: Math.round(y) })
+    const { cssVisualViewport: view } = await cdp<{ cssVisualViewport: { pageX: number; pageY: number } }>(tabId, "Page.getLayoutMetrics")
+    hit = await cdp(tabId, "DOM.getNodeForLocation", { x: Math.round(x + view.pageX), y: Math.round(y + view.pageY) })
   } catch (error) {
     if ((error as { code?: string }).code === "tab_closed") throw error
     throw fail("failed", "There is nothing at that point on the page.")
   }
   const { object } = await cdp<{ object: { objectId?: string } }>(tabId, "DOM.resolveNode", { backendNodeId: hit.backendNodeId })
-  return { objectId: object.objectId!, backendNodeId: hit.backendNodeId }
+  return { objectId: object.objectId!, backendNodeId: hit.backendNodeId, frameId: hit.frameId }
+}
+
+/** Runs on the element a hit test found, with the ref's element as argument. A frame inside the ref is not the ref. */
+const INSIDE = `function (ref) {
+  if (this !== ref && (this.tagName === "IFRAME" || this.tagName === "FRAME")) return false
+  for (let n = this; n; n = n.parentNode || (n.nodeType === 11 ? n.host : null)) if (n === ref) return true
+  return false
+}`
+
+/**
+ * True when a click at the point lands on the ref's element or on something inside it. Anything on top of it (an overlay,
+ * a covering frame) is not the element the agent was told about, so it must not get the click.
+ */
+async function lands(tabId: number, ref: Target, hit: Target): Promise<boolean> {
+  if (hit.backendNodeId !== undefined && hit.backendNodeId === ref.backendNodeId) return true
+  const rethrowClosed = (error: unknown) => {
+    if ((error as { code?: string }).code === "tab_closed") throw error
+    return undefined
+  }
+  const same = await cdp<{ result: { value?: unknown } }>(tabId, "Runtime.callFunctionOn", {
+    objectId: hit.objectId,
+    functionDeclaration: INSIDE,
+    arguments: [{ objectId: ref.objectId }],
+    returnByValue: true,
+  }).then((r) => r.result.value === true, rethrowClosed) // refused when the two are in different documents
+  if (same !== undefined) return same
+  // The point is in another document. That is inside the ref only when the ref is the frame that holds it.
+  if (!hit.frameId) return false
+  const own = await cdp<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { objectId: ref.objectId }).then((r) => r.node.frameId, rethrowClosed)
+  if (!own) return false
+  const { frameTree } = await cdp<{ frameTree: FrameNode }>(tabId, "Page.getFrameTree")
+  const root = findFrame(frameTree, own)
+  return !!root && !!findFrame(root, hit.frameId)
 }
 
 async function focusedTarget(tabId: number): Promise<Target | undefined> {
@@ -433,8 +467,9 @@ export const click = async (req: Request) => {
   return act(req, async () => {
     let x: number
     let y: number
+    let target: Target | undefined
     if (ref !== undefined) {
-      const target = await refTarget(s, tabId, ref)
+      target = await refTarget(s, tabId, ref)
       await checked(tabId, target, { ref: true })
       try {
         await cdp(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId })
@@ -456,13 +491,17 @@ export const click = async (req: Request) => {
       x = req.params.x
       y = req.params.y
     } else throw fail("failed", "Give a ref, or x and y.")
-    // Judge the element that will really get the click, whatever the ref said.
+    // Judge the element that will really get the click, whatever the ref said: before the pointer moves there, so a
+    // refused field does not even see it pass, and again after, because hovering can put something else on top.
     await checked(tabId, await pointTarget(tabId, x, y), { ref: false })
     const name = right ? "right" : "left"
     const mask = right ? 2 : 1
     const mouse = (type: string, clickCount: number, buttons: number) =>
       cdp(tabId, "Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : name, buttons, clickCount })
     await mouse("mouseMoved", 0, 0)
+    const hit = await pointTarget(tabId, x, y)
+    await checked(tabId, hit, { ref: false })
+    if (target && !(await lands(tabId, target, hit))) throw fail("failed", COVERED)
     await mouse("mousePressed", 1, mask)
     await mouse("mouseReleased", 1, 0)
     if (double === true) {

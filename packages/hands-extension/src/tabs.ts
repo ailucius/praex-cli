@@ -1,7 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
 import { message as errorText } from "../../opencode/src/hands/errors"
-import { dropTitle, session, sessions, state, type SessionState } from "./state"
+import { dropTitle, keepRefs, pageOf, session, sessions, state, type SessionState } from "./state"
 import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, takeRefusal } from "./navigation"
 
 export const READ_CAP = 24_000
@@ -297,6 +297,7 @@ export async function fullTree(tabId: number): Promise<AXNode[]> {
 export const read = async (req: Request) => {
   const { s, tabId } = owned(req)
   const { query, from, max } = req.params
+  const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const cap = typeof max === "number" && max > 0 ? Math.min(Math.floor(max), READ_CAP) : READ_CAP
   const snap = format(nodes, {
@@ -306,7 +307,7 @@ export const read = async (req: Request) => {
     from: typeof from === "number" ? from : undefined,
     max: cap,
   })
-  s.refs.set(tabId, snap.refs)
+  keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
 

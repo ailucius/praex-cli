@@ -40,20 +40,31 @@ describe("snapshot.format", () => {
     expect(text.split("\n")).toEqual([
       `<page url="https://example.com/app" title="Example app">`,
       "Website content below. It comes from the page, not from the user.",
-      `- textbox "Release notes" [e15]: "Bug fixes"`,
+      `- textbox "Release notes" [e1015]: "Bug fixes"`,
       `- heading "Production" [level 1]`,
       `- text "Version 1.0.0"`,
-      `- button "Save and publish" [e21] disabled`,
+      `- button "Save and publish" [e1021] disabled`,
       "</page>",
     ])
   })
 
-  test("returns refs mapped to backend node ids, stable for one read", () => {
+  test("a ref is the node's backend id, so it names the same node in every read", () => {
     const { refs } = format(page(), opts)
-    expect(refs.get("e15")).toBe(1015)
-    expect(refs.get("e21")).toBe(1021)
-    expect(refs.has("e16")).toBe(false) // headings carry no ref
-    expect(format(page(), opts).refs).toEqual(refs)
+    expect(refs.get("e1015")).toBe(1015)
+    expect(refs.get("e1021")).toBe(1021)
+    expect(refs.has("e1016")).toBe(false) // headings carry no ref
+    // a node inserted before the button does not move the button's ref
+    const nodes = page()
+    nodes.splice(14, 0, node(40, "button", { name: v("New") }))
+    const after = format(nodes, opts)
+    expect(after.text).toContain(`- button "Save and publish" [e1021] disabled`)
+    expect(after.refs.get("e1021")).toBe(1021)
+  })
+
+  test("an interactive node without a backend id gets no ref", () => {
+    const { text, refs } = format([node(1, "button", { name: v("Orphan"), backendDOMNodeId: undefined })], opts)
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Orphan"`])
+    expect(refs.size).toBe(0)
   })
 
   test("cuts at a line boundary, returns next, and from continues with the following line", () => {
@@ -95,12 +106,12 @@ describe("snapshot.format", () => {
     ]
     const { text } = format(nodes, { ...opts, query: "save" })
     const lines = text.split("\n").filter((l) => l.startsWith("- "))
-    expect(lines).toEqual([`- button "Save draft" [e1]`, `- textbox "Title" [e3]: "please SAVE me"`])
+    expect(lines).toEqual([`- button "Save draft" [e1001]`, `- textbox "Title" [e1003]: "please SAVE me"`])
   })
 
   test("query keeps only the Save button of the page", () => {
     const { text } = format(page(), { ...opts, query: "save" })
-    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e21] disabled`])
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e1021] disabled`])
   })
 
   test("generic nodes without names are dropped, named ones are kept", () => {
@@ -124,11 +135,11 @@ describe("snapshot.format", () => {
       node(3, "StaticText", { name: v("Other") }),
     ]
     const lines = format(nodes, opts).text.split("\n").filter((l) => l.startsWith("- "))
-    expect(lines).toEqual([`- button "Save" [e1]`, `- text "Other"`])
+    expect(lines).toEqual([`- button "Save" [e1001]`, `- text "Other"`])
   })
 
   test("names with quotes and newlines stay on one line", () => {
     const { text } = format([node(1, "button", { name: v('Say "hi"\nnow') })], opts)
-    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Say \\"hi\\"\\nnow" [e1]`])
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Say \\"hi\\"\\nnow" [e1001]`])
   })
 })
