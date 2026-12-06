@@ -39,6 +39,7 @@ interface MockClientState {
     { resources: Array<{ name: string; uri: string; description?: string }>; nextCursor?: string }
   >
   closed: boolean
+  callToolCalls: number
   clientOptions?: { capabilities?: { roots?: { listChanged?: boolean } } }
   requestHandlers: Map<unknown, (...args: any[]) => Promise<any>>
   notificationHandlers: Map<unknown, (...args: any[]) => any>
@@ -78,6 +79,7 @@ function getOrCreateClientState(name?: string): MockClientState {
       promptPages: {},
       resourcePages: {},
       closed: false,
+      callToolCalls: 0,
       requestHandlers: new Map(),
       notificationHandlers: new Map(),
     }
@@ -232,6 +234,13 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
     async readResource(params: { uri: string }, options?: { timeout?: number }) {
       if (this._state) this._state.readResourceTimeout = options?.timeout
       return { contents: [{ uri: params.uri, text: "test" }] }
+    }
+
+    onclose?: () => void
+
+    async callTool(params: { name: string }) {
+      this._state.callToolCalls++
+      return { content: [{ type: "text", text: `called ${params.name}` }] }
     }
 
     async close() {
@@ -1210,4 +1219,168 @@ it.instance(
       }),
     ),
   { config: { mcp: {} } },
+)
+
+// ========================================================================
+// 6 Dec: a dropped connection keeps its tools and reconnects on demand (port of upstream opencode #62756)
+// ========================================================================
+
+const call = (tool: any, args: Record<string, unknown> = {}) =>
+  Effect.promise(() => tool.execute(args, { toolCallId: "t1", messages: [] }) as Promise<any>)
+// What the tool call rejects with is what the model reads, so the test checks that object's own message.
+const callExit = (tool: any) =>
+  Effect.exit(
+    Effect.tryPromise({
+      try: () => tool.execute({}, { toolCallId: "t1", messages: [] }) as Promise<any>,
+      catch: (error) => error,
+    }),
+  )
+const failure = (exit: Exit.Exit<unknown, unknown>) => {
+  if (Exit.isSuccess(exit)) return "succeeded"
+  const error = Cause.squash(exit.cause)
+  return error instanceof Error ? error.message : String(error)
+}
+const drop = (mcp: MCPNS.Interface, name: string) =>
+  Effect.gen(function* () {
+    const client = (yield* mcp.clients())[name] as unknown as { onclose?: () => void }
+    expect(client?.onclose).toBeDefined()
+    client.onclose!()
+  })
+
+it.instance(
+  "a dropped connection keeps the server's tools, and the next calls share one reconnect",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "flaky"
+        yield* mcp.add("flaky", { type: "local", command: ["echo", "test"] })
+        const server = getOrCreateClientState("flaky")
+        expect(Object.keys(yield* mcp.tools())).toEqual(["flaky_test_tool"])
+
+        yield* drop(mcp, "flaky")
+        const status = (yield* mcp.status())["flaky"]
+        expect(status.status).toBe("failed")
+        expect((status as { error: string }).error).toContain("tools kept")
+        const kept = yield* mcp.tools()
+        expect(Object.keys(kept)).toEqual(["flaky_test_tool"])
+
+        const created = clientCreateCount
+        const lists = server.listToolsCalls
+        const [a, b] = yield* Effect.all([call(kept["flaky_test_tool"]), call(kept["flaky_test_tool"])], {
+          concurrency: "unbounded",
+        })
+        expect(a.content[0].text).toBe("called test_tool")
+        expect(b.content[0].text).toBe("called test_tool")
+        expect(clientCreateCount).toBe(created + 1)
+        expect(server.listToolsCalls).toBe(lists + 1)
+        expect((yield* mcp.status())["flaky"].status).toBe("connected")
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.instance(
+  "a failed reconnect fails calls at once until the backoff has passed",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "down"
+        yield* mcp.add("down", { type: "local", command: ["echo", "test"] })
+        yield* drop(mcp, "down")
+        const tool = (yield* mcp.tools())["down_test_tool"]
+
+        connectShouldFail = true
+        connectError = "spawn failed: no such file"
+        const first = yield* callExit(tool)
+        expect(failure(first)).toContain("could not reconnect: spawn failed: no such file")
+        const created = clientCreateCount
+        const second = yield* callExit(tool)
+        expect(failure(second)).toMatch(/tries again on a call after \d+ s/)
+        expect(clientCreateCount).toBe(created)
+        expect(Object.keys(yield* mcp.tools())).toEqual(["down_test_tool"])
+
+        connectShouldFail = false
+        yield* Effect.promise(() => new Promise((r) => setTimeout(r, 1_100)))
+        const third = yield* call(tool)
+        expect(third.content[0].text).toBe("called test_tool")
+        expect((yield* mcp.status())["down"].status).toBe("connected")
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.instance(
+  "a reconnect that needs a sign-in keeps the tools and stops retrying",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "signin"
+        yield* mcp.add("signin", { type: "remote", url: "https://mcp.example.test/mcp" })
+        expect((yield* mcp.status())["signin"].status).toBe("connected")
+        yield* drop(mcp, "signin")
+        const tool = (yield* mcp.tools())["signin_test_tool"]
+
+        connectShouldFail = true
+        connectError = "OAuth authorization required"
+        expect(failure(yield* callExit(tool))).toContain("needs you to sign in again (praex mcp auth signin)")
+        expect((yield* mcp.status())["signin"].status).toBe("needs_auth")
+        expect(Object.keys(yield* mcp.tools())).toEqual(["signin_test_tool"])
+
+        const created = clientCreateCount
+        connectShouldFail = false
+        expect(failure(yield* callExit(tool))).toContain("needs you to sign in again")
+        expect(clientCreateCount).toBe(created)
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.instance(
+  "a client whose connection closed unnoticed reconnects on the next call",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "silent"
+        yield* mcp.add("silent", { type: "local", command: ["echo", "test"] })
+        const tool = (yield* mcp.tools())["silent_test_tool"]
+        // what the SDK leaves behind after a close that happened before the onclose handler was set
+        const client = (yield* mcp.clients())["silent"] as unknown as { transport?: unknown }
+        client.transport = undefined
+        const created = clientCreateCount
+        const result = yield* call(tool)
+        expect(result.content[0].text).toBe("called test_tool")
+        expect(clientCreateCount).toBe(created + 1)
+        expect((yield* mcp.status())["silent"].status).toBe("connected")
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.instance(
+  "disconnect() after a drop removes the kept tools",
+  () =>
+    MCP.Service.use((mcp: MCPNS.Interface) =>
+      Effect.gen(function* () {
+        lastCreatedClientName = "gone"
+        yield* mcp.add("gone", { type: "local", command: ["echo", "test"] })
+        yield* drop(mcp, "gone")
+        expect(Object.keys(yield* mcp.tools())).toEqual(["gone_test_tool"])
+        yield* mcp.disconnect("gone")
+        expect(Object.keys(yield* mcp.tools())).toEqual([])
+        expect((yield* mcp.status())["gone"].status).toBe("disabled")
+      }),
+    ),
+  { config: { mcp: {} } },
+)
+
+it.live("reconnect backoff: 1 s, doubling, at most 10 s", () =>
+  Effect.sync(() => {
+    let retry: MCPNS.Retry | undefined
+    const waits: number[] = []
+    for (let i = 0; i < 6; i++) {
+      retry = MCP.nextRetry(retry, 1_000_000)
+      waits.push(retry.retryAt - 1_000_000)
+    }
+    expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 10_000, 10_000])
+  }),
 )

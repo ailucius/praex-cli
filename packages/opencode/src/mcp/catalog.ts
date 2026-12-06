@@ -39,7 +39,8 @@ export function defs(client: Client, timeout?: number) {
   return listTools(client, timeout ?? DEFAULT_TIMEOUT).pipe(Effect.catch(() => Effect.void))
 }
 
-export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: number): Tool {
+// `client` may be a function: the MCP service passes one that reconnects a dropped server on demand (6 Dec, #62756).
+export function convertTool(mcpTool: MCPToolDef, client: Client | (() => Promise<Client>), timeout?: number): Tool {
   const inputSchema: JSONSchema7 = {
     ...(mcpTool.inputSchema as JSONSchema7),
     type: "object",
@@ -51,7 +52,8 @@ export function convertTool(mcpTool: MCPToolDef, client: Client, timeout?: numbe
     description: mcpTool.description ?? "",
     inputSchema: jsonSchema(inputSchema),
     execute: async (args: unknown, options) => {
-      const result = await client.callTool(
+      const live = typeof client === "function" ? await client() : client
+      const result = await live.callTool(
         {
           name: mcpTool.name,
           arguments: (args || {}) as Record<string, unknown>,

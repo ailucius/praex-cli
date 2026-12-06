@@ -154,6 +154,28 @@ interface State {
   status: Record<string, Status>
   clients: Record<string, MCPClient>
   defs: Record<string, MCPToolDef[]>
+  // 6 Dec: a server whose connection dropped keeps its defs and gets an entry here until it reconnects
+  retry: Record<string, Retry>
+  // the reconnect in flight, shared by concurrent tool calls
+  reviving: Record<string, Promise<MCPClient>>
+}
+
+// 6 Dec: port of upstream opencode #62756 (the core of it; the tool list saved across restarts is not ported).
+// A server whose connection drops keeps its last tools instead of losing them until someone reconnects it by hand.
+// The next tool call that needs it reconnects once (concurrent calls share the attempt). A failed attempt makes calls
+// fail at once for 1 s, doubling up to 10 s. A server that answers with a sign-in request keeps its tools and is not
+// retried until the user signs in or reconnects it. Disabling, removing or replacing a server still drops its tools.
+// There are no background retries: a server that is gone for good is never respawned unless a call needs it.
+export interface Retry {
+  failures: number
+  retryAt: number
+}
+const RETRY_BASE_MS = 1_000
+const RETRY_MAX_MS = 10_000
+
+export function nextRetry(previous: Retry | undefined, now: number): Retry {
+  const failures = (previous?.failures ?? 0) + 1
+  return { failures, retryAt: now + Math.min(RETRY_BASE_MS * 2 ** Math.min(failures - 1, 5), RETRY_MAX_MS) }
 }
 
 export interface Interface {
@@ -420,19 +442,20 @@ export const layer = Layer.effect(
       Effect.catch(() => Effect.succeed([] as number[])),
     )
 
+    // 6 Dec (#62756): a closed connection keeps its tools; the next call that needs this server reconnects it
+    function dropped(s: State, name: string, client: MCPClient, bridge: EffectBridge.Shape) {
+      if (s.clients[name] !== client) return
+      delete s.clients[name]
+      s.retry[name] = { failures: 0, retryAt: 0 }
+      s.status[name] = { status: "failed", error: "Connection closed (tools kept; it reconnects on the next call)" }
+      bridge.fork(Effect.logWarning("MCP connection closed, tools kept", { server: name }).pipe(Effect.ignore))
+    }
+
     function watch(s: State, name: string, client: MCPClient, bridge: EffectBridge.Shape, timeout?: number) {
-      client.onclose = () => {
-        if (s.clients[name] !== client) return
-        delete s.clients[name]
-        delete s.defs[name]
-        s.status[name] = { status: "failed", error: "Connection closed" }
-        bridge.fork(
-          Effect.logWarning("MCP connection closed", { server: name }).pipe(
-            Effect.andThen(events.publish(ToolsChanged, { server: name })),
-            Effect.ignore,
-          ),
-        )
-      }
+      client.onclose = () => dropped(s, name, client, bridge)
+      // The SDK clears `transport` before it calls onclose. A process that died while its tools were being listed
+      // closed before this handler existed, so it would otherwise stay "connected" with nothing behind it.
+      if (!client.transport) dropped(s, name, client, bridge)
 
       client.setNotificationHandler(LoggingMessageNotificationSchema, (notification) =>
         bridge.promise(serverLog(name, notification.params)),
@@ -479,6 +502,8 @@ export const layer = Layer.effect(
           status: {},
           clients: {},
           defs: {},
+          retry: {},
+          reviving: {},
         }
 
         yield* Effect.forEach(
@@ -511,6 +536,7 @@ export const layer = Layer.effect(
             const clients = Object.values(s.clients)
             s.clients = {}
             s.defs = {}
+            s.retry = {}
             yield* Effect.forEach(
               clients,
               (client) =>
@@ -540,6 +566,7 @@ export const layer = Layer.effect(
       const client = s.clients[name]
       delete s.clients[name]
       delete s.defs[name]
+      delete s.retry[name]
       if (!client) return Effect.void
       return Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
     }
@@ -556,6 +583,7 @@ export const layer = Layer.effect(
       s.status[name] = { status: "connected" }
       s.clients[name] = client
       s.defs[name] = listed
+      delete s.retry[name]
       watch(s, name, client, bridge, timeout)
       if (previous) yield* Effect.tryPromise(() => previous.close()).pipe(Effect.ignore)
       return s.status[name]
@@ -624,6 +652,87 @@ export const layer = Layer.effect(
       return s.config[name]?.timeout ?? staticTimeout ?? fallback
     }
 
+    // A server that lost its connection keeps its tools while it is failed (retry pending) or waiting for a sign-in.
+    function kept(s: State, name: string) {
+      if (!s.defs[name] || s.clients[name]) return false
+      const status = s.status[name]?.status
+      if (status === "failed") return s.retry[name] !== undefined
+      return status === "needs_auth" || status === "needs_client_registration"
+    }
+
+    function unavailable(name: string, status: Status | undefined) {
+      if (status?.status === "needs_auth" || status?.status === "needs_client_registration")
+        return `MCP server "${name}" needs you to sign in again (praex mcp auth ${name}), then try again.`
+      if (status?.status === "failed") return `MCP server "${name}" is not connected: ${status.error}`
+      return `MCP server "${name}" is not connected.`
+    }
+
+    // The client for one call: the live one, or one reconnect shared by every call that arrives while it runs.
+    function clientFor(s: State, name: string, bridge: EffectBridge.Shape) {
+      return (): Promise<MCPClient> => {
+        const live = s.clients[name]
+        if (live && s.status[name]?.status === "connected") {
+          if (live.transport) return Promise.resolve(live)
+          dropped(s, name, live, bridge) // closed without a word reaching us (see watch)
+        }
+        const pending = s.reviving[name]
+        if (pending) return pending
+        const attempt = bridge.promise(revive(s, name)).finally(() => {
+          if (s.reviving[name] === attempt) delete s.reviving[name]
+        })
+        s.reviving[name] = attempt
+        return attempt
+      }
+    }
+
+    const revive = Effect.fnUntraced(function* (s: State, name: string) {
+      const retry = s.retry[name]
+      if (!retry) return yield* Effect.fail(new Error(unavailable(name, s.status[name])))
+      const now = Date.now()
+      if (now < retry.retryAt) {
+        const status = s.status[name]
+        const reason = status?.status === "failed" ? status.error : "connection lost"
+        const wait = Math.ceil((retry.retryAt - now) / 1000)
+        return yield* Effect.fail(
+          new Error(`MCP server "${name}" could not reconnect (${reason}). It tries again on a call after ${wait} s.`),
+        )
+      }
+      const mcp = s.config[name] ?? (yield* getMcpConfig(name))
+      if (!mcp || mcp.enabled === false) {
+        // removed or switched off while it was down: its tools go too
+        delete s.defs[name]
+        delete s.retry[name]
+        yield* events.publish(ToolsChanged, { server: name }).pipe(Effect.ignore)
+        return yield* Effect.fail(new Error(`MCP server "${name}" is no longer configured.`))
+      }
+      const result = yield* create(name, mcp)
+      if (s.retry[name] !== retry) {
+        // the user disconnected, reconnected or removed it while this attempt ran: their action wins
+        if (result.mcpClient) yield* Effect.tryPromise(() => result.mcpClient!.close()).pipe(Effect.ignore)
+        const live = s.clients[name]
+        if (live && s.status[name]?.status === "connected") return live
+        return yield* Effect.fail(new Error(unavailable(name, s.status[name])))
+      }
+      if (result.mcpClient) {
+        const before = JSON.stringify(s.defs[name] ?? [])
+        yield* storeClient(s, name, result.mcpClient, result.defs!, mcp.timeout)
+        yield* Effect.logInfo("MCP reconnected", { server: name, failures: retry.failures })
+        if (JSON.stringify(result.defs ?? []) !== before)
+          yield* events.publish(ToolsChanged, { server: name }).pipe(Effect.ignore)
+        return result.mcpClient
+      }
+      if (result.status.status === "needs_auth" || result.status.status === "needs_client_registration") {
+        delete s.retry[name]
+        s.status[name] = result.status
+        return yield* Effect.fail(new Error(unavailable(name, result.status)))
+      }
+      const error = result.status.status === "failed" ? result.status.error : result.status.status
+      s.retry[name] = nextRetry(retry, Date.now())
+      s.status[name] = { status: "failed", error }
+      yield* Effect.logWarning("MCP reconnect failed", { server: name, error, failures: s.retry[name].failures })
+      return yield* Effect.fail(new Error(`MCP server "${name}" lost its connection and could not reconnect: ${error}`))
+    })
+
     const tools = Effect.fn("MCP.tools")(function* () {
       const result: Record<string, Tool> = {}
       const s = yield* InstanceState.get(state)
@@ -632,8 +741,12 @@ export const layer = Layer.effect(
       const config = cfg.mcp ?? {}
       const defaultTimeout = cfg.experimental?.mcp_timeout
 
-      for (const [clientName, client] of Object.entries(s.clients)) {
-        if (s.status[clientName]?.status !== "connected") continue
+      const bridge = yield* EffectBridge.make()
+      const names = new Set([...Object.keys(s.clients), ...Object.keys(s.defs)])
+      for (const clientName of names) {
+        const connected = s.status[clientName]?.status === "connected" && s.clients[clientName] !== undefined
+        // 6 Dec (#62756): a dropped server keeps its tools (failed or needs a sign-in, never disabled)
+        if (!connected && !kept(s, clientName)) continue
         const mcpConfig = config[clientName]
         const listed = s.defs[clientName]
         if (!listed) {
@@ -641,6 +754,7 @@ export const layer = Layer.effect(
           continue
         }
         const timeout = requestTimeout(s, clientName, mcpConfig, defaultTimeout)
+        const client = clientFor(s, clientName, bridge)
         for (const mcpTool of listed) {
           const key = McpCatalog.sanitize(clientName) + "_" + McpCatalog.sanitize(mcpTool.name)
           result[key] = McpCatalog.convertTool(mcpTool, client, timeout)

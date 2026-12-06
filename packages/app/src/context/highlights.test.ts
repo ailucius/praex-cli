@@ -38,9 +38,9 @@ describe("release notes feed", () => {
   })
 
   test("a v prefix matches, and a damaged feed gives no notes", () => {
-    expect(titles(loadReleaseHighlights([{ version: "v0.1.44", notes: ["Tagged note"] }], "0.1.44", "0.1.43"))).toEqual([
-      "Tagged note",
-    ])
+    expect(titles(loadReleaseHighlights([{ version: "v0.1.44", notes: ["Tagged note"] }], "0.1.44", "0.1.43"))).toEqual(
+      ["Tagged note"],
+    )
     expect(loadReleaseHighlights({ not: "a feed" }, "0.1.44", "0.1.43")).toEqual([])
     expect(loadReleaseHighlights([], "0.1.44", "0.1.43")).toEqual([])
   })
