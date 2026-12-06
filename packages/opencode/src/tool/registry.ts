@@ -10,6 +10,7 @@ import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
 import { ReadTool } from "./read"
 import { TaskTool } from "./task"
+import { CancelTool } from "./cancel"
 import { Database } from "@opencode-ai/core/database/database"
 import { TodoWriteTool } from "./todo"
 import { WebFetchTool } from "./webfetch"
@@ -96,6 +97,7 @@ export const layer = Layer.effect(
 
     const invalid = yield* InvalidTool
     const task = yield* TaskTool
+    const canceltool = yield* CancelTool
     const read = yield* ReadTool
     const question = yield* QuestionTool
     const todo = yield* TodoWriteTool
@@ -212,6 +214,7 @@ export const layer = Layer.effect(
           write: Tool.init(writetool),
           memory: Tool.init(memorytool),
           task: Tool.init(task),
+          cancel: Tool.init(canceltool),
           fetch: Tool.init(webfetch),
           todo: Tool.init(todo),
           search: Tool.init(websearch),
@@ -235,6 +238,8 @@ export const layer = Layer.effect(
             tool.write,
             tool.memory,
             tool.task,
+            // 6 Dec: stops background subagents and background commands this session started
+            tool.cancel,
             tool.fetch,
             tool.todo,
             tool.search,

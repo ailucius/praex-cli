@@ -1,0 +1,5 @@
+Stop background work you started in this session:
+- a background subagent: its id is the one in the <task id="..."> tag of the task call that started it
+- a background command: its pid, from the shell call that started it
+
+Pass several ids at once. A stopped subagent sends no result and a stopped command sends no exit message: this call's result is the last word on them. Work started by another session cannot be stopped here.

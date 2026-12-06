@@ -627,9 +627,10 @@ export const ShellTool = Tool.define(
         command: params.command,
         cwd,
         env,
+        owner: ctx.sessionID,
         onExit: (exit) => {
-          // stopped with a signal: usually the agent's own kill, and it already knows
-          if (exit.signal || !ops) return
+          // stopped with a signal or the cancel tool: the agent's own doing, and it already knows
+          if (exit.signal || exit.stopped || !ops) return
           const text = [
             `<background_command pid="${started.pid}" state="exited" code="${exit.code}">`,
             `<description>${params.description}</description>`,
@@ -650,7 +651,7 @@ export const ShellTool = Tool.define(
         `Started in the background: ${params.description}`,
         `pid: ${started.pid}`,
         `log: ${started.log}`,
-        `Read the log to check on it. Stop it with: ${Background.stopHint(started.pid)}`,
+        `Read the log to check on it. Stop it with the cancel tool (id ${started.pid}) or: ${Background.stopHint(started.pid)}`,
         "You get a message when it exits on its own; do not wait for it with sleep.",
       ].join("\n")
       return {

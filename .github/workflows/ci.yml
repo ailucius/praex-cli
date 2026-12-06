@@ -62,9 +62,10 @@ jobs:
         run: bun test --timeout 30000 test/cli/help
 
       # 6 Dec: MCP client tests (~12 s). They were not in CI, so a change that broke two of them passed here.
-      - name: CLI MCP tests
+      # Also the cancel tool and the background commands it stops (~5 s).
+      - name: CLI MCP and background work tests
         working-directory: packages/opencode
-        run: bun test --timeout 30000 test/mcp
+        run: bun test --timeout 30000 test/mcp test/tool/cancel.test.ts test/tool/shell-background.test.ts
 
       - name: TUI unit tests
         working-directory: packages/tui

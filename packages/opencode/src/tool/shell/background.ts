@@ -3,7 +3,7 @@
 // background=true starts the command detached, sends its output to a log file and returns at once. When the command
 // exits on its own the session gets a message with the exit code and the last lines of output (a command stopped with
 // a signal, usually by the agent itself, is not reported). Commands still running when Praex exits are stopped.
-import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process"
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { Shell } from "@opencode-ai/core/shell"
@@ -11,9 +11,12 @@ import { TRUNCATION_DIR } from "../truncation-dir"
 import { ToolID } from "../schema"
 import * as Oom from "./oom"
 
-export type Exit = { code: number | null; signal: NodeJS.Signals | null; tail: string }
+// stopped: ended by stop() (the cancel tool); like a signal exit, the caller does not report it
+export type Exit = { code: number | null; signal: NodeJS.Signals | null; tail: string; stopped?: boolean }
 
-const running = new Map<number, ChildProcess>()
+// 6 Dec: owner = the session that started the command, so the cancel tool stops only that session's commands
+type Running = { child: ChildProcess; owner?: string; stopped?: boolean }
+const running = new Map<number, Running>()
 let hooked = false
 
 // The tool-output folder: reading it needs no approval (agent.ts allows Truncate.GLOB) and old files are cleaned up there.
@@ -44,14 +47,30 @@ export function tail(file: string, lines = 20, maxBytes = 8000): string {
 export const stopHint = (pid: number) =>
   process.platform === "win32" ? `taskkill /PID ${pid} /T /F` : `kill -- -${pid}`
 
+function kill(pid: number, child: ChildProcess) {
+  try {
+    if (process.platform === "win32") child.kill()
+    else process.kill(-pid, "SIGTERM")
+  } catch {}
+}
+
 export function stopAll() {
-  for (const [pid, child] of running) {
-    try {
-      if (process.platform === "win32") child.kill()
-      else process.kill(-pid, "SIGTERM")
-    } catch {}
-  }
+  for (const [pid, entry] of running) kill(pid, entry.child)
   running.clear()
+}
+
+// 6 Dec (cancel tool): stop one command, only if `owner` started it and it still runs. Its exit is marked stopped.
+export function stop(pid: number, owner: string): boolean {
+  const entry = running.get(pid)
+  if (!entry || entry.owner !== owner || entry.stopped) return false
+  entry.stopped = true
+  // Windows: child.kill() stops only the shell; taskkill /T takes what it started too (the stop hint's command)
+  if (process.platform === "win32") {
+    const r = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
+    if (r.status === 0) return true
+  }
+  kill(pid, entry.child)
+  return true
 }
 
 export const runningCount = () => running.size
@@ -61,6 +80,7 @@ export function start(input: {
   command: string
   cwd: string
   env: NodeJS.ProcessEnv
+  owner?: string
   onExit: (exit: Exit) => void
 }): { pid: number; log: string } {
   fs.mkdirSync(logDir(), { recursive: true })
@@ -83,14 +103,15 @@ export function start(input: {
   })
   const pid = child.pid
   if (!pid) throw new Error(`Could not start the command in the background (${input.shell})`)
-  running.set(pid, child)
+  const entry: Running = { child, owner: input.owner }
+  running.set(pid, entry)
   if (!hooked) {
     hooked = true
     process.once("exit", stopAll)
   }
   child.once("exit", (code, signal) => {
     running.delete(pid)
-    input.onExit({ code, signal, tail: tail(log) })
+    input.onExit({ code, signal, tail: tail(log), ...(entry.stopped ? { stopped: true } : {}) })
   })
   child.unref()
   return { pid, log }
