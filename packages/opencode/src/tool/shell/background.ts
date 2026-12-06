@@ -47,10 +47,10 @@ export function tail(file: string, lines = 20, maxBytes = 8000): string {
 export const stopHint = (pid: number) =>
   process.platform === "win32" ? `taskkill /PID ${pid} /T /F` : `kill -- -${pid}`
 
-function kill(pid: number, child: ChildProcess) {
+function kill(pid: number, child: ChildProcess, signal: NodeJS.Signals = "SIGTERM") {
   try {
     if (process.platform === "win32") child.kill()
-    else process.kill(-pid, "SIGTERM")
+    else process.kill(-pid, signal)
   } catch {}
 }
 
@@ -60,17 +60,35 @@ export function stopAll() {
 }
 
 // 6 Dec (cancel tool): stop one command, only if `owner` started it and it still runs. Its exit is marked stopped.
-export function stop(pid: number, owner: string): boolean {
+// SIGTERM first; a command that ignores it gets SIGKILL after graceMs, or at once when it is stopped again, so
+// "Cancelled" stays true.
+export function stop(pid: number, owner: string, graceMs = 3000): boolean {
   const entry = running.get(pid)
-  if (!entry || entry.owner !== owner || entry.stopped) return false
+  if (!entry || entry.owner !== owner) return false
+  // it already exited and the exit event is on its way: let it report like any exit
+  if (entry.child.exitCode !== null || entry.child.signalCode !== null) return false
+  if (entry.stopped) {
+    kill(pid, entry.child, "SIGKILL")
+    return true
+  }
   entry.stopped = true
-  // Windows: child.kill() stops only the shell; taskkill /T takes what it started too (the stop hint's command)
+  // Windows: child.kill() stops only the shell; taskkill /T /F takes what it started too (the stop hint's command)
   if (process.platform === "win32") {
     const r = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
     if (r.status === 0) return true
   }
   kill(pid, entry.child)
+  setTimeout(() => {
+    if (running.get(pid) === entry) kill(pid, entry.child, "SIGKILL")
+  }, graceMs).unref()
   return true
+}
+
+// Stop every command `owner` started: used when a subagent is cancelled, so its commands do not outlive it.
+export function stopOwned(owner: string): number {
+  let count = 0
+  for (const [pid, entry] of running) if (entry.owner === owner && stop(pid, owner)) count++
+  return count
 }
 
 export const runningCount = () => running.size

@@ -1,6 +1,6 @@
 // 6 Dec: the cancel tool (src/tool/cancel.ts, upstream #68207 ported). It stops background subagents and background
 // commands, and only those the calling session started.
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import os from "os"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
@@ -230,7 +230,100 @@ describe("tool.cancel", () => {
   )
 })
 
+describe("tool.cancel: review fixes", () => {
+  background.instance("positive control: a background subagent that finishes does report to the parent", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const toParent: SessionPrompt.PromptInput[] = []
+      const ops: TaskPromptOps = {
+        ...stubOps(),
+        prompt: (input) => {
+          if (input.sessionID === chat.id) toParent.push(input)
+          return Effect.succeed(reply(input, "finished work"))
+        },
+      }
+      const id = yield* startBackground(ctxFor(chat.id, assistant.id, ops))
+      expect((yield* jobs.wait({ id, timeout: 1_000 })).info?.status).toBe("completed")
+      for (let i = 0; i < 50 && toParent.length === 0; i++) yield* Effect.sleep("20 millis")
+      // the same capture that stays empty after a cancel fills here, so that check means something
+      expect(toParent.length).toBe(1)
+    }),
+  )
+
+  background.instance("a running job the caller is still waiting on (not background) is not found", () =>
+    Effect.gen(function* () {
+      const jobs = yield* BackgroundJob.Service
+      const { chat, assistant } = yield* seed()
+      const id = "ses_foreground_test"
+      yield* jobs.start({ id, type: "task", metadata: { parentSessionId: chat.id }, run: Effect.never })
+      const result = yield* cancel([id], ctxFor(chat.id, assistant.id))
+      expect(result.output).toBe(`No running background work with id ${id}.`)
+      expect((yield* jobs.get(id))?.status).toBe("running")
+      yield* jobs.cancel(id)
+    }),
+  )
+
+  if (process.platform !== "win32")
+    background.instance("cancelling a subagent also stops the background commands it started", () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const held = heldOps(chat.id)
+        const ctx = ctxFor(chat.id, assistant.id, held.ops)
+        const id = yield* startBackground(ctx)
+        let exit: Background.Exit | undefined
+        Background.start({
+          shell: "/bin/sh",
+          command: "sleep 30",
+          cwd: os.tmpdir(),
+          env: process.env,
+          owner: id,
+          onExit: (e) => (exit = e),
+        })
+        expect((yield* cancel([id], ctx)).output).toBe(`Cancelled ${id}.`)
+        for (let i = 0; i < 100 && !exit; i++) yield* Effect.sleep("20 millis")
+        expect(exit?.stopped).toBe(true)
+      }),
+    )
+})
+
 describe.if(process.platform !== "win32")("tool.cancel: background commands", () => {
+  test("a command that ignores SIGTERM gets SIGKILL after the grace time, and a second stop kills at once", async () => {
+    const waitExit = (get: () => Background.Exit | undefined, ms: number) =>
+      new Promise<Background.Exit | undefined>((resolve) => {
+        const t0 = Date.now()
+        const tick = () => (get() || Date.now() - t0 > ms ? resolve(get()) : setTimeout(tick, 20))
+        tick()
+      })
+    const stubborn = (onExit: (e: Background.Exit) => void) =>
+      Background.start({
+        shell: "/bin/sh",
+        command: "trap '' TERM; sleep 30",
+        cwd: os.tmpdir(),
+        env: process.env,
+        owner: "ses_owner",
+        onExit,
+      })
+
+    let first: Background.Exit | undefined
+    const a = stubborn((e) => (first = e))
+    await new Promise((r) => setTimeout(r, 150)) // let the shell set its trap
+    expect(Background.stop(a.pid, "ses_owner", 400)).toBe(true)
+    expect(await waitExit(() => first, 200)).toBeUndefined() // SIGTERM ignored
+    const done = await waitExit(() => first, 2000)
+    expect(done?.signal).toBe("SIGKILL")
+    expect(done?.stopped).toBe(true)
+
+    let second: Background.Exit | undefined
+    const b = stubborn((e) => (second = e))
+    await new Promise((r) => setTimeout(r, 150))
+    expect(Background.stop(b.pid, "ses_owner", 60_000)).toBe(true)
+    expect(Background.stop(b.pid, "ses_owner", 60_000)).toBe(true) // stopped again: SIGKILL now
+    const killed = await waitExit(() => second, 2000)
+    expect(killed?.signal).toBe("SIGKILL")
+    expect(killed?.stopped).toBe(true)
+  })
+
   background.instance("stops only the calling session's command, and its exit is marked stopped", () =>
     Effect.gen(function* () {
       const owner = yield* seed("Owner")
