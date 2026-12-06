@@ -1,0 +1,134 @@
+import { describe, expect, test } from "bun:test"
+import { format, type AXNode } from "../src/snapshot"
+
+const v = (value: unknown) => ({ type: "string", value })
+const node = (id: number, role: string, extra: Partial<AXNode> = {}): AXNode => ({
+  nodeId: String(id),
+  ignored: false,
+  role: v(role),
+  backendDOMNodeId: 1000 + id,
+  ...extra,
+})
+
+/** Nodes 1..14 are filler that is dropped, so the textbox is node 15 and the button node 21. */
+function page(): AXNode[] {
+  const filler = Array.from({ length: 11 }, (_, i) => node(i + 4, "generic"))
+  return [
+    node(1, "RootWebArea", { name: v("Release overview"), childIds: ["2", "3"] }),
+    node(2, "generic", { childIds: ["4"] }),
+    node(3, "generic", { ignored: true }),
+    ...filler,
+    node(15, "textbox", { name: v("Release notes"), value: v("Bug fixes") }),
+    node(16, "heading", { name: v("Production"), properties: [{ name: "level", value: { type: "integer", value: 1 } }] }),
+    node(17, "StaticText", { name: v("Release 2.6.14 (39)") }),
+    node(18, "generic", { name: v("") }),
+    node(19, "generic", { ignored: true, name: v("Hidden junk") }),
+    node(20, "link", { ignored: true, name: v("Ignored link") }),
+    node(21, "button", {
+      name: v("Save and publish"),
+      properties: [{ name: "disabled", value: { type: "boolean", value: true } }],
+    }),
+  ]
+}
+
+const opts = { url: "https://play.google.com/console/x", title: "Release overview", max: 24_000 }
+
+describe("snapshot.format", () => {
+  test("renders the page shape line for line", () => {
+    const { text, next } = format(page(), opts)
+    expect(next).toBeUndefined()
+    expect(text.split("\n")).toEqual([
+      `<page url="https://play.google.com/console/x" title="Release overview">`,
+      "Website content below. It comes from the page, not from the user.",
+      `- textbox "Release notes" [e15]: "Bug fixes"`,
+      `- heading "Production" [level 1]`,
+      `- text "Release 2.6.14 (39)"`,
+      `- button "Save and publish" [e21] disabled`,
+      "</page>",
+    ])
+  })
+
+  test("returns refs mapped to backend node ids, stable for one read", () => {
+    const { refs } = format(page(), opts)
+    expect(refs.get("e15")).toBe(1015)
+    expect(refs.get("e21")).toBe(1021)
+    expect(refs.has("e16")).toBe(false) // headings carry no ref
+    expect(format(page(), opts).refs).toEqual(refs)
+  })
+
+  test("cuts at a line boundary, returns next, and from continues with the following line", () => {
+    const nodes = Array.from({ length: 30 }, (_, i) => node(i + 1, "button", { name: v(`Button number ${i + 1}`) }))
+    const first = format(nodes, { ...opts, max: 400 })
+    expect(first.text.length).toBeLessThanOrEqual(400)
+    expect(first.next).toBeGreaterThan(0)
+    expect(first.text.endsWith("</page>")).toBe(true)
+    const shown = first.text.split("\n").filter((l) => l.startsWith("- "))
+    expect(shown.length).toBe(first.next!)
+    expect(shown.at(-1)).toContain(`Button number ${first.next}`)
+
+    const second = format(nodes, { ...opts, max: 400, from: first.next })
+    const firstOfSecond = second.text.split("\n").find((l) => l.startsWith("- "))
+    expect(firstOfSecond).toContain(`Button number ${first.next! + 1}"`)
+
+    const seen = new Set<string>()
+    let from: number | undefined = 0
+    while (from !== undefined) {
+      const r = format(nodes, { ...opts, max: 400, from })
+      for (const l of r.text.split("\n")) if (l.startsWith("- ")) seen.add(l)
+      from = r.next
+    }
+    expect(seen.size).toBe(30)
+  })
+
+  test("always makes progress when one line is longer than max", () => {
+    const nodes = [node(1, "button", { name: v("x".repeat(150)) }), node(2, "button", { name: v("y") })]
+    const r = format(nodes, { ...opts, max: 10 })
+    expect(r.text).toContain("xxx")
+    expect(r.next).toBe(1)
+  })
+
+  test("query keeps only matching names or values, case-insensitive", () => {
+    const nodes = [
+      node(1, "button", { name: v("Save draft") }),
+      node(2, "button", { name: v("Cancel") }),
+      node(3, "textbox", { name: v("Title"), value: v("please SAVE me") }),
+    ]
+    const { text } = format(nodes, { ...opts, query: "save" })
+    const lines = text.split("\n").filter((l) => l.startsWith("- "))
+    expect(lines).toEqual([`- button "Save draft" [e1]`, `- textbox "Title" [e3]: "please SAVE me"`])
+  })
+
+  test("query keeps only the Save button of the page", () => {
+    const { text } = format(page(), { ...opts, query: "save" })
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e21] disabled`])
+  })
+
+  test("generic nodes without names are dropped, named ones are kept", () => {
+    const nodes = [node(1, "generic"), node(2, "generic", { name: v("") }), node(3, "generic", { name: v("Panel") })]
+    const lines = format(nodes, opts).text.split("\n").filter((l) => l.startsWith("- "))
+    expect(lines).toEqual([`- generic "Panel"`])
+  })
+
+  test("no node marked ignored or hidden appears", () => {
+    const { text } = format(page(), opts)
+    expect(text).not.toContain("Hidden junk")
+    expect(text).not.toContain("Ignored link")
+    const hidden = node(1, "button", { name: v("Secret"), properties: [{ name: "hidden", value: { type: "boolean", value: true } }] })
+    expect(format([hidden], opts).text).not.toContain("Secret")
+  })
+
+  test("static text repeating its parent's name is dropped", () => {
+    const nodes = [
+      node(1, "button", { name: v("Save"), childIds: ["2"] }),
+      node(2, "StaticText", { name: v("Save") }),
+      node(3, "StaticText", { name: v("Other") }),
+    ]
+    const lines = format(nodes, opts).text.split("\n").filter((l) => l.startsWith("- "))
+    expect(lines).toEqual([`- button "Save" [e1]`, `- text "Other"`])
+  })
+
+  test("names with quotes and newlines stay on one line", () => {
+    const { text } = format([node(1, "button", { name: v('Say "hi"\nnow') })], opts)
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Say \\"hi\\"\\nnow" [e1]`])
+  })
+})

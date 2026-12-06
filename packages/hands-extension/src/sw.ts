@@ -1,5 +1,6 @@
 import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
-import { loadState, sessions } from "./state"
+import { loadState } from "./state"
+import * as tabs from "./tabs"
 
 const HOST = "com.praex.hands"
 const RECONNECT_ALARM = "hands-reconnect"
@@ -17,18 +18,15 @@ const extensionVersion = () => chrome.runtime.getManifest().version
 /** One entry per protocol method. Later tasks replace the stubs. */
 export const handlers: Record<Method, Handler> = {
   hello: async () => ({ version: PROTOCOL_VERSION, extension: extensionVersion() }),
-  "session.release": async (req) => {
-    sessions.delete(req.session)
-    return undefined
-  },
-  "tabs.list": notYet("tabs.list"),
-  "tabs.open": notYet("tabs.open"),
-  "tabs.close": notYet("tabs.close"),
-  "tabs.select": notYet("tabs.select"),
-  navigate: notYet("navigate"),
-  read: notYet("read"),
-  scroll: notYet("scroll"),
-  screenshot: notYet("screenshot"),
+  "session.release": tabs.release,
+  "tabs.list": tabs.tabsList,
+  "tabs.open": tabs.tabsOpen,
+  "tabs.close": tabs.tabsClose,
+  "tabs.select": tabs.tabsSelect,
+  navigate: tabs.navigate,
+  read: tabs.read,
+  scroll: tabs.scroll,
+  screenshot: tabs.screenshot,
   inspect: notYet("inspect"),
   click: notYet("click"),
   type: notYet("type"),
@@ -92,6 +90,11 @@ function connect() {
   })
   p.postMessage({ method: "hello", params: { version: PROTOCOL_VERSION, extension: extensionVersion() } })
 }
+
+chrome.tabs.onRemoved.addListener((tabId) => tabs.onTabRemoved(tabId, emit))
+chrome.debugger.onDetach.addListener((source) => {
+  if (source.tabId !== undefined) tabs.onDebuggerDetached(source.tabId)
+})
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) connect()

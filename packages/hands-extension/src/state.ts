@@ -1,4 +1,12 @@
-export type SessionState = { tabs: Set<number>; groupId?: number; origins: Set<string> }
+export type SessionState = {
+  tabs: Set<number>
+  groupId?: number
+  origins: Set<string>
+  /** The tab the agent last selected or opened. */
+  selected?: number
+  /** Per tab: ref id to backendDOMNodeId from the last read of that tab. */
+  refs: Map<number, Map<string, number>>
+}
 
 /** Per praex session state, keyed by session id. Dropped when the host reports the session is gone. */
 export const sessions = new Map<string, SessionState>()
@@ -6,7 +14,7 @@ export const sessions = new Map<string, SessionState>()
 export function session(id: string): SessionState {
   let s = sessions.get(id)
   if (!s) {
-    s = { tabs: new Set(), origins: new Set() }
+    s = { tabs: new Set(), origins: new Set(), refs: new Map() }
     sessions.set(id, s)
   }
   return s
