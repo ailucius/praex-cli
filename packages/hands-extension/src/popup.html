@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Praex</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Praex</h1>
+      <span id="version"></span>
+    </header>
+    <main>
+      <section id="link">
+        <p id="connection"></p>
+        <p id="hint" hidden></p>
+        <p id="install" hidden>Run <code>praex hands install</code> <button id="copy" class="text" type="button">Copy</button></p>
+        <button id="retry" class="text" type="button" hidden>Try again</button>
+      </section>
+      <section id="sessions" aria-label="Sessions">
+        <ul id="list"></ul>
+      </section>
+      <section id="share">
+        <label id="pick" hidden>Session <select id="session"></select></label>
+        <button id="primary" class="primary" type="button"></button>
+        <p id="note" class="quiet"></p>
+      </section>
+      <p id="error" role="alert" hidden></p>
+    </main>
+    <footer>
+      <button id="control" class="outline" type="button"></button>
+    </footer>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

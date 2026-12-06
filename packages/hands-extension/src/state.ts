@@ -1,4 +1,8 @@
 export type SessionState = {
+  /** The praex session title, sent by the client on the session's first call. */
+  title?: string
+  /** When the session last made a call, so the popup can default to the most recent one. */
+  touched: number
   tabs: Set<number>
   groupId?: number
   origins: Set<string>
@@ -14,7 +18,7 @@ export const sessions = new Map<string, SessionState>()
 export function session(id: string): SessionState {
   let s = sessions.get(id)
   if (!s) {
-    s = { tabs: new Set(), origins: new Set(), refs: new Map() }
+    s = { touched: Date.now(), tabs: new Set(), origins: new Set(), refs: new Map() }
     sessions.set(id, s)
   }
   return s

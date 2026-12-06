@@ -1,6 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
-import { session, sessions, type SessionState } from "./state"
+import { message as errorText } from "../../opencode/src/hands/errors"
+import { session, sessions, state, type SessionState } from "./state"
 import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, takeRefusal } from "./navigation"
 
 export const READ_CAP = 24_000
@@ -22,7 +23,7 @@ export function owned(req: Request): { s: SessionState; tabId: number } {
   return { s, tabId }
 }
 
-function forget(s: SessionState, tabId: number) {
+export function forget(s: SessionState, tabId: number) {
   s.tabs.delete(tabId)
   s.refs.delete(tabId)
   if (s.selected === tabId) s.selected = [...s.tabs].at(-1)
@@ -32,6 +33,10 @@ function forget(s: SessionState, tabId: number) {
 export const onAttach: ((tabId: number) => Promise<void>)[] = []
 
 export async function attach(tabId: number): Promise<void> {
+  // Work that was running when the user stopped must not put the debugger back on a tab.
+  if (state.stopped) throw fail("stopped", errorText("stopped"))
+  // Nor onto a tab the user took back: work still running for a session must not re-attach a tab it no longer owns.
+  if (![...sessions.values()].some((s) => s.tabs.has(tabId))) throw tabClosed()
   if (attached.has(tabId)) return
   let pending = attaching.get(tabId)
   if (!pending) {
@@ -69,9 +74,16 @@ export async function cdp<T = any>(tabId: number, method: string, params?: objec
   }
 }
 
-async function detach(tabId: number) {
+export async function detach(tabId: number) {
   attached.delete(tabId)
   await chrome.debugger.detach({ tabId }).catch(() => {}) // not attached, or the tab is gone
+}
+
+/** Detaches every tab this worker is attached to, and every tab of a session (a restarted worker lost its own list). */
+export async function detachAll() {
+  const ids = new Set(attached)
+  for (const s of sessions.values()) for (const id of s.tabs) ids.add(id)
+  await Promise.all([...ids].map(detach))
 }
 
 /** Waits for a load that `start` triggers, at most SETTLE_MS. */
