@@ -449,6 +449,32 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
     120_000,
   )
 
+  it.instance(
+    "a new session tab opens in the focused normal window, not the first one in the list",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const { call, done } = raw("ses_focused_window", async () => true)
+        let second = -1
+        try {
+          yield* Effect.promise(async () => {
+            second = (await worker(`chrome.windows.create({ focused: true, type: "normal", url: "about:blank" }).then((w) => w.id)`)) as number
+            const focused = (await worker(`chrome.windows.getLastFocused({ windowTypes: ["normal"] }).then((w) => w.id)`)) as number
+            expect(focused).toBe(second) // the premise: focus really moved, otherwise this test proves nothing
+            await call("origins.allow", { origin: a.origin })
+            const tab = await call<{ tabId: number }>("tabs.open", { url: page("long") })
+            const windowId = (await worker(`chrome.tabs.get(${tab.tabId}).then((t) => t.windowId)`)) as number
+            expect(windowId).toBe(second)
+          })
+        } finally {
+          if (second > -1) yield* Effect.promise(() => worker(`chrome.windows.remove(${second}).then(() => true)`).catch(() => undefined))
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    120_000,
+  )
+
   // Site b gets a service worker that answers navigations from its cache, visited in a scratch tab outside any session.
   // Then a session tab on site a follows a link to b (not approved in that session).
   it.instance(

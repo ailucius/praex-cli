@@ -164,7 +164,9 @@ export const tabsOpen = async (req: Request) => {
   // as any later navigation, so a site the session has not used is asked about before its page loads.
   const tabId = await creatingOwnTab(async () => {
     // Not in whatever window is current: after a popup-type window opens, that is a window tabs cannot be grouped in.
-    const [normal] = await chrome.windows.getAll({ windowTypes: ["normal"] })
+    // The user's current normal window; the first normal window only when that lookup fails or finds none.
+    const current = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined)
+    const normal = current?.type === "normal" ? current : (await chrome.windows.getAll({ windowTypes: ["normal"] }))[0]
     const tab = await chrome.tabs.create({ url: "about:blank", active: false, ...(normal?.id === undefined ? {} : { windowId: normal.id }) })
     s.tabs.add(tab.id!)
     return tab.id!
