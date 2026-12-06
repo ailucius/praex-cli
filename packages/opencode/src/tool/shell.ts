@@ -80,11 +80,6 @@ type Scan = {
   always: Set<string>
 }
 
-type Chunk = {
-  text: string
-  size: number
-}
-
 const resolveWasm = (asset: string) => {
   if (asset.startsWith("file://")) return fileURLToPath(asset)
   if (asset.startsWith("/") || /^[a-z]:/i.test(asset)) return asset
@@ -224,38 +219,6 @@ function pathArgs(list: Part[], ps: boolean, cmd = false) {
 function preview(text: string) {
   if (text.length <= MAX_METADATA_LENGTH) return text
   return "...\n\n" + text.slice(-MAX_METADATA_LENGTH)
-}
-
-function tail(text: string, maxLines: number, maxBytes: number) {
-  const lines = text.split("\n")
-  if (lines.length <= maxLines && Buffer.byteLength(text, "utf-8") <= maxBytes) {
-    return {
-      text,
-      cut: false,
-    }
-  }
-
-  const out: string[] = []
-  let bytes = 0
-  for (let i = lines.length - 1; i >= 0 && out.length < maxLines; i--) {
-    const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
-    if (bytes + size > maxBytes) {
-      if (out.length === 0) {
-        const buf = Buffer.from(lines[i], "utf-8")
-        let start = buf.length - maxBytes
-        if (start < 0) start = 0
-        while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
-        out.unshift(buf.subarray(start).toString("utf-8"))
-      }
-      break
-    }
-    out.unshift(lines[i])
-    bytes += size
-  }
-  return {
-    text: out.join("\n"),
-    cut: true,
-  }
 }
 
 const parse = Effect.fn("ShellTool.parse")(function* (command: string, ps: boolean) {
@@ -449,14 +412,11 @@ export const ShellTool = Tool.define(
       ctx: Tool.Context,
     ) {
       const limits = yield* trunc.limits()
-      const keep = limits.maxBytes * 2
+      const out = Truncate.collector(limits.maxLines, limits.maxBytes)
       let full = ""
       let last = ""
-      const list: Chunk[] = []
-      let used = 0
       let file = ""
       let sink: ReturnType<typeof createWriteStream> | undefined
-      let cut = false
       let expired = false
       let aborted = false
 
@@ -499,16 +459,7 @@ export const ShellTool = Tool.define(
 
           yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
-              const size = Buffer.byteLength(chunk, "utf-8")
-              list.push({ text: chunk, size })
-              used += size
-              while (used > keep && list.length > 1) {
-                const item = list.shift()
-                if (!item) break
-                used -= item.size
-                cut = true
-              }
-
+              out.push(chunk)
               last = preview(last + chunk)
 
               if (file) {
@@ -520,7 +471,6 @@ export const ShellTool = Tool.define(
                     Effect.andThen((next) =>
                       Effect.sync(() => {
                         file = next
-                        cut = true
                         sink = createWriteStream(next, { flags: "a" })
                         full = ""
                       }),
@@ -581,20 +531,16 @@ export const ShellTool = Tool.define(
         )
       }
       if (aborted) meta.push("User aborted the command")
-      const raw = list.map((item) => item.text).join("")
-      if (!aborted && !expired && Oom.killed(code, raw)) meta.push(Oom.KILLED_HINT)
-      const end = tail(raw, limits.maxLines, limits.maxBytes)
-      if (end.cut) cut = true
-      if (!file && end.cut) {
-        file = yield* trunc.write(raw)
-      }
+      const kept = out.done()
+      // A kill message is printed last, so look at the end of the output (all of it when nothing was cut).
+      if (!aborted && !expired && Oom.killed(code, kept.cut ? kept.tail : kept.head)) meta.push(Oom.KILLED_HINT)
+      // Without a file yet, the whole output is still in `full` (it is only dropped once the file exists).
+      if (!file && kept.cut) file = yield* trunc.write(full)
 
-      let output = end.text
+      let output = kept.cut
+        ? `${kept.head}\n\n${Truncate.marker(kept)}\n\nFull output saved to: ${file}\n\n${kept.tail}`
+        : kept.head
       if (!output) output = "(no output)"
-
-      if (cut && file) {
-        output = `...output truncated...\n\nFull output saved to: ${file}\n\n` + output
-      }
 
       if (meta.length > 0) {
         output += "\n\n<shell_metadata>\n" + meta.join("\n") + "\n</shell_metadata>"
@@ -605,8 +551,8 @@ export const ShellTool = Tool.define(
           output: last || preview(output),
           exit: code,
           description: input.description,
-          truncated: cut,
-          ...(cut && file ? { outputPath: file } : {}),
+          truncated: kept.cut,
+          ...(kept.cut ? { outputPath: file } : {}),
         },
         output,
       }

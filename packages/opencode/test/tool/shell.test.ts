@@ -1268,7 +1268,7 @@ describe("tool.shell truncation", () => {
           description: "Generate lines exceeding limit",
         })
         mustTruncate(result)
-        expect(result.output).toMatch(/\.\.\.output truncated\.\.\./)
+        expect(result.output).toMatch(/\.\.\.\d+ lines truncated \(full output: /)
         expect(result.output).toMatch(/Full output saved to:\s+\S+/)
       }),
     ),
@@ -1284,8 +1284,50 @@ describe("tool.shell truncation", () => {
           description: "Generate bytes exceeding limit",
         })
         mustTruncate(result)
-        expect(result.output).toMatch(/\.\.\.output truncated\.\.\./)
+        expect(result.output).toMatch(/\.\.\.\d+ bytes truncated \(full output: 1 line, /)
         expect(result.output).toMatch(/Full output saved to:\s+\S+/)
+      }),
+    ),
+  )
+
+  it.live("keeps the first and the last lines of long output", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const code =
+          "const n=Number(Bun.argv[1]);const nl=String.fromCharCode(10);const out=[`START-MARK`];for(let i=1;i<=n;i++)out.push(String(i));out.push(`END-MARK`);console.log(out.join(nl))"
+        const text = `${bin} -e ${evalarg(code)} ${Truncate.MAX_LINES + 500}`
+        const result = yield* run({
+          command: PS.has(sh()) ? `& ${text}` : text,
+          description: "Print marks around long output",
+        })
+        mustTruncate(result)
+        const marker = result.output.match(/\.\.\.\d+ lines truncated \(full output: /)
+        expect(marker).toBeTruthy()
+        expect(result.output).toContain("Full output saved to:")
+        const at = result.output.indexOf(marker![0])
+        expect(result.output.indexOf("START-MARK")).toBeGreaterThanOrEqual(0)
+        expect(result.output.indexOf("START-MARK")).toBeLessThan(at)
+        expect(result.output.indexOf("END-MARK")).toBeGreaterThan(at)
+      }),
+    ),
+  )
+
+  it.live("bounds output larger than three times the byte limit and keeps both ends", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const code =
+          "const n=Number(Bun.argv[1]);process.stdout.write(`FIRST-BYTES`+String.fromCharCode(97).repeat(n)+`LAST-BYTES`)"
+        const text = `${bin} -e ${evalarg(code)} ${Truncate.MAX_BYTES * 3 + 5000}`
+        const result = yield* run({
+          command: PS.has(sh()) ? `& ${text}` : text,
+          description: "Print more than three times the byte limit",
+        })
+        mustTruncate(result)
+        expect(result.output).toContain("FIRST-BYTES")
+        expect(result.output).toContain("LAST-BYTES")
+        expect(Buffer.byteLength(result.output)).toBeLessThan(Truncate.MAX_BYTES + 2000)
       }),
     ),
   )
