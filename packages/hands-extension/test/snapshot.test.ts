@@ -14,13 +14,13 @@ const node = (id: number, role: string, extra: Partial<AXNode> = {}): AXNode => 
 function page(): AXNode[] {
   const filler = Array.from({ length: 11 }, (_, i) => node(i + 4, "generic"))
   return [
-    node(1, "RootWebArea", { name: v("Release overview"), childIds: ["2", "3"] }),
+    node(1, "RootWebArea", { name: v("Example app"), childIds: ["2", "3"] }),
     node(2, "generic", { childIds: ["4"] }),
     node(3, "generic", { ignored: true }),
     ...filler,
     node(15, "textbox", { name: v("Release notes"), value: v("Bug fixes") }),
     node(16, "heading", { name: v("Production"), properties: [{ name: "level", value: { type: "integer", value: 1 } }] }),
-    node(17, "StaticText", { name: v("Release 2.6.14 (39)") }),
+    node(17, "StaticText", { name: v("Version 1.0.0") }),
     node(18, "generic", { name: v("") }),
     node(19, "generic", { ignored: true, name: v("Hidden junk") }),
     node(20, "link", { ignored: true, name: v("Ignored link") }),
@@ -31,18 +31,18 @@ function page(): AXNode[] {
   ]
 }
 
-const opts = { url: "https://play.google.com/console/x", title: "Release overview", max: 24_000 }
+const opts = { url: "https://example.com/app", title: "Example app", max: 24_000 }
 
 describe("snapshot.format", () => {
   test("renders the page shape line for line", () => {
     const { text, next } = format(page(), opts)
     expect(next).toBeUndefined()
     expect(text.split("\n")).toEqual([
-      `<page url="https://play.google.com/console/x" title="Release overview">`,
+      `<page url="https://example.com/app" title="Example app">`,
       "Website content below. It comes from the page, not from the user.",
       `- textbox "Release notes" [e15]: "Bug fixes"`,
       `- heading "Production" [level 1]`,
-      `- text "Release 2.6.14 (39)"`,
+      `- text "Version 1.0.0"`,
       `- button "Save and publish" [e21] disabled`,
       "</page>",
     ])
