@@ -1,10 +1,13 @@
 import net from "node:net"
-import { HandsError } from "./errors"
-import { socketPath } from "./path"
+import { HandsError, TOO_LARGE } from "./errors"
+import { socketPath, verifySocketDir } from "./path"
 import { LineDecoder, PROTOCOL_VERSION, encodeLine, isFatal, type Event, type Method, type Response } from "./protocol"
 
 type Pending = { resolve: (value: any) => void; reject: (error: unknown) => void; done: () => void }
 type CallOptions = { signal?: AbortSignal; timeoutMs?: number; title?: string }
+
+/** The largest request this side sends, well under the browser's 1 MB limit for one message. */
+const MAX_REQUEST_BYTES = 256 * 1024
 
 const abortError = () => Object.assign(new Error("The operation was aborted."), { name: "AbortError" })
 
@@ -43,6 +46,7 @@ export class HandsClient {
   static async connect(opts: { socket?: string; timeoutMs?: number } = {}): Promise<HandsClient> {
     const file = opts.socket ?? socketPath()
     const timeoutMs = opts.timeoutMs ?? 2000
+    verifySocketDir(file)
     const socket = await new Promise<net.Socket>((resolve, reject) => {
       const s = net.connect(file)
       const timer = setTimeout(() => fail(new HandsError("timeout")), timeoutMs)
@@ -88,6 +92,10 @@ export class HandsClient {
     if (this.closed) return Promise.reject(new HandsError("not_running"))
     if (opts.signal?.aborted) return Promise.reject(opts.signal.reason ?? abortError())
     const id = ++this.nextId
+    const req = { id, session, method, params, ...(opts.title === undefined ? {} : { title: opts.title }) }
+    const line = encodeLine(req)
+    // The browser takes at most 1 MB per message from the host; refusing here keeps the connection usable.
+    if (Buffer.byteLength(line) > MAX_REQUEST_BYTES) return Promise.reject(new HandsError("failed", TOO_LARGE))
     return new Promise<T>((resolve, reject) => {
       const timer = opts.timeoutMs
         ? setTimeout(() => settle(() => reject(new HandsError("timeout"))), opts.timeoutMs)
@@ -106,8 +114,7 @@ export class HandsClient {
       this.pending.set(id, { resolve, reject, done })
       this.updateRef()
       opts.signal?.addEventListener("abort", onAbort, { once: true })
-      const req = { id, session, method, params, ...(opts.title === undefined ? {} : { title: opts.title }) }
-      this.socket.write(encodeLine(req), (error) => error && this.shutdown())
+      this.socket.write(line, (error) => error && this.shutdown())
     })
   }
 

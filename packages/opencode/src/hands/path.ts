@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { HandsError } from "./errors"
+import { HandsError, message } from "./errors"
 
 /**
  * Socket location. Linux and macOS: /tmp/praex-hands-<uid>/hands.sock.
@@ -20,6 +20,8 @@ export function socketPath(opts: { platform?: NodeJS.Platform; uid?: number; use
   return path.posix.join(opts.base ?? "/tmp", `praex-hands-${uid}`, "hands.sock")
 }
 
+const unsafe = (dir: string) => new HandsError("socket_unsafe", `${message("socket_unsafe")} Folder: ${dir}`)
+
 /** Takes the socket file path; creates its folder 0700 or verifies it is private to this user. */
 export function ensureSocketDir(file: string): void {
   if (process.platform === "win32") return
@@ -29,7 +31,21 @@ export function ensureSocketDir(file: string): void {
     fs.chmodSync(dir, 0o700)
   }
   const st = fs.lstatSync(dir)
-  if (!st.isDirectory() || st.uid !== process.getuid!() || (st.mode & 0o077) !== 0) {
-    throw new HandsError("socket_unsafe")
-  }
+  if (!st.isDirectory() || st.uid !== process.getuid!() || (st.mode & 0o077) !== 0) throw unsafe(dir)
+}
+
+/**
+ * The connecting side's check: the folder is a real folder (not a link), owned by this user and closed to everyone
+ * else, and the socket in it belongs to this user. It only looks: it never creates or changes anything. A folder or
+ * socket that does not exist is left to the connect, which then answers not_running.
+ */
+export function verifySocketDir(file: string): void {
+  if (process.platform === "win32") return
+  const dir = path.dirname(file)
+  const uid = process.getuid!()
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false })
+  if (!st) return
+  if (!st.isDirectory() || st.uid !== uid || (st.mode & 0o077) !== 0) throw unsafe(dir)
+  const sock = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (sock && sock.uid !== uid) throw unsafe(dir)
 }

@@ -4,7 +4,7 @@ import os from "node:os"
 import net from "node:net"
 import path from "node:path"
 import yargs from "yargs"
-import { HandsCommand, runStatus } from "../../../src/cli/cmd/hands"
+import { HandsCommand, installLines, runStatus, statusLines } from "../../../src/cli/cmd/hands"
 import { install, type RegistryWriter } from "../../../src/hands/install"
 
 const roots: string[] = []
@@ -103,6 +103,59 @@ describe("status output", () => {
     } finally {
       server.close()
     }
+  })
+
+  const twoSessions = {
+    connected: true,
+    version: "0.1.0",
+    sessions: [
+      { session: "ses_a", title: "Fix the login redirect", tabs: 2, tabIds: [4, 5] },
+      { session: "ses_b", tabs: 1, tabIds: [6] },
+    ],
+  }
+
+  test("a connected extension shows its version and one line per session", () => {
+    expect(statusLines(twoSessions)).toEqual([
+      "Browser extension: connected, version 0.1.0",
+      "Connected sessions: 2",
+      "  Fix the login redirect: 2 tabs",
+      "  ses_b: 1 tab",
+    ])
+    expect(statusLines({ version: "0.1.0", sessions: [] })).toEqual(["Browser extension: connected, version 0.1.0", "Connected sessions: none"])
+  })
+
+  test("status asks the extension for its state and prints it", async () => {
+    const dir = tmp()
+    const sock = path.join(dir, "hands.sock")
+    const server = net.createServer((socket) => {
+      let buffer = ""
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString()
+        for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+          const req = JSON.parse(buffer.slice(0, at))
+          buffer = buffer.slice(at + 1)
+          socket.write(`${JSON.stringify({ id: req.id, result: req.method === "hello" ? { version: 1 } : twoSessions })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(sock, resolve))
+    try {
+      const lines: string[] = []
+      await runStatus({ platform: "linux", home: tmp(), socket: sock, print: (l) => lines.push(l) })
+      expect(lines.slice(1)).toEqual(statusLines(twoSessions))
+      expect(lines.join("\n")).not.toContain("[object Object]")
+    } finally {
+      server.close()
+    }
+  })
+
+  test("after install, it says where to load the extension and how to check the connection", () => {
+    const text = installLines(["chrome"]).join("\n")
+    expect(text).toContain("Host registered for: chrome")
+    expect(text).toContain("Load unpacked")
+    expect(text).toContain("packages/hands-extension/dist")
+    expect(text).toContain("praex hands status")
+    expect(text).not.toMatch(/[–—]/)
   })
 
   test("moved binary sentence", async () => {

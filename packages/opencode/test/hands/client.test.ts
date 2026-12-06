@@ -100,6 +100,42 @@ describe("HandsClient", () => {
     expect(err.message).toBe("The page changed. Read it again.")
   })
 
+  test("a request too big for one browser message is refused before it is sent, and the next call still works", async () => {
+    const host = await start()
+    const c = await connect()
+    const err: any = await c.call("ses_big", "type", { tabId: 1, ref: "e1", text: "x".repeat(300 * 1024) }).catch((e) => e)
+    expect(err).toBeInstanceOf(HandsError)
+    expect(err.message).toBe("That is too much text for one call. Send it in smaller parts.")
+    expect(host.seen.some((m) => m.method === "type")).toBe(false)
+    expect(await c.call<any>("ses_big", "tabs.list", {})).toEqual({ tabs: [{ id: 7 }] })
+  })
+
+  test.skipIf(process.platform === "win32")("a socket folder open to other users is refused with socket_unsafe and its path", async () => {
+    await start()
+    fs.chmodSync(dir, 0o755)
+    const err: any = await HandsClient.connect({ socket: sock }).catch((e) => e)
+    expect(err).toBeInstanceOf(HandsError)
+    expect(err.code).toBe("socket_unsafe")
+    expect(err.message).toContain(dir)
+    // the private folder still connects
+    fs.chmodSync(dir, 0o700)
+    expect(await (await connect()).call<any>("s", "tabs.list", {})).toEqual({ tabs: [{ id: 7 }] })
+  })
+
+  test.skipIf(process.platform === "win32")("a socket folder that is a symlink is refused with socket_unsafe and its path", async () => {
+    await start()
+    const link = `${dir}-link`
+    fs.symlinkSync(dir, link)
+    try {
+      const err: any = await HandsClient.connect({ socket: path.join(link, "hands.sock") }).catch((e) => e)
+      expect(err).toBeInstanceOf(HandsError)
+      expect(err.code).toBe("socket_unsafe")
+      expect(err.message).toContain(link)
+    } finally {
+      fs.rmSync(link, { force: true })
+    }
+  })
+
   test("replies are matched by id, out of order", async () => {
     const held: Array<() => void> = []
     await start({

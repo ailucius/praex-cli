@@ -34,6 +34,9 @@ export const STOPPED_WHILE_RUNNING = "The user stopped browser control."
 /** A click by ref whose point is covered by another element (code `failed`). */
 export const COVERED = "Another element covers it. Read the page again."
 
+/** A request bigger than one browser message may carry (code `failed`). */
+export const TOO_LARGE = "That is too much text for one call. Send it in smaller parts."
+
 /** User-facing text for an error code. */
 export function message(code: HandsErrorCode): string {
   return TEXT[code]

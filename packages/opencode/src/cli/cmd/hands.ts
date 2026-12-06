@@ -23,6 +23,33 @@ function launchTarget(): { binary: string; args: string[] } {
   return { binary: process.execPath, args: ["run", path.resolve(import.meta.dir, "../../index.ts")] }
 }
 
+type SessionRow = { session?: unknown; title?: unknown; tabs?: unknown }
+type ExtensionState = { version?: unknown; sessions?: unknown } | null | undefined
+
+/** What `praex hands status` prints about a connected extension: its version, then one line per session. */
+export function statusLines(state: ExtensionState): string[] {
+  const version = typeof state?.version === "string" && state.version ? `, version ${state.version}` : ""
+  const lines = [`Browser extension: connected${version}`]
+  if (!Array.isArray(state?.sessions)) return lines
+  const sessions = state.sessions as SessionRow[]
+  lines.push(`Connected sessions: ${sessions.length || "none"}`)
+  for (const row of sessions) {
+    const name = typeof row?.title === "string" && row.title ? row.title : String(row?.session ?? "unknown")
+    const tabs = Number(row?.tabs) || 0
+    lines.push(`  ${name}: ${tabs} ${tabs === 1 ? "tab" : "tabs"}`)
+  }
+  return lines
+}
+
+/** What a successful `praex hands install` prints. */
+export function installLines(browsers: string[]): string[] {
+  return [
+    `Host registered for: ${browsers.join(", ")}`,
+    "Next, in chrome://extensions turn on Developer mode, choose Load unpacked and pick packages/hands-extension/dist. Then praex hands status shows the connection.",
+    "Any process running as your user can use the local Hands socket. It never leaves this computer.",
+  ]
+}
+
 export async function runStatus(opts: {
   platform: NodeJS.Platform
   home: string
@@ -41,11 +68,8 @@ export async function runStatus(opts: {
     return
   }
   try {
-    const state = await client.call<{ version?: string; sessions?: unknown[] }>("", "state", {}, { timeoutMs: 2000 })
-    opts.print(`Browser extension: connected${state?.version ? `, version ${state.version}` : ""}`)
-    if (Array.isArray(state?.sessions)) {
-      opts.print(`Connected sessions: ${state.sessions.length ? state.sessions.map(String).join(", ") : "none"}`)
-    }
+    const state = await client.call<ExtensionState>("", "state", {}, { timeoutMs: 2000 })
+    for (const line of statusLines(state)) opts.print(line)
   } catch {
     opts.print("Browser extension: connected")
   } finally {
@@ -73,9 +97,7 @@ const InstallCommand = effectCmd({
     }
     const config = yield* Config.Service
     yield* config.updateGlobal({ hands: { enabled: true } })
-    console.log(`Host registered for: ${res.browsers.join(", ")}`)
-    console.log("Next, add the Praex extension to Chrome: open chrome://extensions, turn on Developer mode, then Load unpacked.")
-    console.log("Any process running as your user can use the local Hands socket. It never leaves this computer.")
+    for (const line of installLines(res.browsers)) console.log(line)
   }),
 })
 
