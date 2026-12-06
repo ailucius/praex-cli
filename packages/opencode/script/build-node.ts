@@ -22,6 +22,10 @@ await Bun.build({
   define: {
     OPENCODE_MODELS_DEV: generated.modelsData,
     OPENCODE_CHANNEL: `'${Script.channel}'`,
+    // 12-06: the desktop passes its own version so its server reports it (Settings > Servers showed "vlocal", user
+    // agents said praex/prod/local). A variable of its own: OPENCODE_VERSION would also change Script.channel when no
+    // channel is set, and the channel names the database file.
+    ...(process.env.PRAEX_SIDECAR_VERSION ? { OPENCODE_VERSION: JSON.stringify(process.env.PRAEX_SIDECAR_VERSION) } : {}),
   },
   files: {
     "opencode-web-ui.gen.ts": "",
