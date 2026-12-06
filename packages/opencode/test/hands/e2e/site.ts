@@ -52,7 +52,10 @@ onfocus="fetch('/echo?focused')" oninput="fetch('/echo?typed:' + encodeURICompon
   "/hopa": ({ a }) => `<!doctype html><title>Hop to a</title><script>location.replace("${a.origin}/frame")</script>`,
   "/hopaframe": ({ b }) => `<!doctype html><title>Hop to a frame</title>
 <iframe title="Moving" role="button" src="${b.origin}/hopa" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
-  "/recaptcha/": `<!doctype html><title>Challenge frame</title><button id="b" style="width:280px;height:100px" onclick="fetch('/echo?clicked')">I am not a robot</button>`,
+  // The same input framed from a host that is out of process and not a CAPTCHA host (www.embed.test is mapped by the test).
+  "/embedfield": ({ b }) => `<!doctype html><title>Embed field</title>
+<iframe title="Embedded player" role="button" src="http://www.embed.test:${b.port}/framefield" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  "/recaptcha/": `<!doctype html><title>Challenge frame</title><script>fetch('/echo?recaptcha-loaded')</script><button id="b" style="width:280px;height:100px" onclick="fetch('/echo?clicked')">I am not a robot</button>`,
   "/dialog": `<!doctype html><title>Dialog</title><p id="log">idle</p>
 <button onclick="document.getElementById('log').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Delete</button>
 <button onclick="alert('Saved'); document.getElementById('log').textContent = 'alerted'">Save</button>`,

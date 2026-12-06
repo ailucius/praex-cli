@@ -23,8 +23,6 @@ type Facts = FieldFacts & {
   inspectable?: boolean
   /** Frame owner elements only: the current URL of every frame at or under this one. */
   frameUrls?: string[]
-  /** Frame owner elements only: the frame tree did not tell us what is in the frame. */
-  frameUnknown?: boolean
 }
 
 /** Per attached tab: what its page events have told us. */
@@ -347,17 +345,22 @@ async function factsOf(tabId: number, target: Target): Promise<Facts> {
       facts.frameUrl = inner.url
       facts.origin = inner.origin
       facts.frameUrls = inner.urls
-    } else facts.frameUnknown = true
+    } else {
+      // Not in the tab's frame tree (an out-of-process embed): all we know is its src. That is enough to refuse a CAPTCHA host
+      // and to name the origin; what it navigated to since is invisible until out-of-process frames are attached.
+      try {
+        facts.origin = new URL(facts.frameUrl ?? "").origin
+      } catch {}
+    }
   }
   return facts
 }
 
-/** Which kind of field, if any, an element is; a frame that cannot be checked is "frame". */
+/** Which kind of field, if any, an element is. A frame missing from the tree is judged by its src, as far as that goes. */
 function classify(f: Facts): FieldKind | null {
   const own = classifyField(f)
   if (own) return own
-  if ((f.frameUrls ?? []).some((u) => classifyField({ tag: "iframe", frameUrl: u }) === "captcha")) return "captcha"
-  return f.frameUnknown ? "frame" : null
+  return (f.frameUrls ?? []).some((u) => classifyField({ tag: "iframe", frameUrl: u }) === "captcha") ? "captcha" : null
 }
 
 const REFUSED = "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step."
@@ -370,8 +373,7 @@ const EMBEDDED = "This field is inside an embedded frame Praex cannot check. Ask
 async function checked(tabId: number, target: Target, opts: { ref: boolean; typing?: boolean }): Promise<Facts> {
   const facts = await factsOf(tabId, target)
   if (opts.ref && !facts.connected) throw stale()
-  const kind = classify(facts)
-  if (kind) throw fail("refused_field", kind === "frame" ? EMBEDDED : REFUSED)
+  if (classify(facts)) throw fail("refused_field", REFUSED)
   if (opts.typing && facts.inspectable === false) throw fail("refused_field", EMBEDDED)
   return facts
 }
@@ -410,7 +412,11 @@ export const inspect = async (req: Request) => {
       role: text(ax.nodes[0]?.role?.value) || facts.tag,
       name: text(ax.nodes[0]?.name?.value),
       origin: facts.origin,
-      field: classify(facts) ?? (await underFrame(tabId, target, facts)),
+      field:
+        classify(facts) ??
+        (await underFrame(tabId, target, facts)) ??
+        // Focus sits in a frame Praex cannot read: keys and typing there are refused.
+        (req.params.ref === undefined && typeof req.params.x !== "number" && facts.inspectable === false ? "frame" : null),
     }
     if (facts.submitName) out.submitName = facts.submitName
     return out
