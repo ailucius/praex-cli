@@ -12,6 +12,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { Effect } from "effect"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { createRemoteControl, type RemoteStatus } from "@/remote"
+import { inProcessDispatch } from "@/remote/in-process"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { permissionModeOf, type PermissionMode } from "@opencode-ai/core/permission/mode"
 
@@ -31,14 +32,6 @@ let remote: ReturnType<typeof createRemoteControl> | undefined
 // 22 Nov (audit 13): the permission mode the TUI last reported (rpc remoteMode). The Remote Control tunnel puts
 // its rules on a session before a phone request makes the model run there. Manual until the TUI says otherwise.
 let permissionMode: PermissionMode = "manual"
-
-// Remote Control requests are served in-process, exactly like the TUI's own requests: no
-// TCP listener is opened for them. If the user armed a server password, it applies here too.
-async function dispatchInProcess(request: Request) {
-  const auth = ServerAuth.header()
-  if (auth && !request.headers.has("authorization")) request.headers.set("authorization", auth)
-  return Server.Default().app.fetch(request)
-}
 
 export const rpc = {
   async fetch(input: { url: string; method: string; headers: Record<string, string>; body?: string }) {
@@ -81,7 +74,7 @@ export const rpc = {
     remote ??= createRemoteControl({
       directory: input.directory,
       version: InstallationVersion,
-      dispatch: dispatchInProcess,
+      dispatch: inProcessDispatch,
       mode: () => permissionMode,
       onStatus: (status: RemoteStatus) => Rpc.emit("remote.status", status),
     })

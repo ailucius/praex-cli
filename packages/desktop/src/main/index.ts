@@ -3,7 +3,8 @@ import { mkdirSync, rmSync } from "node:fs"
 import * as http from "node:http"
 import { createServer } from "node:net"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event } from "electron"
 import { app, BrowserWindow, dialog } from "electron"
@@ -19,6 +20,7 @@ import { forwardInitializationFailure, optionalStartupStep } from "./initializat
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { createMenu } from "./menu"
+import { createRemoteHub } from "./remote-hub"
 import {
   getDefaultServerUrl,
   preferAppEnv,
@@ -55,6 +57,8 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 let logger: ReturnType<typeof initLogging>
 let mainWindow: BrowserWindow | null = null
 let server: SidecarListener | null = null
+// Stage 2 item 14 part C (6 Dec): Remote Control of the local sidecar (never a custom or WSL server).
+const remote = createRemoteHub(() => app.getVersion())
 
 const pendingDeepLinks: string[] = []
 
@@ -77,7 +81,15 @@ async function killSidecar() {
   if (!server) return
   const current = server
   server = null
+  remote.attach(null)
   await current.stop()
+}
+
+// The web build of the app, served by the sidecar to a phone on Remote Control: shipped as an extra resource
+// (electron-builder.config.ts), read from the source checkout in development.
+function webUIDir() {
+  if (app.isPackaged) return join(process.resourcesPath, "web-ui")
+  return join(dirname(fileURLToPath(import.meta.url)), "../../../app/dist")
 }
 
 function ensureLoopbackNoProxy() {
@@ -281,6 +293,7 @@ const main = Effect.gen(function* () {
     setBackgroundColor: (color) => setBackgroundColor(color),
     exportDebugLogs: () => exportDebugLogs(),
     recordFatalRendererError: (error) => writeLog("renderer", "fatal renderer error", { ...error }, "error"),
+    remote,
   })
   registerWslIpcHandlers(wslServers)
   // Not awaited and never fatal: a failed check ends in the updater's own error state.
@@ -335,14 +348,17 @@ const main = Effect.gen(function* () {
         onStdout: (message) => writeLog("server", "stdout", { message }),
         onStderr: (message) => writeLog("server", "stderr", { message }, "warn"),
         onExit: (code) => writeLog("utility", "sidecar exited", { code }, "warn"),
+        webUIDir: webUIDir(),
       })
-    const { listener, health } = yield* Effect.promise(() => spawn())
+    const { listener, health, remote: sidecarRemote } = yield* Effect.promise(() => spawn())
     server = listener
+    remote.attach(sidecarRemote)
     respawn = async () => {
       if (server) return
       logger.log("respawning sidecar", { url })
       const next = await spawn()
       server = next.listener
+      remote.attach(next.remote)
     }
     yield* Deferred.succeed(serverReady, {
       url,

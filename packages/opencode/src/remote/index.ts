@@ -15,13 +15,14 @@ import {
   RemoteTunnel,
   scopeTest,
   SignedOutError,
+  TooManyTunnelsError,
   type Credential,
   type RemoteStatus,
 } from "./tunnel"
 import { fakePhoneVerifier, firebasePhoneVerifier, uidOf } from "./verify"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 
-export { SignedOutError, type RemoteStatus } from "./tunnel"
+export { SignedOutError, TooManyTunnelsError, type RemoteStatus } from "./tunnel"
 
 export const DEFAULT_RELAY_URL = "https://praex-relay-384599766402.us-central1.run.app"
 export const REMOTE_LINK = "praex.ai/rc"
@@ -77,7 +78,12 @@ export async function praexCredential(opts: { force?: boolean; fake?: boolean } 
   return { token, uid }
 }
 
-export type StartResult = { ok: true; status: RemoteStatus } | { ok: false; message: string }
+/**
+ * Why Remote Control did not start. `message` is the terminal's wording; the desktop (6 Dec, item 14 part C) shows its
+ * own words for each `code`, since "run praex login" is not what a window asks of you.
+ */
+export type StartFailure = "signed-out" | "too-many" | "relay-address" | "connection"
+export type StartResult = { ok: true; status: RemoteStatus } | { ok: false; message: string; code: StartFailure }
 
 // 17 Nov (audit 12 A12-02): this project's own worktree folder, from the instance already loaded for the folder Remote
 // Control serves (the project id src/worktree uses when it creates one). A failed lookup allows no worktree folder.
@@ -172,7 +178,7 @@ export function createRemoteControl(input: {
       try {
         config = relayConfig()
       } catch (error) {
-        return { ok: false, message: error instanceof Error ? error.message : String(error) }
+        return { ok: false, message: error instanceof Error ? error.message : String(error), code: "relay-address" }
       }
       const verifyPhone = config.fake ? fakePhoneVerifier : firebasePhoneVerifier()
       const next = new RemoteTunnel({
@@ -218,8 +224,13 @@ export function createRemoteControl(input: {
           unwatchBoard()
         }
         report({ state: "off" })
-        if (error instanceof SignedOutError) return { ok: false, message: error.message }
-        return { ok: false, message: "Couldn't start Remote Control. Check your connection and try again." }
+        if (error instanceof SignedOutError) return { ok: false, message: error.message, code: "signed-out" }
+        if (error instanceof TooManyTunnelsError) return { ok: false, message: error.message, code: "too-many" }
+        return {
+          ok: false,
+          message: "Couldn't start Remote Control. Check your connection and try again.",
+          code: "connection",
+        }
       }
     },
     stop() {

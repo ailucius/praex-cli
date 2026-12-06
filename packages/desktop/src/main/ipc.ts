@@ -24,6 +24,7 @@ import { createFolderPickerStart } from "./folder-picker"
 import { guardIpc } from "./ipc-trust"
 import { write as writeLog } from "./logging"
 import { getStore } from "./store"
+import type { RemoteHub } from "./remote-hub"
 import { getPinchZoomEnabled, setPinchZoomEnabled, setTitlebar, updateTitlebar } from "./windows"
 import type { UpdaterController } from "./updater-controller"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
@@ -53,6 +54,7 @@ type Deps = {
   setBackgroundColor: (color: string) => void
   exportDebugLogs: () => Promise<string>
   recordFatalRendererError: (error: FatalRendererError) => Promise<void> | void
+  remote: RemoteHub
 }
 
 export function registerIpcHandlers(deps: Deps) {
@@ -61,6 +63,8 @@ export function registerIpcHandlers(deps: Deps) {
   const ipc = guardIpc(ipcMain, (message, data) => writeLog("ipc", message, data, "warn"))
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
+  const remoteSubscriptions = createUpdaterSubscriptions()
+  app.once("will-quit", remoteSubscriptions.clear)
 
   ipc.handle("kill-sidecar", () => deps.killSidecar())
   ipc.handle("await-initialization", () => deps.awaitInitialization())
@@ -88,6 +92,23 @@ export function registerIpcHandlers(deps: Deps) {
     event.sender.once("destroyed", () => updaterSubscriptions.delete(id))
   })
   ipc.handle("updater-unsubscribe", (event) => updaterSubscriptions.delete(event.sender.id))
+  // Stage 2 item 14 part C (6 Dec): Remote Control of the local sidecar. Status goes to every subscribed window.
+  ipc.handle("remote-control-subscribe", (event) => {
+    const id = event.sender.id
+    remoteSubscriptions.set(
+      id,
+      deps.remote.subscribe((state) => {
+        if (event.sender.isDestroyed()) return remoteSubscriptions.delete(id)
+        event.sender.send("remote-control-state", state)
+      }),
+    )
+    event.sender.once("destroyed", () => remoteSubscriptions.delete(id))
+    return deps.remote.state()
+  })
+  ipc.handle("remote-control-unsubscribe", (event) => remoteSubscriptions.delete(event.sender.id))
+  ipc.handle("remote-control-start", (_event: IpcMainInvokeEvent, directory: unknown) => deps.remote.start(directory))
+  ipc.handle("remote-control-stop", () => deps.remote.stop())
+  ipc.handle("remote-control-session", (_event: IpcMainInvokeEvent, info: unknown) => deps.remote.session(info))
   ipc.handle("updater-check", () => deps.updater.check())
   ipc.handle("updater-install", () => deps.updater.install())
   ipc.handle("set-background-color", (_event: IpcMainInvokeEvent, color: string) => deps.setBackgroundColor(color))

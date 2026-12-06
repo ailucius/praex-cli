@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, RESOURCE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
+import { GRANT_EXPIRED, GRANT_TTL_MS, grantTtlFromEnv, RemoteTunnel, SignedOutError, TooManyTunnelsError, checkRemotePath, checkRemoteDirectory, checkRemoteParts, remoteModelSession, remoteSessionRef, SESSION_CHECK_FAILED, SESSION_CHECK_HEADER, keepGlobalEvent, filterEventStream, DIRECTORY_REFUSED, MODE_REFUSED, PARTS_REFUSED, SUBTASK_REFUSED, WORKSPACE_REFUSED, RESOURCE_REFUSED, checkRemoteWorkspace, remoteGlobalEvent, projectWorktreeFolder, type RemoteStatus } from "../../src/remote/tunnel"
 import { PERMISSION_MODE_RULES, withPermissionUpdate } from "@opencode-ai/core/permission/mode"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
@@ -1594,5 +1594,56 @@ describe("29 Nov (audit 14): MCP resources are not read over Remote Control", ()
     expect(JSON.parse(r.body)).toEqual({ error: RESOURCE_REFUSED })
     expect(seen).toHaveLength(0)
     expect(applied).toHaveLength(0)
+  })
+})
+
+// 6 Dec (item 14 part C): an error status says why, so the desktop can word it itself (the message is the terminal's).
+describe("error reasons", () => {
+  test("a sign-in that lapses while on ends in an error with reason signed-out", async () => {
+    let signedIn = true
+    const { relay, tunnel, statuses } = make({
+      credential: async () => {
+        if (!signedIn) throw new SignedOutError()
+        return { token: "test:alice", uid: "alice" }
+      },
+    })
+    await tunnel.start()
+    await relay.next((f) => f.t === "hello")
+    signedIn = false
+    relay.sockets[0].close()
+    for (let i = 0; i < 100 && statuses.at(-1)?.state !== "error"; i++) await Bun.sleep(20)
+    const last = statuses.at(-1) as Extract<RemoteStatus, { state: "error" }>
+    expect(last.state).toBe("error")
+    expect(last.reason).toBe("signed-out")
+    expect(last.message).toContain("praex login")
+  })
+
+  test("a relay that refuses another tunnel (429) fails the start with TooManyTunnelsError", async () => {
+    const refusing = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response("too many", { status: 429 }),
+    })
+    try {
+      const t = new RemoteTunnel({
+        relayUrl: `http://127.0.0.1:${refusing.port}`,
+        link: "praex.ai/rc",
+        dispatch: async () => new Response("no"),
+        credential: async () => ({ token: "test:alice", uid: "alice" }),
+        verifyPhone: fakePhoneVerifier,
+        meta: () => ({ name: "laptop", directory: "praex-cli" }),
+        scope: () => ({ roots: ["/tmp/praex-cli"] }),
+        onStatus: () => {},
+      })
+      const error = await t.start().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      t.stop()
+      expect(error).toBeInstanceOf(TooManyTunnelsError)
+      expect((error as Error).message).toContain("too many Remote Control sessions")
+    } finally {
+      refusing.stop(true)
+    }
   })
 })

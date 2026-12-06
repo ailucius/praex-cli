@@ -15,6 +15,7 @@ import {
   useWslServers,
 } from "@opencode-ai/app"
 import type { UpdaterState } from "@opencode-ai/app/updater"
+import type { RemoteControlState } from "@opencode-ai/app/remote-control"
 import * as Sentry from "@sentry/solid"
 import type { AsyncStorage } from "@solid-primitives/storage"
 import { MemoryRouter } from "@solidjs/router"
@@ -61,6 +62,9 @@ void initI18n()
 
 const [updaterState, setUpdaterState] = createSignal<UpdaterState>({ status: "disabled" })
 void window.api.updater.subscribe(setUpdaterState)
+// Stage 2 item 14 part C (6 Dec): Remote Control of this computer's own server.
+const [remoteControlState, setRemoteControlState] = createSignal<RemoteControlState>({ status: { state: "off" } })
+void window.api.remoteControl.subscribe(setRemoteControlState)
 
 const deepLinkEvent = "opencode:deep-link"
 
@@ -185,6 +189,12 @@ const createPlatform = (): Platform => {
 
     storage,
 
+    remoteControl: {
+      state: remoteControlState,
+      start: (directory) => window.api.remoteControl.start(directory),
+      stop: () => window.api.remoteControl.stop(),
+      session: (info) => void window.api.remoteControl.session(info),
+    },
     updater: {
       state: updaterState,
       check: () => window.api.updater.check(),

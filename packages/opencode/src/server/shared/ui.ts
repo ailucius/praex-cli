@@ -2,30 +2,52 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Effect } from "effect"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createHash } from "node:crypto"
+import { isAbsolute as pathIsAbsolute } from "node:path"
 
 let embeddedUIPromise: Promise<Record<string, string> | null> | undefined
 let localUIPromise: Promise<Record<string, string> | null> | undefined
 
 // Source checkouts have no embedded bundle; serve the built PWA from packages/app/dist.
 // Praex never proxies a hosted web app: with no bundle at all the server says so plainly.
+// 6 Dec (Stage 2 item 14 part C): the desktop's server runs from a Node build with no embedded web app. The desktop
+// ships the web build of the app as a resource and names its folder in PRAEX_WEB_UI_DIR, so a phone using the
+// desktop's Remote Control gets the app from this computer. The folder must be an absolute path.
+export const WEB_UI_DIR_ENV = "PRAEX_WEB_UI_DIR"
+
+/** The folder the local web app is read from: PRAEX_WEB_UI_DIR when set (absolute only), else the source checkout's. */
+export function localUIDir(env: Record<string, string | undefined>, sourceDist: string): string | undefined {
+  const override = env[WEB_UI_DIR_ENV]
+  if (override === undefined || override === "") return sourceDist
+  return pathIsAbsolute(override) ? override : undefined
+}
+
+/** Every file under `dist` by its path relative to it (source maps left out); null without an index.html. */
+export async function readUIDir(dist: string): Promise<Record<string, string> | null> {
+  try {
+    const path = await import("node:path")
+    const fs = await import("node:fs/promises")
+    const entries = await fs.readdir(dist, { recursive: true, withFileTypes: true })
+    const map: Record<string, string> = {}
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const parent = entry.parentPath ?? dist
+      const abs = path.join(parent, entry.name)
+      const rel = path.relative(dist, abs).replaceAll("\\", "/")
+      if (rel.endsWith(".map")) continue
+      map[rel] = abs
+    }
+    return map["index.html"] ? map : null
+  } catch {
+    return null
+  }
+}
+
 function localUI() {
   return (localUIPromise ??= (async () => {
     try {
       const { fileURLToPath } = await import("node:url")
-      const path = await import("node:path")
-      const fs = await import("node:fs/promises")
-      const dist = fileURLToPath(new URL("../../../../app/dist/", import.meta.url))
-      const entries = await fs.readdir(dist, { recursive: true, withFileTypes: true })
-      const map: Record<string, string> = {}
-      for (const entry of entries) {
-        if (!entry.isFile()) continue
-        const parent = entry.parentPath ?? dist
-        const abs = path.join(parent, entry.name)
-        const rel = path.relative(dist, abs).replaceAll("\\", "/")
-        if (rel.endsWith(".map")) continue
-        map[rel] = abs
-      }
-      return map["index.html"] ? map : null
+      const dir = localUIDir(process.env, fileURLToPath(new URL("../../../../app/dist/", import.meta.url)))
+      return dir ? readUIDir(dir) : null
     } catch {
       return null
     }
@@ -45,12 +67,27 @@ export function cspForHtml(body: string) {
   return csp(match ? createHash("sha256").update(match[2]).digest("base64") : "")
 }
 
+/**
+ * Where the web app comes from. A named folder always wins: the desktop turns its embedded bundle off (its window is
+ * the app) but names the web app it ships, so a phone on its Remote Control still gets the app from this computer.
+ */
+export function uiSource(
+  disableEmbeddedWebUi: boolean,
+  env: Record<string, string | undefined>,
+): "folder" | "embedded" | "none" {
+  if (env[WEB_UI_DIR_ENV]) return "folder"
+  return disableEmbeddedWebUi ? "none" : "embedded"
+}
+
 export function embeddedUI(disableEmbeddedWebUi: boolean) {
-  if (disableEmbeddedWebUi) return Promise.resolve(null)
+  const source = uiSource(disableEmbeddedWebUi, process.env)
+  if (source === "none") return Promise.resolve(null)
+  if (source === "folder") return localUI()
   return (embeddedUIPromise ??=
     // @ts-expect-error - generated file at build time
     import("opencode-web-ui.gen.ts")
-      .then((module) => module.default as Record<string, string>)
+      // the Node build (the desktop's server) stubs this module out: no default, so read the local web app
+      .then((module) => (module.default as Record<string, string> | undefined) || localUI())
       .catch(() => localUI()))
 }
 

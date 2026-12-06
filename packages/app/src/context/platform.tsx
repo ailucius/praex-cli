@@ -4,6 +4,7 @@ import type { Accessor } from "solid-js"
 import type { DesktopMenuAction } from "../desktop-menu"
 import { ServerConnection } from "./server"
 import type { WslServersPlatform } from "../wsl/types"
+import type { RemoteControlPlatform } from "../remote-control"
 import type { UpdaterPlatform } from "../updater"
 
 type PickerPaths = string | string[] | null
@@ -63,6 +64,9 @@ type PlatformBase = {
 
   /** Application-global desktop updater */
   updater?: UpdaterPlatform
+
+  /** Remote Control of this computer's own server from a phone or praex.ai/rc (desktop only, item 14 part C) */
+  remoteControl?: RemoteControlPlatform
 
   /** Fetch override */
   fetch?: typeof fetch

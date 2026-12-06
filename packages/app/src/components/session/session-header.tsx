@@ -25,6 +25,13 @@ import { messageAgentColor } from "@/utils/agent"
 import { decode64 } from "@/utils/base64"
 import { Persist, persisted } from "@/utils/persist"
 import { StatusPopover, StatusPopoverV2 } from "../status-popover"
+import {
+  RemoteControlButton,
+  remoteControlActive,
+  remoteControlFolder,
+  sameFolder,
+  useRemoteControl,
+} from "../remote-control"
 import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
 import { Icon as IconV2 } from "@opencode-ai/ui/v2/icon"
 
@@ -231,7 +238,21 @@ export function SessionHeader() {
   const tint = createMemo(() =>
     messageAgentColor(params.id ? sync().data.message[params.id] : undefined, sync().data.agent),
   )
+  // Remote Control (desktop, item 14 part C): the project root this session belongs to is the folder it serves.
+  const remoteFolder = createMemo(() => remoteControlFolder(layout.projects.list(), projectDirectory()))
+  const remote = useRemoteControl()
+  // While it serves this folder, the phone list shows the session open here and opens straight into it.
+  createEffect(() => {
+    const rc = remote()
+    if (!rc || !projectDirectory()) return
+    const state = rc.state()
+    if (!remoteControlActive(state) || !sameFolder(state.directory, remoteFolder())) return
+    const id = params.id
+    rc.session({ sessionID: id, title: id ? sync().session.get(id)?.title : undefined, directory: projectDirectory() })
+  })
+
   const v2ActionsState = createMemo<SessionHeaderV2ActionsState>(() => ({
+    remoteFolder: remoteFolder(),
     statusVisible: status(),
     statusLabel: language.t("status.popover.trigger"),
     reviewLabel: language.t("command.review.toggle"),
@@ -437,6 +458,9 @@ export function SessionHeader() {
                     </div>
                   </Show>
                   <div class="flex items-center gap-1">
+                    <Show when={projectDirectory()}>
+                      <RemoteControlButton folder={remoteFolder()} />
+                    </Show>
                     <Show when={status()}>
                       <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
                         <StatusPopover />
@@ -514,6 +538,7 @@ export function SessionHeader() {
 }
 
 type SessionHeaderV2ActionsState = {
+  remoteFolder: string
   statusVisible: boolean
   statusLabel: string
   reviewLabel: string
@@ -525,6 +550,9 @@ type SessionHeaderV2ActionsState = {
 function SessionHeaderV2Actions(props: { state: SessionHeaderV2ActionsState }) {
   return (
     <div class="flex items-center gap-2">
+      <Show when={props.state.remoteFolder}>
+        <RemoteControlButton folder={props.state.remoteFolder} v2 />
+      </Show>
       <Show when={props.state.statusVisible}>
         <Tooltip placement="bottom" value={props.state.statusLabel}>
           <StatusPopoverV2 />

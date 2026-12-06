@@ -96,6 +96,22 @@ jobs:
         working-directory: packages/desktop
         run: npx electron-builder ${{ matrix.settings.platform_flag }} --publish never --config electron-builder.config.ts
 
+      # Stage 2 item 14 part C (6 Dec): the web build of the app ships as an extra resource (web-ui) so a phone on
+      # Remote Control gets the app from this computer. Without it the phone would see the "no web app" page.
+      - name: The web app for Remote Control is packaged
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          SMOKE_APP: ${{ matrix.settings.smoke_app }}
+        run: |
+          dir=$(dirname "$SMOKE_APP")
+          if [ "$RUNNER_OS" = "macOS" ]; then res="$dir/../Resources"; else res="$dir/resources"; fi
+          test -f "$res/web-ui/index.html" || { echo "missing $res/web-ui/index.html"; exit 1; }
+          ls "$res"/web-ui/assets/index-*.js
+          maps=$(find "$res/web-ui" -name '*.map' | wc -l)
+          [ "$maps" -eq 0 ] || { echo "$maps source maps in web-ui"; exit 1; }
+          du -sh "$res/web-ui"
+
       # Starts the packaged app and checks it over the DevTools protocol (scripts/smoke.mjs): the
       # Electron major, the first screen, the preload API, the sidecar, no console errors. macOS
       # and Windows are not tested by hand, so a failing smoke test fails the job. The artifacts

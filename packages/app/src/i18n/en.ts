@@ -753,6 +753,33 @@ export const dict = {
   "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
 
   "praex.signin.action": "Sign in to Praex",
+  // Remote Control in the desktop (Stage 2 item 14 part C, 6 Dec)
+  "remote.title": "Remote Control",
+  "remote.description":
+    "Continue this session from your phone or the web. It keeps running here, with your files and tools.",
+  "remote.folder": "Folder: {{name}}",
+  "remote.turnOn": "Turn on",
+  "remote.turnOff": "Turn off",
+  "remote.connecting": "Connecting to Praex",
+  "remote.on": "On for {{name}}",
+  "remote.reconnecting": "Reconnecting. Your phone catches up when this computer is back online.",
+  "remote.open": "Open the Sessions tab in the Praex app, or go to praex.ai/rc.",
+  "remote.account": "Sign in with the same Praex account. This computer only makes outbound connections.",
+  "remote.qr": "QR code for praex.ai/rc",
+  "remote.elsewhere": "Remote Control is on for {{name}}. It serves one folder at a time.",
+  "remote.moveHere": "Move to {{name}}",
+  "remote.error.signedOut":
+    "Sign in to Praex first. Remote Control uses your Praex account, so only you can reach this computer.",
+  "remote.error.tooMany":
+    "Too many computers have Remote Control on with your account. Turn it off on one, then try again.",
+  "remote.error.connection": "Couldn't reach Praex. Check your connection and try again.",
+  "remote.error.folder": "Remote Control needs a project folder on this computer.",
+  "remote.signIn": "Sign in to Praex",
+  "remote.tryAgain": "Try again",
+  "remote.toast.off": "Remote Control is off",
+  "remote.button.on": "Remote Control is on",
+  "command.remote.control": "Remote Control",
+  "command.remote.control.description": "Continue this session from your phone",
   "home.empty.title": "No recent projects",
   "home.empty.description": "Open a project to get started",
   "home.title": "Home",

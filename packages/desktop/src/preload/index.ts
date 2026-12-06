@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron"
 import type { ElectronAPI, WslServersEvent } from "./types"
 import type { UpdaterState } from "@opencode-ai/app/updater"
+import type { RemoteControlState } from "@opencode-ai/app/remote-control"
 
 const updaterCallbacks = new Set<(state: UpdaterState) => void>()
 let updaterState: UpdaterState | undefined
@@ -8,6 +9,15 @@ let updaterSubscription: Promise<void> | undefined
 const updaterHandler = (_: unknown, state: UpdaterState) => {
   updaterState = state
   updaterCallbacks.forEach((callback) => callback(state))
+}
+
+// Stage 2 item 14 part C (6 Dec): one subscription per window, shared by every caller (like the updater's).
+const remoteCallbacks = new Set<(state: RemoteControlState) => void>()
+let remoteState: RemoteControlState | undefined
+let remoteSubscription: Promise<void> | undefined
+const remoteHandler = (_: unknown, state: RemoteControlState) => {
+  remoteState = state
+  remoteCallbacks.forEach((callback) => callback(state))
 }
 
 const api: ElectronAPI = {
@@ -55,6 +65,29 @@ const api: ElectronAPI = {
     },
     check: () => ipcRenderer.invoke("updater-check"),
     install: () => ipcRenderer.invoke("updater-install"),
+  },
+  remoteControl: {
+    subscribe: async (cb) => {
+      remoteCallbacks.add(cb)
+      if (remoteState) cb(remoteState)
+      if (!remoteSubscription) {
+        ipcRenderer.on("remote-control-state", remoteHandler)
+        remoteSubscription = ipcRenderer.invoke("remote-control-subscribe").then((state: RemoteControlState) => {
+          remoteHandler(undefined, state)
+        })
+      }
+      await remoteSubscription
+      return () => {
+        remoteCallbacks.delete(cb)
+        if (remoteCallbacks.size > 0) return
+        ipcRenderer.removeListener("remote-control-state", remoteHandler)
+        remoteSubscription = undefined
+        void ipcRenderer.invoke("remote-control-unsubscribe")
+      }
+    },
+    start: (directory) => ipcRenderer.invoke("remote-control-start", directory),
+    stop: () => ipcRenderer.invoke("remote-control-stop"),
+    session: (info) => ipcRenderer.invoke("remote-control-session", info),
   },
   consumeInitialDeepLinks: () => ipcRenderer.invoke("consume-initial-deep-links"),
   getDefaultServerUrl: () => ipcRenderer.invoke("get-default-server-url"),

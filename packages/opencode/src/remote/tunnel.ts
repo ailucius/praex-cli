@@ -22,11 +22,19 @@ import type { PhoneVerifier } from "./verify"
 export type RemoteStatus =
   | { state: "off" }
   | { state: "connecting" | "on" | "reconnecting"; link: string; key: string }
-  | { state: "error"; message: string }
+  // `message` is the terminal's wording; `reason` lets the desktop (6 Dec, item 14 part C) say it in its own words.
+  | { state: "error"; message: string; reason?: "signed-out" | "too-many" }
 
 export class SignedOutError extends Error {
   constructor(message = "Remote Control needs a Praex account. Run praex login, then /rc again.") {
     super(message)
+  }
+}
+
+/** The relay refused another tunnel for this account (HTTP 429). */
+export class TooManyTunnelsError extends Error {
+  constructor() {
+    super("You have too many Remote Control sessions open. Stop one, then try again.")
   }
 }
 
@@ -806,7 +814,7 @@ export class RemoteTunnel {
       await this.open()
     } catch (error) {
       if (this.stopped) return
-      if (error instanceof SignedOutError) return this.fail(error.message)
+      if (error instanceof SignedOutError) return this.fail(error)
       // keep the old socket; Cloud Run may close it, then the reconnect loop takes over
       this.log(`rotation failed: ${error}`)
       conn.rotateTimer = setTimeout(() => void this.rotate(conn), 60_000)
@@ -860,19 +868,21 @@ export class RemoteTunnel {
         await this.open(forceToken || this.attempt > 2)
       } catch (error) {
         if (this.stopped) return
-        if (error instanceof SignedOutError) return this.fail(error.message)
+        if (error instanceof SignedOutError) return this.fail(error)
         if (this.attempt > 3) {
           const why = await this.diagnose()
-          if (why) return this.fail(why.message)
+          if (why) return this.fail(why)
         }
         this.scheduleRetry()
       }
     }, delay)
   }
 
-  private fail(message: string) {
+  private fail(error: Error) {
     this.stop()
-    this.set({ state: "error", message })
+    const reason =
+      error instanceof SignedOutError ? "signed-out" : error instanceof TooManyTunnelsError ? "too-many" : undefined
+    this.set({ state: "error", message: error.message, ...(reason ? { reason } : {}) })
   }
 
   /** A refused handshake reads as a network error; ask the relay over plain HTTPS why. */
@@ -884,7 +894,7 @@ export class RemoteTunnel {
         signal: AbortSignal.timeout(5000),
       })
       if (res.status === 401) return new SignedOutError("Your Praex sign-in has expired. Run praex login, then /rc again.")
-      if (res.status === 429) return new Error("You have too many Remote Control sessions open. Stop one, then try again.")
+      if (res.status === 429) return new TooManyTunnelsError()
     } catch (error) {
       if (error instanceof SignedOutError) return error
     }
@@ -899,7 +909,7 @@ export class RemoteTunnel {
       this.lastToken = token
       for (const c of this.conns) if (c.welcomed) this.send(c, { t: "token", token })
     } catch (error) {
-      if (error instanceof SignedOutError) this.fail(error.message)
+      if (error instanceof SignedOutError) this.fail(error)
     }
   }
 
@@ -1133,8 +1143,10 @@ export class RemoteTunnel {
           for (let at = 0; at < value.byteLength; at += CHUNK) {
             this.send(conn, { t: "data", id, data: Buffer.from(value.subarray(at, at + CHUNK)).toString("base64") })
           }
-          // crude backpressure: let the socket drain before queueing more
-          while ((conn.ws as any).bufferedAmount > 4 * 1024 * 1024 && !ctrl.signal.aborted) await Bun.sleep(10)
+          // crude backpressure: let the socket drain before queueing more. A plain timer, not Bun.sleep: the desktop
+          // runs this tunnel on Node (6 Dec, item 14 part C), where there is no Bun global.
+          while ((conn.ws as any).bufferedAmount > 4 * 1024 * 1024 && !ctrl.signal.aborted)
+            await new Promise((resolve) => setTimeout(resolve, 10))
         }
       }
       if (!ctrl.signal.aborted) this.send(conn, { t: "end", id })

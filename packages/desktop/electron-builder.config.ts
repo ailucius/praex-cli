@@ -66,15 +66,20 @@ const getBase = (appId: string): Configuration => ({
     desktopName: `${appId}.desktop`,
   },
   files: ["out/**/*", "resources/**/*"],
-  extraResources: existsSync(nativeDir)
-    ? [
-        {
-          from: "native/",
-          to: "native/",
-          filter: ["index.js", "index.d.ts", "build/Release/mac_window.node", "swift-build/**"],
-        },
-      ]
-    : [],
+  extraResources: [
+    // Stage 2 item 14 part C (6 Dec): the web build of the app (scripts/prebuild.ts builds it), which the local server
+    // serves to a phone on Remote Control. Read from <resources>/web-ui (src/main/index.ts webUIDir); no source maps.
+    { from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] },
+    ...(existsSync(nativeDir)
+      ? [
+          {
+            from: "native/",
+            to: "native/",
+            filter: ["index.js", "index.d.ts", "build/Release/mac_window.node", "swift-build/**"],
+          },
+        ]
+      : []),
+  ],
   mac: {
     category: "public.app-category.developer-tools",
     // Electron 44 and newer need macOS 13. This goes into Info.plist (LSMinimumSystemVersion), so

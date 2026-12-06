@@ -8,9 +8,25 @@ class FakeChild extends EventEmitter {
   stdout = new EventEmitter()
   stderr = new EventEmitter()
   exited = false
-  postMessage(message: { type: string }) {
+  sent: Record<string, unknown>[] = []
+  /** Remote Control requests are left unanswered (to test a sidecar that exits mid-request). */
+  holdRemote = false
+  postMessage(message: { type: string; [key: string]: unknown }) {
+    this.sent.push(message)
     if (message.type === "start") queueMicrotask(() => this.emit("message", { type: "ready" }))
     if (message.type === "stop") queueMicrotask(() => this.exit(0))
+    if (this.holdRemote) return
+    if (message.type === "remote-start")
+      queueMicrotask(() => {
+        const status = { state: "on", link: "praex.ai/rc", key: `k${message.id}` }
+        this.emit("message", { type: "remote-state", state: { status, directory: message.directory } })
+        this.emit("message", { type: "remote-result", id: message.id, result: { ok: true, status } })
+      })
+    if (message.type === "remote-stop")
+      queueMicrotask(() => {
+        this.emit("message", { type: "remote-state", state: { status: { state: "off" } } })
+        this.emit("message", { type: "remote-result", id: message.id, result: { status: { state: "off" } } })
+      })
   }
   kill() {
     this.exit(1)
@@ -118,5 +134,54 @@ describe("desktop sidecar startup health (audit9 R9-13)", () => {
     } finally {
       await listener.stop()
     }
+  })
+})
+
+describe("Remote Control over the sidecar's message port (item 14 part C)", () => {
+  test("the start message names the web app folder; start and stop round trip with their own replies", async () => {
+    healthyAfter = 1
+    child = new FakeChild()
+    const { remote, listener, health } = await spawnLocalServer("127.0.0.1", serve(), "secret", {
+      userDataPath: "/tmp",
+      webUIDir: "/opt/Praex/resources/web-ui",
+    })
+    expect(await settle(health.wait)).toBe("resolved")
+    expect(child.sent[0]).toMatchObject({ type: "start", webUIDir: "/opt/Praex/resources/web-ui" })
+    const seen: unknown[] = []
+    remote.subscribe((state) => seen.push(state))
+    const [a, b] = await Promise.all([remote.start("/work/a", "0.1.43"), remote.start("/work/a", "0.1.43")])
+    expect(a).toEqual({ ok: true, status: { state: "on", link: "praex.ai/rc", key: "k1" } })
+    expect(b).toEqual({ ok: true, status: { state: "on", link: "praex.ai/rc", key: "k2" } })
+    expect(child.sent.filter((m) => m.type === "remote-start")).toEqual([
+      { type: "remote-start", directory: "/work/a", version: "0.1.43", id: 1 },
+      { type: "remote-start", directory: "/work/a", version: "0.1.43", id: 2 },
+    ])
+    expect(remote.state()).toMatchObject({ status: { state: "on" }, directory: "/work/a" })
+    expect(await remote.stop()).toEqual({ status: { state: "off" } })
+    expect(seen.at(-1)).toEqual({ status: { state: "off" } })
+    remote.session({ title: "t", sessionID: "ses_1", directory: "/work/a" })
+    expect(child.sent.at(-1)).toEqual({
+      type: "remote-session",
+      info: { title: "t", sessionID: "ses_1", directory: "/work/a" },
+    })
+    await listener.stop()
+  })
+
+  test("a sidecar that exits mid-request answers it as a connection failure and reports off", async () => {
+    healthyAfter = 1
+    child = new FakeChild()
+    const { remote, health } = await spawnLocalServer("127.0.0.1", serve(), "secret", { userDataPath: "/tmp" })
+    expect(await settle(health.wait)).toBe("resolved")
+    await remote.start("/work/a", "0.1.43")
+    child.holdRemote = true
+    const pending = remote.start("/work/b", "0.1.43")
+    child.exit(1)
+    expect(await pending).toMatchObject({ ok: false, code: "connection" })
+    expect(remote.state()).toEqual({ status: { state: "off" } })
+    // after the exit nothing is sent and a start fails at once
+    const before = child.sent.length
+    remote.session({ title: "t" })
+    expect(await remote.start("/work/a", "0.1.43")).toMatchObject({ ok: false, code: "connection" })
+    expect(child.sent.length).toBe(before)
   })
 })

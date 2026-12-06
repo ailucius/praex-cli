@@ -19,6 +19,7 @@ import { extractPromptFromParts } from "@/utils/prompt"
 import { UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
+import { DialogRemoteControl, remoteControlFolder, useRemoteControl } from "@/components/remote-control"
 
 export type SessionCommandContext = {
   navigateMessageByOffset: (offset: number) => void
@@ -50,6 +51,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const layout = useLayout()
   const navigate = useNavigate()
   const { params, tabs, view } = useSessionLayout()
+  const remote = useRemoteControl()
 
   const info = () => {
     const id = params.id
@@ -467,6 +469,21 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       keybind: "mod+shift+r",
       onSelect: () => view().reviewPanel.toggle(),
     }),
+    // Remote Control (desktop, item 14 part C): the terminal's /rc, for the project this session belongs to
+    ...(remote() && sdk().directory
+      ? [
+          viewCommand({
+            id: "remote.control",
+            title: language.t("command.remote.control"),
+            description: language.t("command.remote.control.description"),
+            slash: "rc",
+            onSelect: () =>
+              dialog.show(() => (
+                <DialogRemoteControl folder={remoteControlFolder(layout.projects.list(), sdk().directory)} />
+              )),
+          }),
+        ]
+      : []),
     ...(shown()
       ? [
           viewCommand({

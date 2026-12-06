@@ -44,3 +44,8 @@ test("dev builds never publish", async () => {
   const config = await load("dev", "nopublish")
   expect(config.publish).toBeUndefined()
 })
+
+test("ships the web build of the app for Remote Control, without source maps", async () => {
+  const config = await load("prod", "webui")
+  expect(config.extraResources).toContainEqual({ from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] })
+})

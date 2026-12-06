@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import type { Details } from "electron"
 import { getLogger } from "./logging"
 import { getUserShell, loadShellEnv } from "./shell-env"
+import type { RemoteSessionInfo, RemoteStartResult, RemoteState } from "./sidecar-remote"
 import { getStore } from "./store"
 import { DEFAULT_SERVER_URL_KEY } from "./store-keys"
 
@@ -14,8 +15,21 @@ type SidecarMessage =
   | { type: "ready" }
   | { type: "stopped" }
   | { type: "error"; error: { message: string; stack?: string } }
+  | { type: "remote-result"; id: number; result: unknown }
+  | { type: "remote-state"; state: RemoteState }
 
 export type SidecarListener = { stop: () => Promise<void> }
+
+/** Stage 2 item 14 part C (6 Dec): Remote Control in this sidecar, over its private message port. */
+export type SidecarRemote = {
+  start: (directory: string, version: string) => Promise<RemoteStartResult>
+  stop: () => Promise<RemoteState>
+  session: (info: RemoteSessionInfo) => void
+  state: () => RemoteState
+  subscribe: (listener: (state: RemoteState) => void) => () => void
+}
+
+const REMOTE_OFF: RemoteState = { status: { state: "off" } }
 
 const SIDECAR_SERVICE_NAME = "praex server"
 const SIDECAR_START_STALL_TIMEOUT = 60_000
@@ -30,6 +44,8 @@ type SpawnLocalServerOptions = {
   onStderr?: (message: string) => void
   onExit?: (code: number) => void
   healthTimeoutMs?: number
+  /** The web build of the app the phone gets through Remote Control (absolute). */
+  webUIDir?: string
 }
 
 export function getDefaultServerUrl(): string | null {
@@ -139,6 +155,7 @@ export async function spawnLocalServer(
       port,
       password,
       userDataPath: options.userDataPath,
+      webUIDir: options.webUIDir,
     })
   }).catch((error) => {
     if (!exited) child.kill()
@@ -182,6 +199,7 @@ export async function spawnLocalServer(
   let stopping: Promise<void> | undefined
 
   return {
+    remote: createRemoteChannel(child, () => exited, exit.promise),
     listener: {
       stop: () => {
         endHealth(new Error("Sidecar stopped before health check passed"))
@@ -198,6 +216,60 @@ export async function spawnLocalServer(
       },
     },
     health: { wait },
+  }
+}
+
+function createRemoteChannel(
+  child: {
+    postMessage(message: unknown): void
+    on(event: "message", listener: (message: SidecarMessage) => void): void
+  },
+  exited: () => boolean,
+  exit: Promise<number>,
+): SidecarRemote {
+  let state = REMOTE_OFF
+  let nextId = 1
+  const pending = new Map<number, (result: unknown) => void>()
+  const listeners = new Set<(state: RemoteState) => void>()
+  const set = (next: RemoteState) => {
+    state = next
+    for (const listener of listeners) listener(next)
+  }
+  child.on("message", (message) => {
+    if (message?.type === "remote-state") set(message.state)
+    if (message?.type === "remote-result") {
+      pending.get(message.id)?.(message.result)
+      pending.delete(message.id)
+    }
+  })
+  void exit.then(() => {
+    for (const done of pending.values()) done(undefined)
+    pending.clear()
+    if (state.status.state !== "off") set(REMOTE_OFF)
+  })
+  const request = (message: Record<string, unknown>) =>
+    new Promise<unknown>((resolve) => {
+      if (exited()) return resolve(undefined)
+      const id = nextId++
+      pending.set(id, resolve)
+      child.postMessage({ ...message, id })
+    })
+  return {
+    start: async (directory, version) =>
+      ((await request({ type: "remote-start", directory, version })) as RemoteStartResult | undefined) ?? {
+        ok: false,
+        code: "connection",
+        message: "The Praex server stopped. Restart Praex and try again.",
+      },
+    stop: async () => ((await request({ type: "remote-stop" })) as RemoteState | undefined) ?? REMOTE_OFF,
+    session: (info) => {
+      if (!exited()) child.postMessage({ type: "remote-session", info })
+    },
+    state: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
   }
 }
 

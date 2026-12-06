@@ -1,6 +1,11 @@
 import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 import type { WslServersPlatform } from "@opencode-ai/app/wsl/types"
 import type { UpdaterState } from "@opencode-ai/app/updater"
+import type {
+  RemoteControlSession,
+  RemoteControlStartResult,
+  RemoteControlState,
+} from "@opencode-ai/app/remote-control"
 export type {
   WslDistroProbe,
   WslInstalledDistro,
@@ -28,6 +33,13 @@ export type UpdaterAPI = {
   install: () => Promise<void>
 }
 
+export type RemoteControlAPI = {
+  subscribe: (cb: (state: RemoteControlState) => void) => Promise<() => void>
+  start: (directory: string) => Promise<RemoteControlStartResult>
+  stop: () => Promise<RemoteControlState>
+  session: (info: RemoteControlSession) => Promise<void>
+}
+
 export type LinuxDisplayBackend = "wayland" | "auto"
 export type TitlebarTheme = {
   mode: "light" | "dark"
@@ -45,6 +57,7 @@ export type ElectronAPI = {
   awaitInitialization: () => Promise<ServerReadyData>
   wslServers: WslServersAPI
   updater: UpdaterAPI
+  remoteControl: RemoteControlAPI
   consumeInitialDeepLinks: () => Promise<string[]>
   getDefaultServerUrl: () => Promise<string | null>
   setDefaultServerUrl: (url: string | null) => Promise<void>
