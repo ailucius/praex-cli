@@ -381,12 +381,12 @@ describe("tool.browser", () => {
       }),
     )
 
-    it.instance("Enter or Space after a focus-moving key is refused before any ask or call; other sequences still work", () =>
+    it.instance("Enter or Space anywhere but first in a key sequence is refused before any ask or call; other sequences still work", () =>
       Effect.gen(function* () {
         const { ctx, asked, sessionID } = fakeCtx()
         markUsed(sessionID, "https://a.test")
         handler = (m) => (m === "tabs.list" ? tab() : m === "inspect" ? field() : { text: "t" })
-        for (const keys of ["Tab Tab Enter", "Tab Space", "Shift+Tab Enter", "ArrowDown Enter", "Tab Control+Space"]) {
+        for (const keys of ["Tab Tab Enter", "Tab Space", "Shift+Tab Enter", "ArrowDown Enter", "Tab Control+Space", "Enter Enter", "Space Enter", "Escape Enter", "Escape Space", "a b Enter", "Tab Control+Enter", "  tab   ENTER "]) {
           const exit = yield* Effect.exit(exec("BrowserKeyTool", { keys }, ctx))
           expect(failure(exit)).toContain("in its own browser_key call")
           expect(asked).toEqual([])
@@ -395,7 +395,8 @@ describe("tool.browser", () => {
         yield* exec("BrowserKeyTool", { keys: "Tab Tab" }, ctx)
         yield* exec("BrowserKeyTool", { keys: "Enter" }, ctx)
         yield* exec("BrowserKeyTool", { keys: "Enter Tab" }, ctx)
-        expect(calls.filter((c) => c.method === "key").map((c) => c.params.keys)).toEqual(["Tab Tab", "Enter", "Enter Tab"])
+        yield* exec("BrowserKeyTool", { keys: "Space" }, ctx)
+        expect(calls.filter((c) => c.method === "key").map((c) => c.params.keys)).toEqual(["Tab Tab", "Enter", "Enter Tab", "Space"])
       }),
     )
 

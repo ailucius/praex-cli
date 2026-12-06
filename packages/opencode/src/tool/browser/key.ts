@@ -29,13 +29,9 @@ const TEXT_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"])
 const keyNames = (keys: string) => keys.trim().split(/\s+/).map((k) => k.split("+").at(-1)!.toLowerCase())
 // Keys that press a focused button or link.
 const activates = (keys: string) => keyNames(keys).some((k) => k === "enter" || k === "return" || k === " " || k === "space")
-const MOVES_FOCUS = new Set(["tab", "arrowup", "arrowdown", "arrowleft", "arrowright"])
-// Enter or Space after a key that moves focus would activate an element Praex has not inspected.
-const activatesAfterMove = (keys: string) => {
-  const names = keyNames(keys)
-  const first = names.findIndex((k) => MOVES_FOCUS.has(k))
-  return first >= 0 && names.slice(first + 1).some((k) => k === "enter" || k === "return" || k === "space")
-}
+// Enter or Space is only allowed as the first key: later ones would activate an element Praex has not inspected.
+const activatesAfterFirst = (keys: string) =>
+  keyNames(keys).slice(1).some((k) => k === "enter" || k === "return" || k === "space")
 const presses = (keys: string, key: string) => keyNames(keys).includes(key)
 
 export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, never>, Session.Service>(
@@ -47,8 +43,8 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
       parameters: Parameters,
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Record<string, never>>) =>
         Effect.gen(function* () {
-          if (activatesAfterMove(params.keys))
-            return yield* Effect.fail(new Error("Send Enter or Space in its own browser_key call, so Praex can check what it activates."))
+          if (activatesAfterFirst(params.keys))
+            return yield* Effect.fail(new Error("Send Enter or Space in its own browser_key call, so Praex can check what it activates. To type text and press Enter, use browser_type with submit."))
           const tab = yield* currentTab(ctx)
           const answer = /^(enter|escape)$/i.exec(params.keys.trim())?.[1].toLowerCase()
           // While a dialog is open the extension cannot inspect the page. Enter or Escape alone answer the dialog.
