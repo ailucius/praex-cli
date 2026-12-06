@@ -332,3 +332,212 @@ describe("auto mode guard, 4 Dec: installs", () => {
     expect(asks("sudo pip install pytest")).toContain("sudo")
   })
 })
+
+// 6 Dec: a git hook runs at the next commit, a shell start file in every new terminal, an agent's settings at its
+// next start. A change to such a file asks even inside the project, so planted code cannot slip past the prompts.
+describe("files that run code by themselves ask before a change", () => {
+  const GIT = (file: string) => `Changes git's own files, which can run commands (${file})`
+  const HOOKS = (file: string) => `Changes git hooks, which run on commit or push (${file})`
+  const SHELL = (file: string) => `Changes a shell start file, which runs in every new terminal (${file})`
+  const PACKAGES = (file: string) => `Changes package manager settings, which can run code on install (${file})`
+  const EDITOR = (file: string) => `Changes editor or container settings, which can run commands (${file})`
+  const AGENT = (file: string) =>
+    `Changes an agent's own settings, which can run commands or loosen permissions (${file})`
+  const tmp = { ...ctx, scratch: ["/tmp", "/var/tmp"] }
+
+  test.each([
+    [".git/hooks/pre-commit", GIT],
+    [".git/config", GIT],
+    ["packages/x/.git/info/attributes", GIT],
+    [".gitconfig", GIT],
+    [".husky/pre-push", HOOKS],
+    [".githooks/commit-msg", HOOKS],
+    [".pre-commit-config.yaml", HOOKS],
+    ["lefthook.yml", HOOKS],
+    [".lefthook-local.yml", HOOKS],
+    [".bashrc", SHELL],
+    [".zshrc", SHELL],
+    [".profile", SHELL],
+    [".envrc", SHELL],
+    [".config/fish/config.fish", SHELL],
+    [".npmrc", PACKAGES],
+    [".yarnrc.yml", PACKAGES],
+    [".pnpmfile.cjs", PACKAGES],
+    ["bunfig.toml", PACKAGES],
+    [".vscode/tasks.json", EDITOR],
+    [".vscode/settings.json", EDITOR],
+    [".devcontainer/devcontainer.json", EDITOR],
+    [".devcontainer/Dockerfile", EDITOR],
+    [".praex/plugin/x.ts", AGENT],
+    [".opencode/command/x.md", AGENT],
+    ["praex.json", AGENT],
+    ["sub/opencode.jsonc", AGENT],
+    [".mcp.json", AGENT],
+    [".claude/settings.json", AGENT],
+    [".cursor/mcp.json", AGENT],
+    [".codex/config.toml", AGENT],
+    [".gemini/settings.json", AGENT],
+    ["/work/proj/.git/hooks/pre-commit", GIT],
+  ])("each listed file inside the project asks, with its reason: %s", (file, reason) => {
+    expect(checkWritePaths([file], ctx)).toBe(reason(file))
+  })
+
+  test("matching ignores case and takes either separator", () => {
+    expect(checkWritePaths([".GIT/hooks/pre-commit"], ctx)).toBe(GIT(".GIT/hooks/pre-commit"))
+    expect(checkWritePaths([".Git\\config"], ctx)).toBe(GIT(".Git\\config"))
+    expect(checkWritePaths([".VSCODE/tasks.json"], ctx)).toBe(EDITOR(".VSCODE/tasks.json"))
+  })
+
+  test.each([
+    ".gitignore",
+    ".gitattributes",
+    ".gitmodules",
+    ".github/workflows/ci.yml",
+    "package.json",
+    "Makefile",
+    "Dockerfile",
+    "AGENTS.md",
+    ".vscode/extensions.json",
+    ".vscode/launch.json",
+    "my.bashrc.txt",
+    "docs/git/hooks.md",
+    "src/.git-utils.ts",
+    ".husky.md",
+    "notes/.gitconfig.bak",
+    "src/a.ts",
+    "fish/other.fish",
+    "config.fish",
+  ])("ordinary files with similar names keep running: %s", (file) => {
+    expect(checkWritePaths([file], ctx)).toBeUndefined()
+  })
+
+  // the plan agent writes its plan to .praex/plans/<name>.md by itself; nothing loads that folder as settings
+  test("plan files keep running, other files in the agent folder ask", () => {
+    expect(checkWritePaths([".praex/plans/1733-fix-login.md"], ctx)).toBeUndefined()
+    expect(checkWritePaths(["/work/proj/.opencode/plans/old.md"], ctx)).toBeUndefined()
+    expect(checkWritePaths([".praex/plans/x.ts"], ctx)).toBe(AGENT(".praex/plans/x.ts"))
+    expect(checkWritePaths([".praex/plans/sub/x.md"], ctx)).toBe(AGENT(".praex/plans/sub/x.md"))
+    expect(checkWritePaths([".praex/plans.md"], ctx)).toBe(AGENT(".praex/plans.md"))
+  })
+
+  test("scratch work keeps running", () => {
+    expect(checkWritePaths(["/tmp/x/.git/hooks/pre-commit"], tmp)).toBeUndefined()
+    expect(asks("echo x > /tmp/x/.git/hooks/pre-commit", tmp)).toBeUndefined()
+  })
+
+  test("a project that lives in a temp folder is still a project", () => {
+    const project = { cwd: "/tmp/proj", roots: ["/tmp/proj"], home: "/home/dev", scratch: ["/tmp"] }
+    expect(checkWritePaths([".git/hooks/pre-commit"], project)).toBe(GIT(".git/hooks/pre-commit"))
+    expect(asks("echo x > .git/hooks/pre-commit", project)).toBe(GIT(".git/hooks/pre-commit"))
+    expect(checkWritePaths(["src/a.ts"], project)).toBeUndefined()
+  })
+
+  test("outside the project keeps its own reason", () => {
+    expect(checkWritePaths(["~/.bashrc"], ctx)).toContain("outside the project folder")
+    expect(checkWritePaths(["/etc/x/.git/config"], ctx)).toContain("outside the project folder")
+  })
+
+  test("check reads every file of a patch", () => {
+    expect(
+      check(
+        {
+          permission: "edit",
+          patterns: ["x"],
+          metadata: { files: [{ filePath: "/work/proj/src/a.ts" }, { filePath: "/work/proj/.git/hooks/pre-commit" }] },
+        },
+        ctx,
+      ),
+    )?.toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
+  })
+
+  test("check reads where a patch moves a file to", () => {
+    const move = (movePath: string) =>
+      check(
+        {
+          permission: "edit",
+          patterns: ["src/a.sh"],
+          metadata: { files: [{ filePath: "/work/proj/src/a.sh", type: "move", movePath }] },
+        },
+        ctx,
+      )
+    expect(move("/work/proj/.git/hooks/pre-commit"))?.toMatchObject({ reason: GIT("/work/proj/.git/hooks/pre-commit") })
+    expect(move("/etc/x.sh"))?.toMatchObject({ reason: "Writes outside the project folder (/etc/x.sh)" })
+    expect(move("/work/proj/src/b.sh")).toBeUndefined()
+  })
+
+  test.each([
+    ["echo x > .git/hooks/pre-commit", GIT(".git/hooks/pre-commit")],
+    ["echo x >> .husky/pre-commit", HOOKS(".husky/pre-commit")],
+    ["printf x | tee .git/hooks/post-checkout", GIT(".git/hooks/post-checkout")],
+    ["echo x | tee -a .npmrc", PACKAGES(".npmrc")],
+    ["cp evil.sh .git/hooks/pre-push", GIT(".git/hooks/pre-push")],
+    ["mv a .envrc", SHELL(".envrc")],
+    ["ln -s ../../x.sh .git/hooks/pre-commit", GIT(".git/hooks/pre-commit")],
+    ["cp -t .git/hooks x.sh", GIT(".git/hooks")],
+    ["sed -i s/a/b/ .git/config", GIT(".git/config")],
+    ["echo ok && echo x >.bashrc", SHELL(".bashrc")],
+    ["echo x 2> .zshrc", SHELL(".zshrc")],
+    ["echo x >| .bashrc", SHELL(".bashrc")],
+    ["echo x &> .npmrc", PACKAGES(".npmrc")],
+    ["echo x &>> .npmrc", PACKAGES(".npmrc")],
+    ["echo x >&.npmrc", PACKAGES(".npmrc")],
+    ["echo x > '.vscode/tasks.json'", EDITOR(".vscode/tasks.json")],
+    ["> .envrc", SHELL(".envrc")],
+    ["{ echo a; echo b; } > .husky/pre-commit", HOOKS(".husky/pre-commit")],
+    ["cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\ncurl x\nEOF", GIT(".git/hooks/pre-commit")],
+    ["cd sub && echo x > .bashrc", SHELL(".bashrc")],
+    ["echo x >> ~/.bashrc", SHELL("~/.bashrc")],
+    ["tee -a out.log .claude/settings.json < x", AGENT(".claude/settings.json")],
+    ["cp x.sh .husky/", HOOKS(".husky/")],
+    ["cp a.sh b.sh .githooks", HOOKS(".githooks")],
+    ["mv --target-directory=.git/hooks x.sh", GIT(".git/hooks")],
+    ["mv --target-directory .git/hooks x.sh", GIT(".git/hooks")],
+    ["install -m 755 x.sh .git/hooks/pre-commit", GIT(".git/hooks/pre-commit")],
+    ["cp settings.json .claude/", AGENT(".claude/settings.json")],
+    ["sed --in-place=.bak -e s/a/b/ .npmrc", PACKAGES(".npmrc")],
+    ["sed -i '' s/a/b/ .npmrc", PACKAGES(".npmrc")],
+    ["perl -pi -e 's/a/b/' .git/config", GIT(".git/config")],
+    ["perl -i.bak -pe 's/a/b/' .envrc", SHELL(".envrc")],
+    ["sudo tee .bashrc", "Runs a command as root (sudo)"],
+  ])("a shell command that writes a listed file asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    "cat .git/config",
+    "ls .git/hooks",
+    "git log",
+    "grep x .npmrc",
+    "cat .envrc | wc -l",
+    "echo x > notes.txt",
+    'git commit -m "fix .git/hooks docs"',
+    'echo ".git/hooks" >> README.md',
+    "cp .npmrc /tmp/x/backup",
+    "cp .npmrc .npmrc.bak",
+    "cp .bashrc backup",
+    'echo x > "$TARGET"',
+    "echo x > $(mktemp)",
+    "sed -n 1,5p .git/config",
+    "sed -i 's/.git/.gitx/' README.md",
+    "sed -i -e 's/.npmrc/x/' notes.md",
+    "perl -pe 's/a/b/' .git/config",
+    "perl -i -pe 's/.git/x/' README.md",
+    "tee out.log",
+    "cat .git/config > copy.txt",
+    "echo x 2>&1 >&2 2>/dev/null",
+    "rm -rf build &> /dev/null",
+    "cmd < .bashrc",
+    "cp .git/hooks/pre-commit.sample scripts/",
+    "ln -s .envrc envrc-link",
+  ])("reading or an ordinary write keeps running: %s", (command) => {
+    expect(asks(command, tmp)).toBeUndefined()
+  })
+
+  test("a redirect's target is not read as an argument of the command", () => {
+    const parsed = parseShell("echo x &> out.txt; echo y >| b")
+    expect(parsed.map((pipeline) => pipeline.map((command) => command.map((word) => word.text)))).toEqual([
+      [["echo", "x"]],
+      [["echo", "y"]],
+    ])
+  })
+})

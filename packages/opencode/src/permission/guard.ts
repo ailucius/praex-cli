@@ -12,7 +12,8 @@ import { InstanceRef } from "@/effect/instance-ref"
 // Without such a rule nothing changes, so headless runs and other clients behave as before.
 //
 // The checks are deliberately narrow and high confidence: an ordinary command that happens to
-// look unusual must keep running in auto mode.
+// look unusual must keep running in auto mode. A change to a file that runs code by itself (a git
+// hook, a shell start file, an agent's settings: see CODE_FILES) asks even inside the project.
 
 export const ID = "destructive"
 
@@ -44,7 +45,9 @@ const inScratch = (target: string, ctx: GuardContext) =>
 
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands
 type Word = { text: string; dynamic: boolean; subs?: string[] }
-type Command = Word[]
+// writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
+// ("<", "<<"). Neither is a word of the command.
+type Command = Word[] & { writes?: Word[]; reads?: Word[] }
 type Pipeline = Command[]
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
@@ -71,22 +74,99 @@ const FIND_FILTER =
 const MAX_DEPTH = 6
 const DISK = /^(mkfs(\..+)?|mke2fs|mkswap|wipefs|fdisk|sfdisk|cfdisk|parted|sgdisk)$/
 
+// Files that run code by themselves, later and without anyone asking: a git hook at the next commit, a shell start
+// file in every new terminal, package manager settings on the next install, editor or container settings when the
+// folder opens, an agent's own settings at its next start. A change to one asks even inside the project, so a
+// poisoned page or file cannot plant code that then runs outside the permission prompts. A path matches by its
+// segments wherever it is (a subfolder, a nested repository), ignoring case: a folder name anywhere in the path, a
+// file name, or a file name inside the named folder.
+const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?: string[] }[] = [
+  { reason: "Changes git's own files, which can run commands", folders: [".git"], names: [".gitconfig"] },
+  {
+    reason: "Changes git hooks, which run on commit or push",
+    folders: [".husky", ".githooks"],
+    names: [".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".lefthook-local.yml"],
+  },
+  {
+    reason: "Changes a shell start file, which runs in every new terminal",
+    names: [
+      ".bashrc",
+      ".bash_profile",
+      ".bash_login",
+      ".bash_logout",
+      ".profile",
+      ".zshrc",
+      ".zshenv",
+      ".zprofile",
+      ".zlogin",
+      ".zlogout",
+      ".envrc",
+    ],
+    pairs: ["fish/config.fish"],
+  },
+  {
+    reason: "Changes package manager settings, which can run code on install",
+    names: [".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml"],
+  },
+  {
+    reason: "Changes editor or container settings, which can run commands",
+    folders: [".devcontainer"],
+    names: ["devcontainer.json"],
+    pairs: [".vscode/tasks.json", ".vscode/settings.json"],
+  },
+  {
+    reason: "Changes an agent's own settings, which can run commands or loosen permissions",
+    folders: [".praex", ".opencode"],
+    names: ["praex.json", "praex.jsonc", "opencode.json", "opencode.jsonc", ".mcp.json"],
+    pairs: [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".cursor/mcp.json",
+      ".codex/config.toml",
+      ".gemini/settings.json",
+    ],
+  },
+]
+
 // Splits a POSIX shell command into pipelines of simple commands. Quotes and escapes are
 // honoured; command substitutions stay inside their word and mark it dynamic, as does any
-// unquoted or double-quoted "$" (its value is unknown here and may be empty).
+// unquoted or double-quoted "$" (its value is unknown here and may be empty). The target of a
+// redirect is not a word of its command: it goes to the command's writes or reads.
 export function parseShell(input: string): Pipeline[] {
   const pipelines: Pipeline[] = []
   let pipeline: Pipeline = []
   let command: Command = []
   let word: Word | undefined
+  // the next word is the target of a redirect
+  let redirect: "write" | "read" | undefined
+  // a group ("{ ...; }" or "( ... )") just closed, and the last command in it
+  let group = false
+  let last: Command | undefined
   const push = () => {
-    if (word) command.push(word)
+    if (word) {
+      if (redirect === "write") (command.writes ??= []).push(word)
+      else if (redirect === "read") (command.reads ??= []).push(word)
+      else command.push(word)
+      redirect = undefined
+    }
     word = undefined
   }
   const endCommand = () => {
     push()
-    if (command.length) pipeline.push(command)
+    redirect = undefined
+    if (command.length) {
+      pipeline.push(command)
+      last = command
+    } else if (command.writes || command.reads) {
+      // "{ a; b; } > file" redirects the group: its targets go to the group's last command. A redirect on its
+      // own ("> file") is a command of its own.
+      if (group && last) {
+        last.writes = [...(last.writes ?? []), ...(command.writes ?? [])]
+        last.reads = [...(last.reads ?? []), ...(command.reads ?? [])]
+      } else pipeline.push(command)
+    }
     command = []
+    group = false
   }
   const endPipeline = () => {
     endCommand()
@@ -202,9 +282,12 @@ export function parseShell(input: string): Pipeline[] {
     if (char === "&") {
       if (next === "&") i++
       else if (next === ">") {
-        // "&>file" redirect: the target is not a command word.
-        i++
+        // "&>file", "&>>file": output and errors both go to the file
         push()
+        let j = i + 1
+        while (input[j] === ">") j++
+        redirect = "write"
+        i = j - 1
         continue
       }
       endPipeline()
@@ -217,17 +300,21 @@ export function parseShell(input: string): Pipeline[] {
         continue
       }
       endPipeline()
+      if (char === ")" || char === "}") group = true
       continue
     }
     if (char === ">" || char === "<") {
-      // Redirections: skip the operator and its target so they are not read as arguments
-      // (a file descriptor number right before it, as in "2>&1", goes too).
+      // Redirections: the operator is skipped and the next word is its target, not an argument (a file
+      // descriptor number right before it, as in "2>&1", goes too).
       if (word && !word.dynamic && /^\d+$/.test(word.text)) word = undefined
       push()
       let j = i + 1
       while (input[j] === ">" || input[j] === "&" || input[j] === "<") j++
-      while (input[j] === " " || input[j] === "\t") j++
-      while (j < input.length && !/[\s;&|()]/.test(input[j]!)) j++
+      if (char === ">" && j === i + 1 && input[j] === "|") j++
+      // ">&2", "2>&1", "<&-": duplicating or closing a descriptor names no file
+      const descriptor = input[j - 1] === "&" ? input.slice(j).match(/^[0-9-]+(?=$|[\s;&|()<>])/)?.[0] : undefined
+      if (descriptor) j += descriptor.length
+      else redirect = char === ">" ? "write" : "read"
       i = j - 1
       continue
     }
@@ -309,6 +396,133 @@ function gitHistory(target: string) {
 function inside(target: string, root: string) {
   const relative = path.relative(root, target)
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+}
+
+// Why a write to this resolved path needs a look because the file runs code by itself (see CODE_FILES). Inside the
+// project the path is matched from the project folder down, so a project that itself sits in such a folder does not
+// ask for every edit.
+function runsCode(target: string, ctx: GuardContext): string | undefined {
+  const root = ctx.roots.find((root) => inside(target, root))
+  const parts = (root ? path.relative(root, target) : target)
+    .toLowerCase()
+    .split(/[\\/]/)
+    .filter((part) => part && part !== ".")
+  const file = parts.at(-1) ?? ""
+  const pair = parts.slice(-2).join("/")
+  // the plan agent writes its plan to .praex/plans/<name>.md by itself; nothing loads that folder as settings
+  const folder = parts.at(-3)
+  if ((folder === ".praex" || folder === ".opencode") && parts.at(-2) === "plans" && file.endsWith(".md")) return
+  return CODE_FILES.find(
+    (entry) =>
+      entry.folders?.some((folder) => parts.includes(folder)) ||
+      entry.names?.includes(file) ||
+      entry.pairs?.includes(pair),
+  )?.reason
+}
+
+// A shell write to a file that runs code by itself. A target built from a variable is left alone (the guard stays
+// narrow), and so is scratch work in a temp folder outside the project.
+function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | undefined {
+  for (const word of targets) {
+    if (word.dynamic) continue
+    for (const text of braces(word.text)) {
+      const target = path.resolve(ctx.cwd, expandHome(text, ctx.home))
+      if (!ctx.roots.some((root) => inside(target, root)) && inScratch(target, ctx)) continue
+      const reason = runsCode(target, ctx)
+      if (reason) return `${reason} (${text})`
+    }
+  }
+  return
+}
+
+const INSTALL_VALUES = ["-m", "-o", "-g", "--mode", "--owner", "--group"]
+
+// The files a command plainly writes: tee's files, the destination of cp, mv, ln and install, the files of sed -i
+// and perl -i. Other commands write nothing here.
+function writtenFiles(words: Command): Word[] {
+  const head = name(words[0])
+  const args = words.slice(1)
+  if (head === "tee") return operands(args)
+  if (head === "cp" || head === "mv" || head === "ln" || head === "install") {
+    let folder: Word | undefined
+    const list: Word[] = []
+    let done = false
+    for (let i = 0; i < args.length; i++) {
+      const word = args[i]!
+      const text = word.text
+      if (done || !text.startsWith("-") || text.length === 1) {
+        list.push(word)
+        continue
+      }
+      if (text === "--") done = true
+      // "-t DIR", "-rt DIR", "--target-directory DIR", "--target-directory=DIR": the folder everything goes into
+      else if (text === "--target-directory" || /^-[a-zA-Z]*t$/.test(text)) folder = args[++i]
+      else if (text.startsWith("--target-directory="))
+        folder = { ...word, text: text.slice("--target-directory=".length) }
+      // options that take the next word: the backup suffix, and install's mode, owner and group
+      else if (["-S", "--suffix"].includes(text) || (head === "install" && INSTALL_VALUES.includes(text))) i++
+    }
+    const destination = folder ?? list.at(-1)
+    if (!destination) return []
+    const sources = folder ? list : list.slice(0, -1)
+    // a destination that is surely a folder ("dir/", -t, several sources) receives each source under its own name
+    const into =
+      !destination.dynamic && (folder || destination.text.endsWith("/") || sources.length > 1)
+        ? sources
+            .filter((source) => !source.dynamic)
+            .map((source) => ({ text: path.join(destination.text, path.basename(source.text)), dynamic: false }))
+        : []
+    return [destination, ...into]
+  }
+  if (head === "sed" || head === "perl") {
+    let inPlace = false
+    // the script came with -e (or -f for sed), so the first operand is a file too
+    let script = false
+    const files: Word[] = []
+    let first = true
+    let done = false
+    for (let i = 0; i < args.length; i++) {
+      const text = args[i]!.text
+      if (done || !text.startsWith("-") || text.length === 1) {
+        if (first && !script) first = false
+        else files.push(args[i]!)
+        continue
+      }
+      if (text === "--") done = true
+      else if (head === "sed" && (text === "--in-place" || text.startsWith("--in-place="))) inPlace = true
+      else if (head === "sed" && ["--expression", "--file", "--line-length"].includes(text)) {
+        script ||= text !== "--line-length"
+        i++
+      } else if (head === "sed" && /^--(expression|file)=/.test(text)) script = true
+      else if (!text.startsWith("--")) {
+        // a cluster of short options. "i" takes the rest as its backup suffix; "e" (and sed's "f", perl's "E")
+        // takes the rest or the next word as the script; perl's -M, -m, -I, -x, -d, -D, -F, -C take the rest.
+        for (let k = 1; k < text.length; k++) {
+          const option = text[k]!
+          if (option === "i") {
+            inPlace = true
+            // BSD sed: "-i ''" or "-i .bak", the suffix as its own word before the script
+            const suffix = args[i + 1]?.text
+            const bsd = head === "sed" && first && !script && k === text.length - 1
+            if (bsd && suffix !== undefined && /^(\.[^/]*)?$/.test(suffix)) i++
+            break
+          }
+          if (option === "e" || (head === "sed" ? option === "f" : option === "E")) {
+            script = true
+            if (k === text.length - 1) i++
+            break
+          }
+          if (head === "sed" && option === "l") {
+            if (k === text.length - 1) i++
+            break
+          }
+          if (head === "perl" && "MmIxdDFC".includes(option)) break
+        }
+      }
+    }
+    return inPlace ? files : []
+  }
+  return []
 }
 
 // Why deleting (or recursively changing) this path needs a look, if it does.
@@ -554,8 +768,8 @@ function checkInstall(words: Command, ctx: GuardContext): string | undefined {
 
 function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | undefined {
   if (depth > MAX_DEPTH) return "Runs commands nested too deeply to check"
-  // what runs inside $(...), `...` and <(...) runs too
-  for (const word of command)
+  // what runs inside $(...), `...` and <(...) runs too, in redirect targets as well
+  for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
     for (const sub of word.subs ?? []) {
       const reason = checkShellCommand(sub, ctx, depth + 1)
       if (reason) return reason
@@ -565,6 +779,8 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
   const head = name(words[0])
   const args = words.slice(1)
   if (ROOT_RUNNERS[head]) return ROOT_RUNNERS[head]
+  const written = checkCodeWrites([...(command.writes ?? []), ...writtenFiles(words)], ctx)
+  if (written) return written
   // a command given as a string: bash -c "...", eval "...", env -S "..."
   if (SHELLS.has(head)) {
     const flag = args.findIndex((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word.text))
@@ -654,12 +870,18 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
   return
 }
 
-// Returns a reason when a file edit or write lands outside the project folder.
+// Returns a reason when a file edit or write lands outside the project folder, or changes a file inside it that runs
+// code by itself (see CODE_FILES). Scratch work in a temp folder outside the project runs, whatever the name; a
+// project that lives in a temp folder is still a project.
 export function checkWritePaths(paths: readonly string[], ctx: GuardContext): string | undefined {
   for (const file of paths) {
     const target = path.resolve(ctx.cwd, expandHome(file, ctx.home))
-    if (inScratch(target, ctx)) continue
-    if (!ctx.roots.some((root) => inside(target, root))) return `Writes outside the project folder (${file})`
+    if (!ctx.roots.some((root) => inside(target, root))) {
+      if (inScratch(target, ctx)) continue
+      return `Writes outside the project folder (${file})`
+    }
+    const reason = runsCode(target, ctx)
+    if (reason) return `${reason} (${file})`
   }
   return
 }
@@ -678,10 +900,14 @@ export function check(
     return reason ? { pattern: command, reason } : undefined
   }
   if (request.permission === "edit") {
+    // apply_patch lists every file it adds, changes or deletes; a moved file is written at its movePath
     const files = Array.isArray(metadata.files)
-      ? metadata.files.flatMap((file) =>
-          file && typeof file === "object" && "filePath" in file && typeof file.filePath === "string"
-            ? [file.filePath]
+      ? metadata.files.flatMap((file: unknown) =>
+          file && typeof file === "object"
+            ? (["filePath", "movePath"] as const).flatMap((key) => {
+                const value = (file as Record<string, unknown>)[key]
+                return typeof value === "string" ? [value] : []
+              })
             : [],
         )
       : []

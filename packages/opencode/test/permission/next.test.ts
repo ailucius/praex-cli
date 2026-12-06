@@ -1064,6 +1064,49 @@ it.instance(
   { git: true },
 )
 
+// 6 Dec: a git hook runs code by itself at the next commit, so a change to one asks even inside the project, in auto
+// mode and after an earlier "Allow always" for edits. The test project lives in the temp folder, which stays a project.
+it.instance(
+  "ask - a change to a git hook inside the project asks in auto mode and after an always reply",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const hook = path.join(test.directory, ".git", "hooks", "pre-commit")
+      const ordinary = path.join(test.directory, "src", "a.ts")
+      const edit = (filepath: string, ruleset: PermissionV1.Ruleset, id?: string) => ({
+        ...(id ? { id: PermissionV1.ID.make(id) } : {}),
+        sessionID: SessionID.make("session_hook"),
+        permission: "edit",
+        patterns: [path.relative(test.directory, filepath)],
+        metadata: { filepath, diff: "" },
+        always: ["*"],
+        ruleset,
+      })
+      const auto = PERMISSION_MODE_RULES.auto as PermissionV1.Ruleset
+      const manual = PERMISSION_MODE_RULES.manual as PermissionV1.Ruleset
+
+      expect(yield* ask(edit(ordinary, auto))).toBeUndefined()
+      const inAuto = yield* ask(edit(hook, auto)).pipe(Effect.forkScoped)
+      expect((yield* waitForPending(1))[0]?.metadata.guard).toBe(
+        `Changes git's own files, which can run commands (${hook})`,
+      )
+      yield* rejectAll()
+      yield* Fiber.await(inAuto)
+
+      const first = yield* ask(edit(ordinary, manual, "per_hook1")).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+      yield* reply({ requestID: PermissionV1.ID.make("per_hook1"), reply: "always" })
+      yield* Fiber.join(first)
+      // the always reply answers the next ordinary edit by itself, but not the hook
+      expect(yield* ask(edit(ordinary, manual))).toBeUndefined()
+      const afterAlways = yield* ask(edit(hook, manual)).pipe(Effect.forkScoped)
+      expect((yield* waitForPending(1))[0]?.metadata.guard).toContain("git's own files")
+      yield* rejectAll()
+      yield* Fiber.await(afterAlways)
+    }),
+  { git: true },
+)
+
 it.instance(
   "ask - without a destructive rule nothing extra asks",
   () =>

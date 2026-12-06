@@ -9,9 +9,10 @@
 // recently synced mode decides. "auto" allows every tool, except that the server's
 // destructive-action guard (packages/opencode/src/permission/guard.ts) still asks for a
 // short list of destructive or hard-to-undo actions (rm -rf outside the project, sudo,
-// git push --force, writes outside the project, curl | sh, ...). Both modes carry the
-// guard rule: subagents inherit it (not the manual asks), so a subagent stops for
-// `rm -rf ~` in either mode. Headless `praex run` is untouched. An agent's own denies (the plan agent's
+// git push --force, writes outside the project, curl | sh, ...), and for a change to a file
+// that runs code by itself (a git hook, a shell start file, an agent's settings) even inside
+// the project. Both modes carry the guard rule: subagents inherit it (not the manual asks),
+// so a subagent stops for `rm -rf ~` in either mode. Headless `praex run` is untouched. An agent's own denies (the plan agent's
 // edit deny) still hold in both modes: Permission.withSession puts them back after these rules (10-28).
 
 export type PermissionMode = "manual" | "auto"
