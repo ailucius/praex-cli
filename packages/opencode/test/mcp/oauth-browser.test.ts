@@ -89,9 +89,12 @@ void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
 // Mock the MCP SDK Client to trigger OAuth flow
 void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
   Client: class MockClient {
+    // like the SDK's Protocol: set on connect, cleared when the connection closes
+    transport: unknown
     setRequestHandler() {}
 
     async connect(transport: { start: () => Promise<void> }) {
+      this.transport = transport
       await transport.start()
     }
 

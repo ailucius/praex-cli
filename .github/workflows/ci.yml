@@ -61,6 +61,11 @@ jobs:
         working-directory: packages/opencode
         run: bun test --timeout 30000 test/cli/help
 
+      # 6 Dec: MCP client tests (~12 s). They were not in CI, so a change that broke two of them passed here.
+      - name: CLI MCP tests
+        working-directory: packages/opencode
+        run: bun test --timeout 30000 test/mcp
+
       - name: TUI unit tests
         working-directory: packages/tui
         run: bun test --timeout 30000
