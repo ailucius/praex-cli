@@ -1,5 +1,6 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { classifyField, type FieldFacts, type FieldKind } from "./fields"
+import { parseCombo, parseKeys, type Combo } from "./keys"
 import { format } from "./snapshot"
 import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS } from "./tabs"
 import { sessions, type SessionState } from "./state"
@@ -13,7 +14,18 @@ type Dialog = { type: string; message: string; defaultPrompt?: string }
 type Action = { text?: string; next?: number; dialog?: { type: string; message: string } }
 
 /** What the page-side function reports about one element. */
-type Facts = FieldFacts & { connected: boolean; origin: string; editable: boolean; submitName?: string }
+type Facts = FieldFacts & {
+  connected: boolean
+  origin: string
+  editable: boolean
+  submitName?: string
+  /** Frame owner elements only: the page can read the frame's document (same origin). */
+  inspectable?: boolean
+  /** Frame owner elements only: the current URL of every frame at or under this one. */
+  frameUrls?: string[]
+  /** Frame owner elements only: the frame tree did not tell us what is in the frame. */
+  frameUnknown?: boolean
+}
 
 /** Per attached tab: what its page events have told us. */
 type TabInput = {
@@ -97,6 +109,28 @@ function watchGone(tabId: number) {
 
 const dialogOpen = (d: Dialog) =>
   fail("failed", `A ${d.type} dialog is open: ${JSON.stringify(d.message)}. Answer it with the key tool: Enter accepts, Escape dismisses.`)
+
+/** Page script cannot run while a dialog is open, so anything that needs it answers with the dialog instead of hanging. */
+function noDialog(tabId: number) {
+  const open = tabInputs.get(tabId)?.dialog
+  if (open) throw dialogOpen(open)
+}
+
+/** Runs read-only page work: refused up front when a dialog is open, and cut short if one opens meanwhile. */
+async function guarded<T>(tabId: number, work: () => Promise<T>): Promise<T> {
+  await attach(tabId)
+  noDialog(tabId)
+  const t = state(tabId)
+  let wake!: () => void
+  const opened = new Promise<never>((_, reject) => (wake = () => reject(dialogOpen(t.dialog!))))
+  opened.catch(() => {})
+  t.onDialog.add(wake)
+  try {
+    return await Promise.race([work(), opened])
+  } finally {
+    t.onDialog.delete(wake)
+  }
+}
 
 /**
  * Settle signal: the page is quiet when no tab load is running, no document, XHR or fetch request is in flight, and nothing
@@ -190,9 +224,8 @@ const FACTS = `function () {
   const by = attr("aria-labelledby")
   if (by) for (const id of by.split(/\\s+/)) parts.push(doc.getElementById(id)?.textContent)
   const frame = tag === "iframe" || tag === "frame"
-  // A click on a frame lands in the frame's own document, so its origin is the frame's, not the page's.
-  let frameOrigin
-  if (frame) { try { frameOrigin = new URL(el.src).origin } catch {} }
+  let inspectable
+  if (frame) { try { inspectable = !!el.contentDocument } catch { inspectable = false } }
   const type = typeof el.type === "string" ? el.type : undefined
   const textual = tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color", "hidden"].includes(type))
   let submitName
@@ -205,7 +238,7 @@ const FACTS = `function () {
     tag, type, autocomplete: attr("autocomplete"), name: attr("name"), id: el.id || undefined,
     label: parts.filter(Boolean).join(" ").trim() || undefined,
     frameUrl: frame ? el.src : doc.location ? doc.location.href : undefined,
-    connected: el.isConnected, origin: frameOrigin || (doc.location ? doc.location.origin : ""),
+    connected: el.isConnected, origin: doc.location ? doc.location.origin : "", inspectable,
     editable: el.isContentEditable || textual, submitName,
   }
 }`
@@ -255,6 +288,7 @@ async function pointTarget(tabId: number, x: number, y: number): Promise<Target>
 }
 
 async function focusedTarget(tabId: number): Promise<Target | undefined> {
+  noDialog(tabId)
   const r = await cdp<{ result: { objectId?: string; subtype?: string } }>(tabId, "Runtime.evaluate", { expression: ACTIVE })
   return r.result.objectId ? { objectId: r.result.objectId } : undefined
 }
@@ -267,43 +301,119 @@ async function targetOf(s: SessionState, tabId: number, p: Record<string, unknow
   throw fail("failed", "Give a ref, or x and y.")
 }
 
+type FrameNode = { frame: { id: string; url: string; unreachableUrl?: string; securityOrigin?: string }; childFrames?: FrameNode[] }
+
+const findFrame = (n: FrameNode, id: string): FrameNode | undefined =>
+  n.frame.id === id ? n : n.childFrames?.map((c) => findFrame(c, id)).find(Boolean)
+const urlsUnder = (n: FrameNode): string[] => [
+  n.frame.url,
+  ...(n.frame.unreachableUrl ? [n.frame.unreachableUrl] : []),
+  ...(n.childFrames ?? []).flatMap(urlsUnder),
+]
+
+/** What the frame tree says is in the frame this owner element holds, whichever process it lives in. */
+async function frameInfo(tabId: number, objectId: string): Promise<{ url: string; origin: string; urls: string[] } | undefined> {
+  const frameId = await cdp<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { objectId }).then(
+    (r) => r.node.frameId,
+    (error) => {
+      if ((error as { code?: string }).code === "tab_closed") throw error
+      return undefined
+    },
+  )
+  if (!frameId) return undefined
+  const { frameTree } = await cdp<{ frameTree: FrameNode }>(tabId, "Page.getFrameTree")
+  const hit = findFrame(frameTree, frameId)
+  if (!hit || !hit.frame.url) return undefined
+  let origin = ""
+  try {
+    origin = new URL(hit.frame.url).origin
+  } catch {}
+  if (!origin || origin === "null") origin = hit.frame.securityOrigin ?? ""
+  return { url: hit.frame.url, origin, urls: urlsUnder(hit) }
+}
+
 async function factsOf(tabId: number, target: Target): Promise<Facts> {
+  noDialog(tabId)
   const r = await cdp<{ result: { value: Facts } }>(tabId, "Runtime.callFunctionOn", {
     objectId: target.objectId,
     functionDeclaration: FACTS,
     returnByValue: true,
   })
-  return r.result.value
+  const facts = r.result.value
+  if (facts.tag === "iframe" || facts.tag === "frame") {
+    // Judge the frame by the document it holds now, not by the src it was given.
+    const inner = await frameInfo(tabId, target.objectId)
+    if (inner) {
+      facts.frameUrl = inner.url
+      facts.origin = inner.origin
+      facts.frameUrls = inner.urls
+    } else facts.frameUnknown = true
+  }
+  return facts
 }
 
-/** Facts of a ref target, checked: a detached element is stale, a refused field throws. */
-async function checked(tabId: number, target: Target, ref: boolean): Promise<Facts> {
+/** Which kind of field, if any, an element is; a frame that cannot be checked counts as a CAPTCHA. */
+function classify(f: Facts): FieldKind | null {
+  if (f.frameUnknown) return "captcha"
+  const own = classifyField(f)
+  if (own) return own
+  return (f.frameUrls ?? []).some((u) => classifyField({ tag: "iframe", frameUrl: u }) === "captcha") ? "captcha" : null
+}
+
+const REFUSED = "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step."
+const EMBEDDED = "This field is inside an embedded frame Praex cannot check. Ask the user to fill it in."
+
+/**
+ * Facts of a target, checked: a detached element is stale, a refused field throws. With `typing`, a frame whose document
+ * the page cannot read also throws, because keys would land in a field nobody can inspect.
+ */
+async function checked(tabId: number, target: Target, opts: { ref: boolean; typing?: boolean }): Promise<Facts> {
   const facts = await factsOf(tabId, target)
-  if (ref && !facts.connected) throw stale()
-  if (classifyField(facts)) throw fail("refused_field", "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step.")
+  if (opts.ref && !facts.connected) throw stale()
+  if (classify(facts)) throw fail("refused_field", REFUSED)
+  if (opts.typing && facts.inspectable === false) throw fail("refused_field", EMBEDDED)
   return facts
+}
+
+/**
+ * The frame tree seen from this tab stops at the first out-of-process frame, so a wrapper frame hides what it holds. A hit
+ * test at the frame's centre does reach into it: judge whatever sits there, so inspect agrees with what a click would refuse.
+ */
+async function underFrame(tabId: number, target: Target, facts: Facts): Promise<FieldKind | null> {
+  if (facts.inspectable !== false || target.backendNodeId === undefined) return null
+  try {
+    const { quads } = await cdp<{ quads: number[][] }>(tabId, "DOM.getContentQuads", { backendNodeId: target.backendNodeId })
+    const q = quads.find((x) => x.length === 8)
+    if (!q) return null
+    const hit = await pointTarget(tabId, (q[0] + q[2] + q[4] + q[6]) / 4, (q[1] + q[3] + q[5] + q[7]) / 4)
+    return classify(await factsOf(tabId, hit))
+  } catch (error) {
+    if ((error as { code?: string }).code === "tab_closed") throw error
+    return null // not on screen: the click path judges the point it really clicks
+  }
 }
 
 export const inspect = async (req: Request) => {
   const { s, tabId } = owned(req)
-  const target = await targetOf(s, tabId, req.params, true)
-  if (!target) return { role: "none", name: "", origin: "", field: null }
-  const facts = await factsOf(tabId, target)
-  if (req.params.ref !== undefined && !facts.connected) throw stale()
-  const ax = await cdp<{ nodes: { role?: { value?: unknown }; name?: { value?: unknown } }[] }>(tabId, "Accessibility.getPartialAXTree", {
-    objectId: target.objectId,
-    fetchRelatives: false,
-  }).catch(() => ({ nodes: [] }))
-  const text = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "")
-  const field: FieldKind | null = classifyField(facts)
-  const out: { role: string; name: string; origin: string; field: FieldKind | null; submitName?: string } = {
-    role: text(ax.nodes[0]?.role?.value) || facts.tag,
-    name: text(ax.nodes[0]?.name?.value),
-    origin: facts.origin,
-    field,
-  }
-  if (facts.submitName) out.submitName = facts.submitName
-  return out
+  return guarded(tabId, async () => {
+    const target = await targetOf(s, tabId, req.params, true)
+    if (!target) return { role: "none", name: "", origin: "", field: null }
+    const facts = await factsOf(tabId, target)
+    if (req.params.ref !== undefined && !facts.connected) throw stale()
+    const ax = await cdp<{ nodes: { role?: { value?: unknown }; name?: { value?: unknown } }[] }>(tabId, "Accessibility.getPartialAXTree", {
+      objectId: target.objectId,
+      fetchRelatives: false,
+    }).catch(() => ({ nodes: [] }))
+    const text = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "")
+    const out: { role: string; name: string; origin: string; field: FieldKind | null; submitName?: string } = {
+      role: text(ax.nodes[0]?.role?.value) || facts.tag,
+      name: text(ax.nodes[0]?.name?.value),
+      origin: facts.origin,
+      field: classify(facts) ?? (await underFrame(tabId, target, facts)),
+    }
+    if (facts.submitName) out.submitName = facts.submitName
+    return out
+  })
 }
 
 // ---------------------------------------------------------------- click
@@ -317,7 +427,7 @@ export const click = async (req: Request) => {
     let y: number
     if (ref !== undefined) {
       const target = await refTarget(s, tabId, ref)
-      await checked(tabId, target, true)
+      await checked(tabId, target, { ref: true })
       try {
         await cdp(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId: target.backendNodeId })
       } catch (error) {
@@ -339,7 +449,7 @@ export const click = async (req: Request) => {
       y = req.params.y
     } else throw fail("failed", "Give a ref, or x and y.")
     // Judge the element that will really get the click, whatever the ref said.
-    await checked(tabId, await pointTarget(tabId, x, y), false)
+    await checked(tabId, await pointTarget(tabId, x, y), { ref: false })
     const name = right ? "right" : "left"
     const mask = right ? 2 : 1
     const mouse = (type: string, clickCount: number, buttons: number) =>
@@ -355,76 +465,6 @@ export const click = async (req: Request) => {
 }
 
 // ---------------------------------------------------------------- keys
-
-const MODIFIERS: Record<string, { bit: number; key: string; code: string; vk: number }> = {
-  alt: { bit: 1, key: "Alt", code: "AltLeft", vk: 18 },
-  option: { bit: 1, key: "Alt", code: "AltLeft", vk: 18 },
-  control: { bit: 2, key: "Control", code: "ControlLeft", vk: 17 },
-  ctrl: { bit: 2, key: "Control", code: "ControlLeft", vk: 17 },
-  meta: { bit: 4, key: "Meta", code: "MetaLeft", vk: 91 },
-  cmd: { bit: 4, key: "Meta", code: "MetaLeft", vk: 91 },
-  command: { bit: 4, key: "Meta", code: "MetaLeft", vk: 91 },
-  shift: { bit: 8, key: "Shift", code: "ShiftLeft", vk: 16 },
-}
-
-type KeyDef = { key: string; code: string; vk: number; text?: string }
-const NAMED: Record<string, KeyDef> = {
-  enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
-  escape: { key: "Escape", code: "Escape", vk: 27 },
-  esc: { key: "Escape", code: "Escape", vk: 27 },
-  tab: { key: "Tab", code: "Tab", vk: 9 },
-  backspace: { key: "Backspace", code: "Backspace", vk: 8 },
-  delete: { key: "Delete", code: "Delete", vk: 46 },
-  space: { key: " ", code: "Space", vk: 32, text: " " },
-  arrowup: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
-  arrowdown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
-  arrowleft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
-  arrowright: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
-  home: { key: "Home", code: "Home", vk: 36 },
-  end: { key: "End", code: "End", vk: 35 },
-  pageup: { key: "PageUp", code: "PageUp", vk: 33 },
-  pagedown: { key: "PageDown", code: "PageDown", vk: 34 },
-}
-
-/** Editing commands a shortcut needs, since a synthetic key event alone does not run them. */
-const COMMANDS: Record<string, string> = { a: "selectAll", c: "copy", x: "cut", v: "paste", z: "undo" }
-
-type Combo = { mods: (typeof MODIFIERS)[string][]; def: KeyDef; modifiers: number; commands?: string[] }
-
-/** "Control+A" is modifiers and a key; a trailing "+" or "++" means the plus key itself. */
-function splitCombo(combo: string): { names: string[]; last: string } {
-  if (combo === "+") return { names: [], last: "+" }
-  if (combo.endsWith("++")) return { names: combo.slice(0, -2).split("+").filter(Boolean), last: "+" }
-  const i = combo.lastIndexOf("+")
-  return i > 0 ? { names: combo.slice(0, i).split("+"), last: combo.slice(i + 1) } : { names: [], last: combo }
-}
-
-function parseCombo(combo: string): Combo {
-  const { names, last } = splitCombo(combo)
-  const mods = names.map((n) => {
-    const m = MODIFIERS[n.toLowerCase()]
-    if (!m) throw fail("failed", `Unknown key modifier ${JSON.stringify(n)}.`)
-    return m
-  })
-  const named = NAMED[last.toLowerCase()]
-  let def = named
-  if (!def) {
-    if ([...last].length !== 1) throw fail("failed", `Unknown key ${JSON.stringify(last)}.`)
-    const upper = last.toUpperCase()
-    const letter = /^[a-z]$/i.test(last)
-    const digit = /^[0-9]$/.test(last)
-    def = { key: last, code: letter ? `Key${upper}` : digit ? `Digit${last}` : "", vk: letter || digit ? upper.charCodeAt(0) : 0, text: last }
-  }
-  const modifiers = mods.reduce((n, m) => n | m.bit, 0)
-  const shortcut = mods.some((m) => m.bit !== 8)
-  const commands = shortcut && COMMANDS[last.toLowerCase()] ? [COMMANDS[last.toLowerCase()]] : undefined
-  return { mods, def: shortcut ? { ...def, text: undefined } : def, modifiers, commands }
-}
-
-const parseKeys = (keys: unknown): Combo[] => {
-  if (typeof keys !== "string" || !keys.trim()) throw fail("failed", "Give the keys to press, such as Enter or Control+A.")
-  return keys.trim().split(/\s+/).map(parseCombo)
-}
 
 async function press(tabId: number, combo: Combo) {
   const send = (type: string, def: { key: string; code: string; vk: number }, extra: object = {}) =>
@@ -464,9 +504,12 @@ export const key = async (req: Request) => {
     )
   }
   return act(req, async () => {
-    const focused = await focusedTarget(tabId)
-    if (focused) await checked(tabId, focused, false)
-    for (const combo of combos) await press(tabId, combo)
+    // Every combo may move focus (Tab) or type into it, so each one is judged on where focus is right now.
+    for (const combo of combos) {
+      const focused = await focusedTarget(tabId)
+      if (focused) await checked(tabId, focused, { ref: false, typing: true })
+      await press(tabId, combo)
+    }
   })
 }
 
@@ -478,7 +521,7 @@ export const type = async (req: Request) => {
   if (typeof text !== "string") throw fail("failed", "Give the text to type.")
   return act(req, async () => {
     const target = await refTarget(s, tabId, ref)
-    const facts = await checked(tabId, target, true)
+    const facts = await checked(tabId, target, { ref: true, typing: true })
     if (!facts.editable) throw fail("failed", "That element does not take text. Click it, or use the key tool.")
     try {
       await cdp(tabId, "DOM.focus", { backendNodeId: target.backendNodeId })

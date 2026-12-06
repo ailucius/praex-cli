@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { chromeBinary, startBrowser } from "./harness"
+import { echoes } from "./site"
 
 const chrome = chromeBinary()
 
@@ -85,9 +86,9 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     const seen = await call<Inspect>("ses_captcha", "inspect", { tabId: tab.tabId, x: 100, y: 120 })
     expect(seen.field).toBe("captcha")
     await expect(call("ses_captcha", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
-    // nothing reached the frame: its title is still the original
-    const targets = (await browser.evalInWorker(`chrome.debugger.getTargets().then((t) => t.map((x) => x.title))`)) as string[]
-    expect(targets).not.toContain("clicked")
+    // nothing reached the frame
+    await new Promise((r) => setTimeout(r, 300))
+    expect(echoes).not.toContain("clicked")
   }, 60_000)
 
   test("inspect of a cross-origin iframe names the frame's own origin", async () => {
@@ -124,6 +125,80 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     // with no target, inspect looks at the focused element
     await pageEval(tab.tabId, "document.getElementById('name').focus()")
     expect(await call<Inspect>("ses_inspect", "inspect", { tabId: tab.tabId })).toMatchObject({ role: "textbox", name: "Full name" })
+  }, 60_000)
+
+  test("a key sequence cannot walk focus into a password field and type there", async () => {
+    const tab = await open("ses_seq", "fields")
+    await read("ses_seq", tab.tabId)
+    await pageEval(tab.tabId, "document.getElementById('notes').focus()")
+    await expect(call("ses_seq", "key", { tabId: tab.tabId, keys: "Tab a" })).rejects.toMatchObject({ code: "refused_field" })
+    expect(await pageEval(tab.tabId, "document.activeElement.id + '|' + document.getElementById('pw').value")).toBe("pw|")
+    await pageEval(tab.tabId, "document.getElementById('name').focus()")
+    await expect(call("ses_seq", "key", { tabId: tab.tabId, keys: "Tab Tab Tab b" })).rejects.toMatchObject({ code: "refused_field" })
+    expect(await pageEval(tab.tabId, "document.getElementById('pw').value + document.getElementById('otp').value")).toBe("")
+  }, 60_000)
+
+  const frameTitles = async () => echoes
+  const waitFor = async (what: string, fn: () => Promise<boolean>) => {
+    for (let i = 0; i < 50; i++) {
+      if (await fn()) return
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    throw new Error(`Timed out waiting for ${what}`)
+  }
+
+  test("keys and typing into a field inside a cross-origin frame are refused; clicking in is allowed", async () => {
+    const tab = await open("ses_xfield", "crossfield")
+    const clicked = await call<Action>("ses_xfield", "click", { tabId: tab.tabId, x: 100, y: 120 })
+    expect(clicked.text).toBeDefined()
+    await waitFor("the frame to report focus", async () => (await frameTitles()).includes("focused"))
+    await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({ code: "refused_field" })
+    await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "Tab" })).rejects.toMatchObject({ code: "refused_field" })
+    await new Promise((r) => setTimeout(r, 500))
+    expect((await frameTitles()).filter((t) => t.startsWith("typed:"))).toEqual([])
+    // a type whose ref is the frame itself is refused the same way
+    const ref = refOf(await read("ses_xfield", tab.tabId), /button "Embedded form"/)
+    await expect(call("ses_xfield", "type", { tabId: tab.tabId, ref, text: "4111" })).rejects.toMatchObject({ code: "refused_field" })
+    expect((await frameTitles()).filter((t) => t.startsWith("typed:"))).toEqual([])
+  }, 60_000)
+
+  test("a frame is judged by its current document: a redirect into the CAPTCHA host is refused", async () => {
+    const tab = await open("ses_hop", "hopframe")
+    await waitFor("the frame to reach the CAPTCHA host", async () => (await call<Inspect>("ses_hop", "inspect", { tabId: tab.tabId, x: 100, y: 120 })).field === "captcha")
+    await expect(call("ses_hop", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
+    const ref = refOf(await read("ses_hop", tab.tabId), /button "Hopping"/)
+    await expect(call("ses_hop", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "refused_field" })
+    expect(echoes).not.toContain("clicked")
+  }, 60_000)
+
+  test("a wrapper frame with a CAPTCHA frame under it is refused", async () => {
+    const tab = await open("ses_wrap", "wrapframe")
+    await waitFor("the wrapper to load its child", async () => (await call<Inspect>("ses_wrap", "inspect", { tabId: tab.tabId, x: 100, y: 120 })).field === "captcha")
+    await expect(call("ses_wrap", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
+    // by ref the target is the wrapper itself, whose own document is benign: only the frame under it is on a CAPTCHA host
+    const ref = refOf(await read("ses_wrap", tab.tabId), /button "Wrapper"/)
+    expect((await call<Inspect>("ses_wrap", "inspect", { tabId: tab.tabId, ref })).field).toBe("captcha")
+    await expect(call("ses_wrap", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "refused_field" })
+  }, 60_000)
+
+  test("inspect names the frame's final origin after a redirect", async () => {
+    const tab = await open("ses_hopa", "hopaframe")
+    const ref = refOf(await read("ses_hopa", tab.tabId), /button "Moving"/)
+    await waitFor("the frame to reach origin a", async () => (await call<Inspect>("ses_hopa", "inspect", { tabId: tab.tabId, ref })).origin === browser.site.a.origin)
+    expect((await call<Inspect>("ses_hopa", "inspect", { tabId: tab.tabId, ref })).field).toBeNull()
+  }, 60_000)
+
+  test("inspect while a dialog is open answers with the dialog error, and Enter still works", async () => {
+    const tab = await open("ses_dlginspect", "dialog")
+    const ref = refOf(await read("ses_dlginspect", tab.tabId), /button "Delete"/)
+    const opened = await call<Action>("ses_dlginspect", "click", { tabId: tab.tabId, ref })
+    expect(opened.dialog?.type).toBe("confirm")
+    for (const params of [{ tabId: tab.tabId }, { tabId: tab.tabId, ref }, { tabId: tab.tabId, x: 50, y: 50 }]) {
+      const started = performance.now()
+      await expect(call("ses_dlginspect", "inspect", params)).rejects.toThrow(/confirm dialog is open: "Delete everything\?"/)
+      expect(performance.now() - started).toBeLessThan(2000)
+    }
+    expect((await call<Action>("ses_dlginspect", "key", { tabId: tab.tabId, keys: "Enter" })).text).toContain('text "confirmed"')
   }, 60_000)
 
   test("a confirm() comes back in the click result and Enter accepts it", async () => {

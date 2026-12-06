@@ -35,7 +35,24 @@ document.getElementById("b").addEventListener("click", (e) => { document.getElem
 <iframe title="Challenge" src="http://www.recaptcha.net:${b.port}/recaptcha/" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
   "/crossframe": ({ b }) => `<!doctype html><title>Cross frame</title>
 <iframe title="Report" src="${b.origin}/frame" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
-  "/recaptcha/": `<!doctype html><title>Challenge frame</title><button id="b" style="width:280px;height:100px" onclick="document.title='clicked'">I am not a robot</button>`,
+  // An input inside a document on the other origin; it echoes what happens to it into its own title.
+  "/framefield": `<!doctype html><title>idle</title><input id="n" aria-label="Number" style="width:280px;height:100px"
+onfocus="fetch('/echo?focused')" oninput="fetch('/echo?typed:' + encodeURIComponent(this.value))">`,
+  "/crossfield": ({ b }) => `<!doctype html><title>Cross field</title>
+<iframe title="Embedded form" role="button" src="${b.origin}/framefield" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  // A benign page that sends its frame to the fake CAPTCHA host after it loads.
+  "/hop": ({ b }) => `<!doctype html><title>Hop</title><script>location.replace("http://www.recaptcha.net:${b.port}/recaptcha/")</script>`,
+  "/hopframe": ({ b }) => `<!doctype html><title>Hop frame</title>
+<iframe title="Hopping" role="button" src="${b.origin}/hop" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  // A benign wrapper whose own child frame is the fake CAPTCHA.
+  "/wrap": ({ b }) => `<!doctype html><title>Wrap</title><iframe title="Inner" src="http://www.recaptcha.net:${b.port}/recaptcha/" style="width:280px;height:100px;border:0"></iframe>`,
+  "/wrapframe": ({ b }) => `<!doctype html><title>Wrap frame</title>
+<iframe title="Wrapper" role="button" src="${b.origin}/wrap" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  // A benign page on b that sends its frame to origin a.
+  "/hopa": ({ a }) => `<!doctype html><title>Hop to a</title><script>location.replace("${a.origin}/frame")</script>`,
+  "/hopaframe": ({ b }) => `<!doctype html><title>Hop to a frame</title>
+<iframe title="Moving" role="button" src="${b.origin}/hopa" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  "/recaptcha/": `<!doctype html><title>Challenge frame</title><button id="b" style="width:280px;height:100px" onclick="fetch('/echo?clicked')">I am not a robot</button>`,
   "/dialog": `<!doctype html><title>Dialog</title><p id="log">idle</p>
 <button onclick="document.getElementById('log').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Delete</button>
 <button onclick="alert('Saved'); document.getElementById('log').textContent = 'alerted'">Save</button>`,
@@ -44,6 +61,9 @@ document.getElementById("b").addEventListener("click", (e) => { document.getElem
   "/gotoslow": `<!doctype html><title>Go slow</title><button onclick="location.href='/slow'">Open report</button>`,
   "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
 }
+
+/** What pages in the test site reported through /echo, in order. Frames on another origin use it to say what they saw. */
+export const echoes: string[] = []
 
 /** Paths that answer only after a delay, in ms. */
 const delays: Record<string, number> = { "/slow": 8000 }
@@ -57,7 +77,12 @@ export function startSite(): Site {
       port: 0,
       hostname: "127.0.0.1",
       async fetch(req) {
-        const path = new URL(req.url).pathname
+        const url = new URL(req.url)
+        const path = url.pathname
+        if (path === "/echo") {
+          echoes.push(decodeURIComponent(url.search.slice(1)))
+          return new Response("ok")
+        }
         const page = pages[path]
         if (page === undefined) return new Response("not found", { status: 404 })
         if (delays[path]) await Bun.sleep(delays[path])
