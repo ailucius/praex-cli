@@ -289,8 +289,18 @@ export const scroll = async (req: Request) => {
 
 export const screenshot = async (req: Request) => {
   const { tabId } = owned(req)
-  const { data } = await cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" })
-  return { png: data }
+  // A background tab may not produce frames; a viewport override makes it render one at its current size.
+  const m = await cdp<{ cssVisualViewport: { clientWidth: number; clientHeight: number } }>(tabId, "Page.getLayoutMetrics")
+  const width = Math.max(1, Math.round(m.cssVisualViewport.clientWidth))
+  const height = Math.max(1, Math.round(m.cssVisualViewport.clientHeight))
+  await cdp(tabId, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
+  try {
+    const shot = cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" })
+    const late = new Promise<never>((_, reject) => setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), 15_000))
+    return { png: (await Promise.race([shot, late])).data }
+  } finally {
+    await chrome.debugger.sendCommand({ tabId }, "Emulation.clearDeviceMetricsOverride").catch(() => {})
+  }
 }
 
 export const release = async (req: Request) => {
