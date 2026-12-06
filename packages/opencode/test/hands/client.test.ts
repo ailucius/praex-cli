@@ -212,6 +212,53 @@ describe("HandsClient", () => {
     expect(got.length).toBe(1)
   })
 
+  test("a throwing listener does not stop later messages or listeners", async () => {
+    const host = await start()
+    const c = await connect()
+    const got: string[] = []
+    c.on("stopped", () => {
+      throw new Error("boom")
+    })
+    c.on("stopped", () => got.push("stopped"))
+    c.on("resumed", () => got.push("resumed"))
+    host.send({ event: "stopped", params: {} })
+    host.send({ event: "resumed", params: {} })
+    await until(() => got.length === 2)
+    expect(got).toEqual(["stopped", "resumed"])
+    expect(await c.call<any>("s", "tabs.list", {})).toEqual({ tabs: [{ id: 7 }] })
+  })
+
+  test("a throwing extension.disconnected listener still closes the client", async () => {
+    const host = await start({ handle: (req) => req.method === "read" })
+    const c = await connect()
+    c.on("extension.disconnected", () => {
+      throw new Error("boom")
+    })
+    const pending: Promise<any> = c.call("s", "read", {}).catch((e) => e)
+    await until(() => host.seen.some((m) => m.method === "read"))
+    host.stdin.end()
+    expect((await pending).code).toBe("not_running")
+    const after: any = await c.call("s", "tabs.list", {}).catch((e) => e)
+    expect(after.code).toBe("not_running")
+  })
+
+  test("an explicit undefined timeoutMs still gets the 30000 ms default", async () => {
+    await start({ handle: (req) => req.method === "read" })
+    const c = await connect()
+    const delays: unknown[] = []
+    const real = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: any, ms?: number, ...rest: any[]) => {
+      delays.push(ms)
+      return real(fn, ms, ...rest)
+    }) as typeof setTimeout
+    try {
+      void c.call("s", "read", {}, { timeoutMs: undefined }).catch(() => {})
+    } finally {
+      globalThis.setTimeout = real
+    }
+    expect(delays).toContain(30_000)
+  })
+
   test("closing the connection rejects pending calls with not_running", async () => {
     const host = await start({ handle: (req) => req.method === "read" })
     const c = await connect()

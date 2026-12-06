@@ -62,7 +62,7 @@ export class HandsClient {
   }
 
   call<T = unknown>(session: string, method: Method, params: Record<string, unknown>, opts: CallOptions = {}): Promise<T> {
-    return this.request<T>(session, method, params, { timeoutMs: 30_000, ...opts })
+    return this.request<T>(session, method, params, { ...opts, timeoutMs: opts.timeoutMs ?? 30_000 })
   }
 
   on(event: Event["event"], fn: (e: Event) => void): () => void {
@@ -103,8 +103,15 @@ export class HandsClient {
 
   private receive(msg: Response & Partial<Event>) {
     if (typeof msg.event === "string") {
-      for (const fn of [...(this.listeners.get(msg.event) ?? [])]) fn(msg as Event)
-      if (msg.event === "extension.disconnected") this.shutdown()
+      try {
+        for (const fn of [...(this.listeners.get(msg.event) ?? [])]) {
+          try {
+            fn(msg as Event)
+          } catch {} // a throwing listener must not break the socket handler or its siblings
+        }
+      } finally {
+        if (msg.event === "extension.disconnected") this.shutdown()
+      }
       return
     }
     const entry = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined
