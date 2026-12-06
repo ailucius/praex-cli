@@ -415,6 +415,9 @@ describe("tool.task", () => {
         expect(child.parentID).toBe(chat.id)
         expect(child.agent).toBe("reviewer")
         expect(child.permission).toEqual([
+          // only the main session drives the browser
+          { permission: "browser", pattern: "*", action: "deny" },
+          { permission: "browser_act", pattern: "*", action: "deny" },
           {
             permission: "todowrite",
             pattern: "*",
