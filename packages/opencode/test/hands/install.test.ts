@@ -26,6 +26,7 @@ const fakeRegistry = () => {
       calls.push(`remove ${key}`)
       keys.delete(key)
     },
+    has: (key) => keys.has(key),
   }
   return { writer, keys, calls }
 }
@@ -192,6 +193,25 @@ describe("hostStatus", () => {
     fs.writeFileSync(bin, "")
     install({ platform: "linux", home, binary: bin, extensionIds: IDS, onlyExisting: true })
     expect(hostStatus({ platform: "linux", home }).moved).toBe(false)
+  })
+
+  test("win32 reports only browsers whose registry key exists", () => {
+    const home = tmp()
+    const reg = fakeRegistry()
+    install({ platform: "win32", home, binary: "C:\\praex.exe", extensionIds: IDS, registry: reg.writer })
+    reg.writer.remove("HKCU\\Software\\Chromium\\NativeMessagingHosts\\com.praex.hands")
+    reg.writer.remove("HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.praex.hands")
+    expect(hostStatus({ platform: "win32", home, registry: reg.writer }).browsers).toEqual(["chrome", "brave"])
+  })
+
+  test("win32 manifest without registry keys is not installed", () => {
+    const home = tmp()
+    const reg = fakeRegistry()
+    install({ platform: "win32", home, binary: "C:\\praex.exe", extensionIds: IDS, registry: reg.writer })
+    expect(isInstalled({ platform: "win32", home, registry: reg.writer })).toBe(true)
+    reg.keys.clear()
+    expect(isInstalled({ platform: "win32", home, registry: reg.writer })).toBe(false)
+    expect(hostStatus({ platform: "win32", home, registry: reg.writer }).browsers).toEqual([])
   })
 
   test("empty when nothing is installed", () => {

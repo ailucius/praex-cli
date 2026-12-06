@@ -12,6 +12,7 @@ export const EXTENSION_IDS: string[] = []
 export interface RegistryWriter {
   set(key: string, value: string): void
   remove(key: string): void
+  has(key: string): boolean
 }
 
 /** Writes the per-user native messaging keys with the reg tool. Missing keys on remove are ignored. */
@@ -23,6 +24,9 @@ export function windowsRegistry(): RegistryWriter {
     },
     remove(key) {
       spawnSync("reg", ["delete", key, "/f"], { stdio: "ignore" })
+    },
+    has(key) {
+      return spawnSync("reg", ["query", key], { stdio: "ignore" }).status === 0
     },
   }
 }
@@ -165,17 +169,31 @@ export function uninstall(opts: UninstallOptions): { removed: string[] } {
   return { removed }
 }
 
-export function isInstalled(opts: { platform: NodeJS.Platform; home: string }): boolean {
-  return browserDirs(opts.platform, opts.home).some((b) => fs.existsSync(path.join(b.dir, manifestName)))
-}
-
-/** Browsers with a host manifest, and whether any launcher points at a program that no longer exists. */
-export function hostStatus(opts: { platform: NodeJS.Platform; home: string }): { browsers: string[]; moved: boolean } {
-  const browsers: string[] = []
-  let moved = false
+// On Windows all browsers share one manifest, so a browser counts only when its registry key exists too.
+function registered(opts: { platform: NodeJS.Platform; home: string; registry?: RegistryWriter }) {
+  const out: { browser: Browser; manifest: string }[] = []
+  const registry = opts.platform === "win32" ? (opts.registry ?? windowsRegistry()) : undefined
   for (const { browser, dir } of browserDirs(opts.platform, opts.home)) {
     const manifest = path.join(dir, manifestName)
     if (!fs.existsSync(manifest)) continue
+    if (registry && !registry.has(registryKey(browser))) continue
+    out.push({ browser, manifest })
+  }
+  return out
+}
+
+export function isInstalled(opts: { platform: NodeJS.Platform; home: string; registry?: RegistryWriter }): boolean {
+  return registered(opts).length > 0
+}
+
+/** Browsers with a host manifest, and whether any launcher points at a program that no longer exists. */
+export function hostStatus(opts: { platform: NodeJS.Platform; home: string; registry?: RegistryWriter }): {
+  browsers: string[]
+  moved: boolean
+} {
+  const browsers: string[] = []
+  let moved = false
+  for (const { browser, manifest } of registered(opts)) {
     browsers.push(browser)
     try {
       const launcher = JSON.parse(fs.readFileSync(manifest, "utf8")).path as string

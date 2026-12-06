@@ -6,6 +6,7 @@ import { Config } from "@/config/config"
 import { cmd } from "./cmd"
 import { effectCmd } from "../effect-cmd"
 import { HandsClient } from "../../hands/client"
+import { HandsError } from "../../hands/errors"
 import {
   EXTENSION_IDS,
   hostStatus,
@@ -34,8 +35,9 @@ export async function runStatus(opts: {
   let client: HandsClient
   try {
     client = await HandsClient.connect({ socket: opts.socket, timeoutMs: 500 })
-  } catch {
-    opts.print("Browser extension: not connected")
+  } catch (error) {
+    if (error instanceof HandsError && error.code !== "not_running") opts.print(error.message)
+    else opts.print("Browser extension: not connected")
     return
   }
   try {

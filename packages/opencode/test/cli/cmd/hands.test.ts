@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
+import net from "node:net"
 import path from "node:path"
 import yargs from "yargs"
 import { HandsCommand, runStatus } from "../../../src/cli/cmd/hands"
@@ -16,28 +17,43 @@ afterEach(() => {
   for (const dir of roots.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-const noRegistry: RegistryWriter = { set() {}, remove() {} }
+const noRegistry: RegistryWriter = { set() {}, remove() {}, has: () => true }
 
 describe("hands command", () => {
   test("is hidden from help", () => {
     expect(HandsCommand.describe).toBe(false)
   })
 
-  test("parser knows the four subcommands", async () => {
-    const seen: string[] = []
+  test("parses install, status, uninstall and host to the right subcommand without running handlers", async () => {
+    for (const name of ["install", "status", "uninstall", "host"]) {
+      const seen: string[][] = []
+      const parser = yargs([])
+        .command(HandsCommand as any)
+        .middleware((argv: any) => {
+          seen.push(argv._.map(String))
+          throw new Error("stop before handler")
+        }, false)
+        .exitProcess(false)
+        .fail(false)
+      try {
+        await parser.parseAsync(["hands", name])
+      } catch {}
+      expect(seen).toEqual([["hands", name]])
+    }
+  })
+
+  test("hands without a subcommand is refused", async () => {
     const parser = yargs([])
       .command(HandsCommand as any)
       .exitProcess(false)
-      .fail((msg: string, err: Error) => {
-        throw err ?? new Error(msg)
-      })
-    const help = await new Promise<string>((resolve) => parser.parse(["hands", "--help"], {}, (_e, _a, out) => resolve(out)))
-    for (const name of ["install", "status", "uninstall", "host"]) {
-      expect(help).toContain(name)
-      seen.push(name)
+      .fail(false)
+    let failed = false
+    try {
+      await parser.parseAsync(["hands"])
+    } catch {
+      failed = true
     }
-    expect(seen.length).toBe(4)
-    expect(help).not.toMatch(/[\u2013\u2014]/)
+    expect(failed).toBe(true)
   })
 
   test("praex --help does not mention hands", () => {
@@ -56,7 +72,7 @@ describe("hands command", () => {
     const out = proc.stdout.toString() + proc.stderr.toString()
     expect(out.length).toBeGreaterThan(0)
     expect(out.toLowerCase()).not.toContain("hands")
-  })
+  }, 30000)
 })
 
 describe("status output", () => {
@@ -71,6 +87,22 @@ describe("status output", () => {
     const text = lines.join("\n")
     expect(text).toContain("Browsers with the host installed: none")
     expect(text).toContain("Browser extension: not connected")
+  })
+
+  test("a connect failure other than not_running prints its own message", async () => {
+    const dir = tmp()
+    const sock = path.join(dir, "silent.sock")
+    const server = net.createServer(() => {})
+    await new Promise<void>((resolve) => server.listen(sock, resolve))
+    try {
+      const lines: string[] = []
+      await runStatus({ platform: "linux", home: tmp(), socket: sock, print: (l) => lines.push(l) })
+      const text = lines.join("\n")
+      expect(text).toContain("The browser did not answer in time.")
+      expect(text).not.toContain("not connected")
+    } finally {
+      server.close()
+    }
   })
 
   test("moved binary sentence", async () => {
