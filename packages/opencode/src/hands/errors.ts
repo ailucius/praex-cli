@@ -1,0 +1,43 @@
+export type HandsErrorCode =
+  | "not_installed"
+  | "not_running"
+  | "protocol_mismatch"
+  | "stopped"
+  | "tab_closed"
+  | "stale_ref"
+  | "refused_field"
+  | "not_interactive"
+  | "socket_unsafe"
+  | "busy_profile"
+  | "timeout"
+  | "failed"
+
+const TEXT: Record<HandsErrorCode, string> = {
+  not_installed: "Praex Hands is not set up. Run `praex hands install`, then add the Praex extension to Chrome.",
+  not_running: "Chrome with the Praex extension is not running. Open Chrome and try again.",
+  protocol_mismatch: "The Praex extension and this praex version do not match. Update both, then try again.",
+  stopped: "Browser control is off. Ask the user to turn it back on in the Praex extension.",
+  tab_closed: "The tab was closed.",
+  stale_ref: "The page changed. Read it again.",
+  refused_field: "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step.",
+  not_interactive: "Browser tools work in interactive Praex sessions only (the terminal app or the desktop app).",
+  // callers append the folder path
+  socket_unsafe: "The Praex Hands socket folder is not private to this user. Remove it and try again.",
+  busy_profile: "Another browser profile is connected to Praex.",
+  timeout: "The browser did not answer in time.",
+  failed: "The browser action failed.",
+}
+
+/** User-facing text for an error code. */
+export function message(code: HandsErrorCode): string {
+  return TEXT[code]
+}
+
+export class HandsError extends Error {
+  readonly code: HandsErrorCode
+  constructor(code: HandsErrorCode, text?: string) {
+    super(text ?? message(code))
+    this.name = "HandsError"
+    this.code = code
+  }
+}
