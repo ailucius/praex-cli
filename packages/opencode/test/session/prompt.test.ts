@@ -7,7 +7,7 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect } from "bun:test"
 import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs"
 import os from "os"
 import path from "path"
 import { fileURLToPath, pathToFileURL } from "url"
@@ -35,6 +35,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { SessionCompaction } from "../../src/session/compaction"
 import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
+import { Memory } from "../../src/session/memory"
 import { SessionProcessor } from "../../src/session/processor"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionRevert } from "../../src/session/revert"
@@ -3200,6 +3201,160 @@ it.instance(
         expect(step).not.toContain("write")
         expect(step).not.toContain("edit")
       }
+    }),
+  30_000,
+)
+
+// 6 Dec: model servers reuse the work for the longest start of a request they have seen before. The per-folder part
+// of the system text (model name line, working directory, date, project references) goes last, so a session in
+// another folder, or on another day, shares everything before it: the per-model prompt, instructions, memory, skills.
+const ENV_START = "You are powered by the model named"
+
+// The system text of a captured request: its system messages, in order.
+const systemText = (body: Record<string, unknown>) => {
+  const messages = Array.isArray(body.messages) ? (body.messages as { role?: unknown; content?: unknown }[]) : []
+  return messages
+    .filter((msg) => msg.role === "system")
+    .map((msg) =>
+      typeof msg.content === "string"
+        ? msg.content
+        : Array.isArray(msg.content)
+          ? msg.content.map((part: { text?: unknown }) => (typeof part?.text === "string" ? part.text : "")).join("")
+          : "",
+    )
+    .join("\n")
+}
+
+// The system texts of the model turns (a title request has no env part).
+const turnSystems = (llm: TestLLMServer["Service"]) =>
+  llm.inputs.pipe(Effect.map((bodies) => bodies.map(systemText).filter((text) => text.includes(ENV_START))))
+
+// Instructions, a skill and a memory index that do not depend on the folder: the instructions file and the skill sit
+// outside the project and are named by absolute path in the config; the memory index is the user's own.
+const sharedContext = Effect.fn("test.sharedContext")(function* () {
+  const shared = realpathSync(mkdtempSync(path.join(os.tmpdir(), "praex-cache-shared-")))
+  const rules = path.join(shared, "rules.md")
+  writeFileSync(rules, "# Shared rules\nKeep answers short.")
+  mkdirSync(path.join(shared, "skills", "cache-order"), { recursive: true })
+  writeFileSync(
+    path.join(shared, "skills", "cache-order", "SKILL.md"),
+    "---\nname: cache-order\ndescription: Checks the order of the system text.\n---\n# cache-order\n",
+  )
+  const hadMemoryDir = existsSync(Memory.dir)
+  const previousIndex = existsSync(Memory.indexPath) ? readFileSync(Memory.indexPath, "utf8") : undefined
+  mkdirSync(Memory.dir, { recursive: true })
+  writeFileSync(Memory.indexPath, "- [Prefers short answers](short-answers.md)\n")
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      if (previousIndex !== undefined) writeFileSync(Memory.indexPath, previousIndex)
+      else if (hadMemoryDir) rmSync(Memory.indexPath, { force: true })
+      else rmSync(Memory.dir, { recursive: true, force: true })
+      rmSync(shared, { recursive: true, force: true })
+    }),
+  )
+  return {
+    rules,
+    config: (url: string) => ({
+      ...providerCfg(url),
+      instructions: [rules],
+      skills: { paths: [path.join(shared, "skills")] },
+    }),
+  }
+})
+
+const allowAll = [{ permission: "*", pattern: "*", action: "allow" as const }]
+
+const oneTurn = (llm: TestLLMServer["Service"], text: string, sessionID?: SessionID) =>
+  Effect.gen(function* () {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const id = sessionID ?? (yield* sessions.create({ title: "Cache order", permission: allowAll })).id
+    yield* prompt.prompt({ sessionID: id, agent: "build", noReply: true, parts: [{ type: "text", text }] })
+    yield* llm.text("ok")
+    yield* prompt.loop({ sessionID: id })
+    return id
+  })
+
+it.instance(
+  "6 Dec: the folder and date come after the instructions, memory and skills",
+  () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const { directory } = yield* TestInstance
+      const shared = yield* sharedContext()
+      yield* writeConfig(directory, shared.config(llm.url))
+      yield* writeText(path.join(directory, "AGENTS.md"), "# Project rules\nRun the tests.")
+
+      yield* oneTurn(llm, "hello")
+
+      const systems = yield* turnSystems(llm)
+      expect(systems).toHaveLength(1)
+      const system = systems[0]
+      const env = system.indexOf("<env>")
+      expect(env).toBeGreaterThan(-1)
+      expect(system.indexOf(ENV_START)).toBeLessThan(env)
+      const parts = [
+        `Instructions from: ${shared.rules}`,
+        `Instructions from: ${path.join(directory, "AGENTS.md")}`,
+        "<memory-index>",
+        "<available_skills>",
+      ]
+      const placed = parts.map((part) => {
+        const at = system.indexOf(part)
+        return { part, found: at > -1, beforeEnvPart: at > -1 && at < system.indexOf(ENV_START) }
+      })
+      expect(placed).toEqual(parts.map((part) => ({ part, found: true, beforeEnvPart: true })))
+    }),
+  30_000,
+)
+
+it.instance(
+  "6 Dec: two folders send the same system text up to the folder block",
+  () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const { directory } = yield* TestInstance
+      const other = realpathSync(mkdtempSync(path.join(os.tmpdir(), "praex-cache-other-")))
+      yield* Effect.addFinalizer(() => Effect.sync(() => rmSync(other, { recursive: true, force: true })))
+      const shared = yield* sharedContext()
+      yield* writeConfig(directory, shared.config(llm.url))
+      yield* writeConfig(other, shared.config(llm.url))
+
+      yield* oneTurn(llm, "hello")
+      yield* oneTurn(llm, "hello").pipe(provideInstanceEffect(other))
+
+      const systems = yield* turnSystems(llm)
+      expect(systems).toHaveLength(2)
+      expect(systems[0]).toContain(`Working directory: ${directory}`)
+      expect(systems[1]).toContain(`Working directory: ${other}`)
+      const [first, second] = systems.map((text) => text.slice(0, Math.max(0, text.indexOf(ENV_START))))
+      expect(first.length).toBeGreaterThan(0)
+      expect(second).toBe(first)
+      // the shared start holds the instructions, memory and skills, not only the per-model prompt
+      expect(first).toContain(`Instructions from: ${shared.rules}`)
+      expect(first).toContain("<memory-index>")
+      expect(first).toContain("<available_skills>")
+    }),
+  30_000,
+)
+
+it.instance(
+  "6 Dec: the same folder sends a byte-identical system text on the second turn",
+  () =>
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      const { directory } = yield* TestInstance
+      const shared = yield* sharedContext()
+      yield* writeConfig(directory, shared.config(llm.url))
+      yield* writeText(path.join(directory, "AGENTS.md"), "# Project rules\nRun the tests.")
+
+      const id = yield* oneTurn(llm, "hello one")
+      yield* oneTurn(llm, "hello two", id)
+
+      const systems = yield* turnSystems(llm)
+      expect(systems).toHaveLength(2)
+      expect(systems[0].length).toBeGreaterThan(0)
+      expect(systems[1]).toBe(systems[0])
     }),
   30_000,
 )

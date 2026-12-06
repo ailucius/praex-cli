@@ -1536,7 +1536,9 @@ export const layer = Layer.effect(
               workspace ? Effect.succeed(undefined) : Memory.system().pipe(Effect.orElseSucceed(() => undefined)),
               MessageV2.toModelMessagesEffect(msgs, model),
             ])
-            const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
+            // The folder and date (env) go last so sessions in other folders, or on another day, share the
+            // model server's cached prompt for everything before them: instructions, memory and skills.
+            const system = [...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : []), ...env]
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             const result = yield* handle.process({
