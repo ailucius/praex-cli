@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Praex Hands",
+  "version": "0.1.0",
+  "description": "Lets the praex coding agent use this browser when you ask it to.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxRtpF3f6iXcFjA/gbKR/oxz9vcGm8YAGcns0Dtmf4g9rMcXL1FYJgOzhQJfQibJ3n8tqCsu7OVvK0YrkGrFp4KktGgfaoZMTsQ/CxI9hSgFZlNF1fTHWA7aHsapdBs5eoeLiTEIks+jDBpKPXtDrt50dil6rNZzjd4ynjS7flx2NplDavOzZBvpA40ZzNyN7tvXSbDEE7RuEg8xhkmz1GpfGAwEAeBQWEMW/nyO9l0cj3BGX3XwsztyV2yc/5s9vlOcv/PtJusWqW7kfw61Z9mu2TN3K2lJ6hsOhAPwX0Xf8jQn8m+WwHAJj0fTSXwrgx9hunMcB+3c5tooQQKJuRQIDAQAB",
+  "minimum_chrome_version": "120",
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "permissions": ["debugger", "tabs", "tabGroups", "nativeMessaging", "storage", "alarms"]
+}

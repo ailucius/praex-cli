@@ -1,0 +1,54 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import { chromeBinary, groupAlive, startBrowser } from "./harness"
+
+const chrome = chromeBinary()
+
+describe.skipIf(!chrome)(`e2e connect (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
+  let browser: Awaited<ReturnType<typeof startBrowser>>
+
+  beforeAll(async () => {
+    browser = await startBrowser()
+  }, 60_000)
+
+  afterAll(async () => {
+    await browser?.stop()
+  }, 60_000)
+
+  test(
+    "client hello reaches the extension and answers with the protocol version",
+    async () => {
+      const result = await browser.client.call<{ version: number; extension: string }>("ses_e2e", "hello", {}, { timeoutMs: 15_000 })
+      expect(result.version).toBe(1)
+      expect(typeof result.extension).toBe("string")
+    },
+    60_000,
+  )
+
+  test(
+    "unimplemented methods answer failed",
+    async () => {
+      await expect(browser.client.call("ses_e2e", "tabs.list", {}, { timeoutMs: 15_000 })).rejects.toMatchObject({ code: "failed" })
+    },
+    60_000,
+  )
+
+  test(
+    "evalInWorker reaches the service worker",
+    async () => {
+      expect(await browser.evalInWorker("1 + 1")).toBe(2)
+    },
+    60_000,
+  )
+
+  test(
+    "stop leaves no process in Chrome's group and removes the socket",
+    async () => {
+      const { pgid, socket } = browser.info
+      await browser.stop()
+      expect(groupAlive(pgid)).toBe(false)
+      expect(fs.existsSync(socket)).toBe(false)
+    },
+    60_000,
+  )
+})

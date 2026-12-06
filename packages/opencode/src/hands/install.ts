@@ -6,8 +6,8 @@ export type Browser = "chrome" | "chromium" | "brave" | "edge"
 
 export const HOST_NAME = "com.praex.hands"
 
-/** Chrome extension IDs allowed to start the host. The development ID is added with the extension. */
-export const EXTENSION_IDS: string[] = []
+/** Chrome extension IDs allowed to start the host. The first one is the development key. */
+export const EXTENSION_IDS: string[] = ["hiknbbociplfeajhnafkobokmbkpmbfe"]
 
 export interface RegistryWriter {
   set(key: string, value: string): void
