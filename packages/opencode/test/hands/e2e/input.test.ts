@@ -1,0 +1,176 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { chromeBinary, startBrowser } from "./harness"
+
+const chrome = chromeBinary()
+
+type Tab = { tabId: number; url: string; title: string }
+type Action = { text?: string; dialog?: { type: string; message: string } }
+type Inspect = { role: string; name: string; origin: string; field: string | null; submitName?: string }
+
+describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
+  let browser: Awaited<ReturnType<typeof startBrowser>>
+  const call = <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+    browser.client.call<T>(session, method, params, { timeoutMs: 30_000 })
+  const open = (session: string, path: string) => call<Tab>(session, "tabs.open", { url: new URL(path, browser.site.a).href })
+  const read = async (session: string, tabId: number) => (await call<{ text: string }>(session, "read", { tabId })).text
+  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e\\d+)\\]`).exec(text)![1]
+  const pageEval = (tabId: number, expression: string) =>
+    browser.evalInWorker(
+      `chrome.debugger.sendCommand({ tabId: ${tabId} }, "Runtime.evaluate", { expression: ${JSON.stringify(expression)}, returnByValue: true }).then((r) => r.result.value)`,
+    )
+
+  beforeAll(async () => {
+    browser = await startBrowser({ hostRules: "MAP www.recaptcha.net 127.0.0.1" })
+  }, 60_000)
+
+  afterAll(async () => {
+    await browser?.stop()
+  }, 60_000)
+
+  test("a click is a real, trusted click and the result carries the page after it", async () => {
+    const tab = await open("ses_click", "trusted")
+    const ref = refOf(await read("ses_click", tab.tabId), /button "Press me"/)
+    const result = await call<Action>("ses_click", "click", { tabId: tab.tabId, ref })
+    expect(result.text).toContain('text "isTrusted:true"')
+    expect(result.text!.length).toBeLessThanOrEqual(12_000)
+    expect(await pageEval(tab.tabId, "document.getElementById('log').textContent")).toBe("isTrusted:true")
+  }, 60_000)
+
+  test("a click by coordinates lands on the element at that point", async () => {
+    const tab = await open("ses_xy", "trusted")
+    const box = (await pageEval(tab.tabId, "(() => { const r = document.getElementById('b').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()")) as number[]
+    const result = await call<Action>("ses_xy", "click", { tabId: tab.tabId, x: box[0], y: box[1] })
+    expect(result.text).toContain("isTrusted:true")
+  }, 60_000)
+
+  test("type lands Croatian letters and emoji exactly, and 10,000 characters exactly", async () => {
+    const tab = await open("ses_type", "fields")
+    const text = await read("ses_type", tab.tabId)
+    const name = refOf(text, /textbox "Full name"/)
+    const notes = refOf(text, /textbox "Notes"/)
+    await call("ses_type", "type", { tabId: tab.tabId, ref: name, text: "Zdravo, ćevapi 😀" })
+    expect(await pageEval(tab.tabId, "document.getElementById('name').value")).toBe("Zdravo, ćevapi 😀")
+    const long = Array.from({ length: 10_000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("")
+    const result = await call<Action>("ses_type", "type", { tabId: tab.tabId, ref: notes, text: long })
+    expect(await pageEval(tab.tabId, "document.getElementById('notes').value")).toBe(long)
+    expect(result.text!.length).toBeLessThanOrEqual(12_000)
+    // clear replaces what is there; submit presses Enter in the form
+    const again = await call<Action>("ses_type", "type", { tabId: tab.tabId, ref: name, text: "Ana", clear: true, submit: true })
+    expect(await pageEval(tab.tabId, "document.getElementById('name').value")).toBe("Ana")
+    expect(again.text).toContain('text "submitted:Ana"')
+  }, 60_000)
+
+  test("password, one-time-code and card fields are refused, by type and by click", async () => {
+    const tab = await open("ses_refuse", "fields")
+    const text = await read("ses_refuse", tab.tabId)
+    for (const label of ["Secret", "Code", "Card number"]) {
+      const ref = refOf(text, new RegExp(`textbox "${label}"`))
+      await expect(call("ses_refuse", "type", { tabId: tab.tabId, ref, text: "x" })).rejects.toMatchObject({ code: "refused_field" })
+      await expect(call("ses_refuse", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "refused_field" })
+      const seen = await call<Inspect>("ses_refuse", "inspect", { tabId: tab.tabId, ref })
+      expect(seen.field).toBe(label === "Card number" ? "card" : "password")
+    }
+    expect(await pageEval(tab.tabId, "document.getElementById('pw').value + document.getElementById('card').value")).toBe("")
+    // a key into a focused password field is refused too
+    await pageEval(tab.tabId, "document.getElementById('pw').focus()")
+    await expect(call("ses_refuse", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({ code: "refused_field" })
+    // near miss: a field called cardigan_color is ordinary
+    const color = refOf(text, /textbox "Favourite colour"/)
+    await call("ses_refuse", "type", { tabId: tab.tabId, ref: color, text: "green" })
+    expect(await pageEval(tab.tabId, "document.getElementById('color').value")).toBe("green")
+  }, 60_000)
+
+  test("a click inside the CAPTCHA frame is refused, and the frame does not see it", async () => {
+    const tab = await open("ses_captcha", "captcha")
+    const seen = await call<Inspect>("ses_captcha", "inspect", { tabId: tab.tabId, x: 100, y: 120 })
+    expect(seen.field).toBe("captcha")
+    await expect(call("ses_captcha", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
+    // nothing reached the frame: its title is still the original
+    const targets = (await browser.evalInWorker(`chrome.debugger.getTargets().then((t) => t.map((x) => x.title))`)) as string[]
+    expect(targets).not.toContain("clicked")
+  }, 60_000)
+
+  test("inspect names a button and its role, and reports the form's submit button for a field", async () => {
+    const tab = await open("ses_inspect", "fields")
+    const text = await read("ses_inspect", tab.tabId)
+    const button = await call<Inspect>("ses_inspect", "inspect", { tabId: tab.tabId, ref: refOf(text, /button "Place order"/) })
+    expect(button).toMatchObject({ role: "button", name: "Place order", origin: browser.site.a.origin, field: null })
+    const field = await call<Inspect>("ses_inspect", "inspect", { tabId: tab.tabId, ref: refOf(text, /textbox "Full name"/) })
+    expect(field).toMatchObject({ role: "textbox", name: "Full name", field: null, submitName: "Place order" })
+    const plain = await call<Inspect>("ses_inspect", "inspect", { tabId: tab.tabId, ref: refOf(text, /button "Plain button"/) })
+    expect(plain.submitName).toBeUndefined()
+    // with no target, inspect looks at the focused element
+    await pageEval(tab.tabId, "document.getElementById('name').focus()")
+    expect(await call<Inspect>("ses_inspect", "inspect", { tabId: tab.tabId })).toMatchObject({ role: "textbox", name: "Full name" })
+  }, 60_000)
+
+  test("a confirm() comes back in the click result and Enter accepts it", async () => {
+    const tab = await open("ses_dialog", "dialog")
+    const ref = refOf(await read("ses_dialog", tab.tabId), /button "Delete"/)
+    const started = performance.now()
+    const clicked = await call<Action>("ses_dialog", "click", { tabId: tab.tabId, ref })
+    expect(performance.now() - started).toBeLessThan(5000)
+    expect(clicked.dialog).toEqual({ type: "confirm", message: "Delete everything?" })
+    // while it is open, other actions answer plainly instead of hanging
+    await expect(call("ses_dialog", "click", { tabId: tab.tabId, ref })).rejects.toThrow(/dialog is open/i)
+    const answered = await call<Action>("ses_dialog", "key", { tabId: tab.tabId, keys: "Enter" })
+    expect(answered.text).toContain('text "confirmed"')
+  }, 60_000)
+
+  test("Escape dismisses a confirm, and an alert is closed with Enter", async () => {
+    const tab = await open("ses_dialog2", "dialog")
+    let text = await read("ses_dialog2", tab.tabId)
+    const del = await call<Action>("ses_dialog2", "click", { tabId: tab.tabId, ref: refOf(text, /button "Delete"/) })
+    expect(del.dialog?.type).toBe("confirm")
+    expect((await call<Action>("ses_dialog2", "key", { tabId: tab.tabId, keys: "Escape" })).text).toContain('text "cancelled"')
+    text = await read("ses_dialog2", tab.tabId)
+    const save = await call<Action>("ses_dialog2", "click", { tabId: tab.tabId, ref: refOf(text, /button "Save"/) })
+    expect(save.dialog).toEqual({ type: "alert", message: "Saved" })
+    expect((await call<Action>("ses_dialog2", "key", { tabId: tab.tabId, keys: "Enter" })).text).toContain('text "alerted"')
+  }, 60_000)
+
+  test("a click that opens a file picker is not answered by Praex", async () => {
+    const tab = await open("ses_chooser", "chooser")
+    const ref = refOf(await read("ses_chooser", tab.tabId), /button "Attach file"/)
+    const result = await call<Action>("ses_chooser", "click", { tabId: tab.tabId, ref })
+    expect(result.text).toContain("A file picker opened. Ask the user to choose the file.")
+  }, 60_000)
+
+  test("keys: Control+A selects and Backspace deletes, Tab moves focus", async () => {
+    const tab = await open("ses_keys", "fields")
+    const text = await read("ses_keys", tab.tabId)
+    await call("ses_keys", "type", { tabId: tab.tabId, ref: refOf(text, /textbox "Full name"/), text: "abc" })
+    await call("ses_keys", "key", { tabId: tab.tabId, keys: "Control+A" })
+    await call("ses_keys", "key", { tabId: tab.tabId, keys: "Backspace" })
+    expect(await pageEval(tab.tabId, "document.getElementById('name').value")).toBe("")
+    await call("ses_keys", "key", { tabId: tab.tabId, keys: "Tab" })
+    expect(await pageEval(tab.tabId, "document.activeElement.id")).toBe("notes")
+    await call("ses_keys", "key", { tabId: tab.tabId, keys: "Shift+Tab" })
+    expect(await pageEval(tab.tabId, "document.activeElement.id")).toBe("name")
+  }, 60_000)
+
+  test("a ref from before a navigation is stale", async () => {
+    const tab = await open("ses_stale", "trusted")
+    const ref = refOf(await read("ses_stale", tab.tabId), /button "Press me"/)
+    await call("ses_stale", "navigate", { tabId: tab.tabId, url: new URL("fields", browser.site.a).href })
+    await expect(call("ses_stale", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "stale_ref" })
+    await expect(call("ses_stale", "type", { tabId: tab.tabId, ref, text: "x" })).rejects.toMatchObject({ code: "stale_ref" })
+    await expect(call("ses_stale", "click", { tabId: tab.tabId, ref: "e999999" })).rejects.toMatchObject({ code: "stale_ref" })
+  }, 60_000)
+
+  test("closing the tab while a click waits for the page to settle answers tab_closed within 2 s", async () => {
+    const tab = await open("ses_gone", "gotoslow")
+    const ref = refOf(await read("ses_gone", tab.tabId), /button "Open report"/)
+    const pending = call<Action>("ses_gone", "click", { tabId: tab.tabId, ref })
+    const outcome = pending.then(
+      () => "resolved",
+      (error: { code?: string }) => ({ code: error.code, at: performance.now() }),
+    )
+    await new Promise((r) => setTimeout(r, 1500)) // the click has landed and the slow page is loading
+    const closedAt = performance.now()
+    await browser.evalInWorker(`chrome.tabs.remove(${tab.tabId}).then(() => true)`)
+    const result = (await outcome) as { code: string; at: number }
+    expect(result.code).toBe("tab_closed")
+    expect(result.at - closedAt).toBeLessThan(2000)
+  }, 60_000)
+})

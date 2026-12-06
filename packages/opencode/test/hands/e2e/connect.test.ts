@@ -39,7 +39,7 @@ describe.skipIf(!chrome)(`e2e connect (Chrome: ${chrome ?? "none found; set PRAE
   test(
     "unimplemented methods answer failed",
     async () => {
-      await expect(browser.client.call("ses_e2e", "inspect", {}, { timeoutMs: 15_000 })).rejects.toMatchObject({ code: "failed" })
+      await expect(browser.client.call("ses_e2e", "origins.allow", {}, { timeoutMs: 15_000 })).rejects.toMatchObject({ code: "failed" })
     },
     60_000,
   )

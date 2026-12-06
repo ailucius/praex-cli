@@ -3,8 +3,10 @@ const buttonList = (n: number) => Array.from({ length: n }, (_, i) => `<button>I
 const buttons = buttonList(20_000)
 const bigButtons = buttonList(5_000)
 
-/** Two local origins for end-to-end tests. Later tasks add their pages to `pages`. */
-export const pages: Record<string, string> = {
+type Origins = { a: URL; b: URL }
+
+/** Two local origins for end-to-end tests. Later tasks add their pages to `pages`. A page may depend on the origins. */
+export const pages: Record<string, string | ((origins: Origins) => string)> = {
   "/": `<!doctype html><title>Praex Hands test site</title><h1>Test site</h1><p>Index page.</p>`,
   "/long": `<!doctype html><title>Long page</title><h1>Long page</h1>${paragraphs}<button>Save and publish</button>`,
   "/huge": `<!doctype html><title>Huge page</title><h1>Huge page</h1>${buttons}`,
@@ -14,24 +16,55 @@ export const pages: Record<string, string> = {
   "/scrollpos": `<!doctype html><title>Scroll position</title><p id="pos">scrollY=0</p><div style="height:5000px">tall</div><script>
 addEventListener("scroll", () => { document.getElementById("pos").textContent = "scrollY=" + Math.round(scrollY) })
 </script>`,
+  // Input pages write what they observe into #log, so a test reads it back with a follow-up read.
+  "/trusted": `<!doctype html><title>Trusted input</title><p id="log">idle</p><button id="b">Press me</button><script>
+document.getElementById("b").addEventListener("click", (e) => { document.getElementById("log").textContent = "isTrusted:" + e.isTrusted })
+</script>`,
+  "/fields": `<!doctype html><title>Fields</title><p id="log">idle</p>
+<form onsubmit="document.getElementById('log').textContent = 'submitted:' + document.getElementById('name').value; return false">
+<label>Full name <input id="name" type="text"></label>
+<label>Notes <textarea id="notes"></textarea></label>
+<label>Secret <input id="pw" type="password"></label>
+<label>Code <input id="otp" type="text" autocomplete="one-time-code"></label>
+<label>Card number <input id="card" type="text"></label>
+<label>Favourite colour <input id="color" name="cardigan_color" type="text"></label>
+<button type="submit">Place order</button>
+</form>
+<button id="plain" onclick="document.getElementById('log').textContent = 'plain'">Plain button</button>`,
+  "/captcha": ({ b }) => `<!doctype html><title>Captcha</title><p id="log">idle</p>
+<iframe title="Challenge" src="http://www.recaptcha.net:${b.port}/recaptcha/" style="position:absolute;left:20px;top:80px;width:300px;height:120px;border:0"></iframe>`,
+  "/recaptcha/": `<!doctype html><title>Challenge frame</title><button id="b" style="width:280px;height:100px" onclick="document.title='clicked'">I am not a robot</button>`,
+  "/dialog": `<!doctype html><title>Dialog</title><p id="log">idle</p>
+<button onclick="document.getElementById('log').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Delete</button>
+<button onclick="alert('Saved'); document.getElementById('log').textContent = 'alerted'">Save</button>`,
+  "/chooser": `<!doctype html><title>Chooser</title><p id="log">idle</p><input id="f" type="file" hidden>
+<button onclick="document.getElementById('f').click()">Attach file</button>`,
+  "/gotoslow": `<!doctype html><title>Go slow</title><button onclick="location.href='/slow'">Open report</button>`,
+  "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
 }
+
+/** Paths that answer only after a delay, in ms. */
+const delays: Record<string, number> = { "/slow": 8000 }
 
 export type Site = { a: URL; b: URL; stop(): void }
 
 export function startSite(): Site {
-  const serve = () =>
+  const origins = (): Origins => ({ a: new URL(`http://127.0.0.1:${a.port}/`), b: new URL(`http://127.0.0.1:${b.port}/`) })
+  const serve = (): ReturnType<typeof Bun.serve> =>
     Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch(req) {
-        const html = pages[new URL(req.url).pathname]
-        return html === undefined
-          ? new Response("not found", { status: 404 })
-          : new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } })
+      async fetch(req) {
+        const path = new URL(req.url).pathname
+        const page = pages[path]
+        if (page === undefined) return new Response("not found", { status: 404 })
+        if (delays[path]) await Bun.sleep(delays[path])
+        const html: string = typeof page === "function" ? page(origins()) : page
+        return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } })
       },
     })
-  const a = serve()
-  const b = serve()
+  const a: ReturnType<typeof Bun.serve> = serve()
+  const b: ReturnType<typeof Bun.serve> = serve()
   return {
     a: new URL(`http://127.0.0.1:${a.port}/`),
     b: new URL(`http://127.0.0.1:${b.port}/`),

@@ -3,10 +3,10 @@ import { format, type AXNode } from "./snapshot"
 import { session, sessions, type SessionState } from "./state"
 
 export const READ_CAP = 24_000
-const SETTLE_MS = 10_000
+export const SETTLE_MS = 10_000
 const CDP_VERSION = "1.3"
 
-const fail = (code: string, message: string) => Object.assign(new Error(message), { code })
+export const fail = (code: string, message: string) => Object.assign(new Error(message), { code })
 const tabClosed = () => fail("tab_closed", "The tab was closed.")
 
 /** Tabs this worker has attached the debugger to. Chrome drops attachments when the worker restarts. */
@@ -14,7 +14,7 @@ const attached = new Set<number>()
 const attaching = new Map<number, Promise<void>>()
 
 /** The tab id from a request, only if the caller's session owns it. A foreign or unknown tab looks the same. */
-function owned(req: Request): { s: SessionState; tabId: number } {
+export function owned(req: Request): { s: SessionState; tabId: number } {
   const tabId = req.params.tabId
   const s = sessions.get(req.session)
   if (typeof tabId !== "number" || !s || !s.tabs.has(tabId)) throw tabClosed()
@@ -27,7 +27,10 @@ function forget(s: SessionState, tabId: number) {
   if (s.selected === tabId) s.selected = [...s.tabs].at(-1)
 }
 
-async function attach(tabId: number): Promise<void> {
+/** Run after each new attachment, before it counts as attached. input.ts registers its page events here. */
+export const onAttach: ((tabId: number) => Promise<void>)[] = []
+
+export async function attach(tabId: number): Promise<void> {
   if (attached.has(tabId)) return
   let pending = attaching.get(tabId)
   if (!pending) {
@@ -42,6 +45,7 @@ async function attach(tabId: number): Promise<void> {
       await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true })
       // With the domain on, Chrome keeps the tree up to date, so the first read does not pay to build it.
       await chrome.debugger.sendCommand({ tabId }, "Accessibility.enable")
+      for (const hook of onAttach) await hook(tabId)
       attached.add(tabId)
     })().finally(() => attaching.delete(tabId))
     attaching.set(tabId, pending)
@@ -54,7 +58,7 @@ async function attach(tabId: number): Promise<void> {
   }
 }
 
-async function cdp<T = any>(tabId: number, method: string, params?: object): Promise<T> {
+export async function cdp<T = any>(tabId: number, method: string, params?: object): Promise<T> {
   await attach(tabId)
   try {
     return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T
@@ -122,7 +126,7 @@ const webUrl = (value: unknown): string => {
   throw fail("failed", "Only full http and https addresses can be opened.")
 }
 
-async function info(tabId: number) {
+export async function info(tabId: number) {
   const t = await chrome.tabs.get(tabId).catch(() => undefined)
   if (!t) throw tabClosed()
   return { url: t.url ?? t.pendingUrl ?? "", title: t.title ?? "" }
@@ -201,7 +205,7 @@ type FrameTree = { frame: { id: string }; childFrames?: FrameTree[] }
 const frameIds = (tree: FrameTree): string[] => (tree.childFrames ?? []).flatMap((c) => [c.frame.id, ...frameIds(c)])
 
 /** Every AX node of the page: the main frame, then each same-origin iframe right after its owner node. */
-async function fullTree(tabId: number): Promise<AXNode[]> {
+export async function fullTree(tabId: number): Promise<AXNode[]> {
   const [mainTree, frames] = await Promise.all([
     cdp<{ nodes: AXNode[] }>(tabId, "Accessibility.getFullAXTree"),
     cdp<{ frameTree: FrameTree }>(tabId, "Page.getFrameTree"),

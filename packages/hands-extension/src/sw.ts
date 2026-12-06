@@ -1,5 +1,6 @@
 import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
 import { loadState } from "./state"
+import * as input from "./input"
 import * as tabs from "./tabs"
 
 const HOST = "com.praex.hands"
@@ -27,10 +28,10 @@ export const handlers: Record<Method, Handler> = {
   read: tabs.read,
   scroll: tabs.scroll,
   screenshot: tabs.screenshot,
-  inspect: notYet("inspect"),
-  click: notYet("click"),
-  type: notYet("type"),
-  key: notYet("key"),
+  inspect: input.inspect,
+  click: input.click,
+  type: input.type,
+  key: input.key,
   "origins.allow": notYet("origins.allow"),
   "navigation.decide": notYet("navigation.decide"),
   state: notYet("state"),
@@ -91,9 +92,17 @@ function connect() {
   p.postMessage({ method: "hello", params: { version: PROTOCOL_VERSION, extension: extensionVersion() } })
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => tabs.onTabRemoved(tabId, emit))
-chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId !== undefined) tabs.onDebuggerDetached(source.tabId)
+chrome.tabs.onRemoved.addListener((tabId) => {
+  input.onTabGone(tabId)
+  tabs.onTabRemoved(tabId, emit)
+})
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (source.tabId === undefined) return
+  input.onDetached(source.tabId, reason)
+  tabs.onDebuggerDetached(source.tabId)
+})
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (source.tabId !== undefined && source.sessionId === undefined) input.onEvent(source.tabId, method, (params ?? {}) as Record<string, any>)
 })
 
 chrome.alarms.onAlarm.addListener((alarm) => {
