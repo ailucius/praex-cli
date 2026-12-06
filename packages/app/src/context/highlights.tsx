@@ -7,8 +7,17 @@ import { useSettings } from "@/context/settings"
 import { persisted } from "@/utils/persist"
 import { DialogReleaseNotes, type Highlight } from "@/components/dialog-release-notes"
 
-// Praex release feed (written by praex-web/release.sh): [{ version, date, notes: string[] }]
-const CHANGELOG_URL = "https://praex.ai/dl/changelog.json"
+// Praex release feeds, each [{ version, date, notes: string[] }]: the CLI's (written by praex-web/release.sh) and,
+// since 6 Dec, the desktop app's own (release-desktop.sh --note). The desktop app has its own version numbers, so
+// it reads its own feed; until 0.1.43 it read the CLI's and showed CLI notes after a desktop update.
+const CHANGELOG_URL = {
+  web: "https://praex.ai/dl/changelog.json",
+  desktop: "https://praex.ai/dl/desktop/changelog.json",
+} as const
+
+export function changelogUrl(platform: keyof typeof CHANGELOG_URL) {
+  return CHANGELOG_URL[platform]
+}
 
 type Store = {
   version?: string
@@ -114,11 +123,13 @@ function sliceHighlights(input: { releases: ParsedRelease[]; current?: string; p
   const previous = normalizeVersion(input.previous)
   const releases = input.releases
 
+  // 6 Dec: a version the feed does not list gets no notes. Falling back to the newest entry showed notes written
+  // for another version (the desktop app read the CLI feed; the web build's version is not a CLI version).
   const start = (() => {
     if (!current) return 0
-    const index = releases.findIndex((release) => normalizeVersion(release.tag) === current)
-    return index === -1 ? 0 : index
+    return releases.findIndex((release) => normalizeVersion(release.tag) === current)
   })()
+  if (start === -1) return []
 
   const end = (() => {
     if (!previous) return releases.length
@@ -141,7 +152,7 @@ function dedupeKey(highlight: Highlight) {
   return [highlight.title, highlight.description, highlight.media?.type ?? "", highlight.media?.src ?? ""].join("\n")
 }
 
-function loadReleaseHighlights(value: unknown, current?: string, previous?: string) {
+export function loadReleaseHighlights(value: unknown, current?: string, previous?: string) {
   const releases = parseChangelog(value)
   if (!releases?.length) return []
   return sliceHighlights({ releases, current, previous })
@@ -187,7 +198,7 @@ export const { use: useHighlights, provider: HighlightsProvider } = createSimple
         clearTimer()
       })
 
-      fetcher(CHANGELOG_URL, {
+      fetcher(changelogUrl(platform.platform), {
         signal: controller.signal,
         headers: { Accept: "application/json" },
       })
