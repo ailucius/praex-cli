@@ -29,6 +29,14 @@ export class HandsClient {
     })
     socket.on("close", () => this.shutdown())
     socket.on("error", () => this.shutdown())
+    // An idle connection must not keep a one-shot process alive: the socket is only ref'd while a call is pending.
+    socket.unref()
+  }
+
+  private updateRef() {
+    if (this.closed) return
+    if (this.pending.size > 0) this.socket.ref()
+    else this.socket.unref()
   }
 
   /** Connects and checks the protocol version. `timeoutMs` (default 2000) covers connect plus hello. */
@@ -91,10 +99,12 @@ export class HandsClient {
       }
       const settle = (fn: () => void) => {
         if (!this.pending.delete(id)) return
+        this.updateRef()
         done()
         fn()
       }
       this.pending.set(id, { resolve, reject, done })
+      this.updateRef()
       opts.signal?.addEventListener("abort", onAbort, { once: true })
       const req = { id, session, method, params, ...(opts.title === undefined ? {} : { title: opts.title }) }
       this.socket.write(encodeLine(req), (error) => error && this.shutdown())
@@ -117,6 +127,7 @@ export class HandsClient {
     const entry = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined
     if (!entry) return // late reply after abort or timeout
     this.pending.delete(msg.id)
+    this.updateRef()
     entry.done()
     if (msg.error) entry.reject(new HandsError(msg.error.code, msg.error.message))
     else entry.resolve(msg.result)
