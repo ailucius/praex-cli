@@ -121,9 +121,16 @@ function stubRelay() {
 describe("createRemoteControl: the board goes to the relay", () => {
   const env = { url: process.env.PRAEX_RELAY_URL, fake: process.env.PRAEX_RC_FAKE_AUTH }
   let relay: ReturnType<typeof stubRelay> | undefined
-  afterEach(() => {
+  afterEach(async () => {
     relay?.stop()
     relay = undefined
+    // The sign-in is process-wide: left behind, it makes Praex the default model for every later test file,
+    // and their chats go to the real gateway instead of their local test server.
+    await AppRuntime.runPromise(
+      Effect.gen(function* () {
+        yield* (yield* Auth.Service).remove("praex-cloud")
+      }),
+    )
     process.env.PRAEX_RELAY_URL = env.url
     process.env.PRAEX_RC_FAKE_AUTH = env.fake
     if (env.url === undefined) delete process.env.PRAEX_RELAY_URL
