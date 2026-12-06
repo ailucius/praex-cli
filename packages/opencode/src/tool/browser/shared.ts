@@ -5,7 +5,7 @@ import * as Access from "../../hands/access"
 import { getClient, type HandsClient } from "../../hands/client"
 import { HandsError } from "../../hands/errors"
 import { isInstalled } from "../../hands/install"
-import type { Method } from "../../hands/protocol"
+import type { Method, PageMethod } from "../../hands/protocol"
 import type * as Tool from "../tool"
 
 type Caller = Pick<HandsClient, "call"> & Partial<Pick<HandsClient, "on">>
@@ -128,8 +128,19 @@ async function answerPaused(
  * host is not set up or not running, or when the extension answers with an error. The title of the session goes
  * along on its first call only. While the call is pending, a page navigating to a site the session has not used asks
  * the first-use question here, and the answer goes back to the extension, which was holding the navigation.
+ * Requests about a page's content go through `runOn`, which names the site.
  */
-export const run = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Effect.Effect<T, Error, Session.Service> =>
+export const run = <T>(ctx: Ctx, method: Exclude<Method, PageMethod>, params: Record<string, unknown>) => send<T>(ctx, method, params)
+
+/**
+ * One request about the page in `tab`: it carries the tab and the site the tool saw there, the origin of the address
+ * tabs.list gave. That is the site the tool asked about (for a click into a frame, the page that holds the frame). The
+ * extension refuses the request when the tab shows another site by the time it runs.
+ */
+export const runOn = <T>(ctx: Ctx, tab: Tab, method: PageMethod, params: Record<string, unknown> = {}) =>
+  send<T>(ctx, method, { ...params, tabId: tab.tabId, origin: originOf(tab.url) })
+
+const send = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Effect.Effect<T, Error, Session.Service> =>
   Effect.gen(function* () {
     yield* Access.requireInteractive(ctx)
     const first = !titled.has(ctx.sessionID)
@@ -182,6 +193,8 @@ export function webOrigin(url: string): string {
 }
 
 export type TabInfo = { tabId: number; url: string; title: string; selected: boolean }
+/** A tab as the tool saw it: its id and the address tabs.list gave. */
+export type Tab = { tabId: number; url: string }
 
 /** The session's selected tab. Never opens one. */
 export const currentTab = (ctx: Ctx) =>
@@ -189,7 +202,7 @@ export const currentTab = (ctx: Ctx) =>
     const { tabs } = yield* run<{ tabs: TabInfo[] }>(ctx, "tabs.list", {})
     const tab = tabs.find((t) => t.selected)
     if (!tab) return yield* Effect.fail(new Error("This session has no selected tab. Open one with browser_tabs (action open)."))
-    return { tabId: tab.tabId, url: tab.url }
+    return { tabId: tab.tabId, url: tab.url } satisfies Tab
   })
 
 export type Inspect = {
@@ -211,12 +224,12 @@ export const refusal = (field: NonNullable<Inspect["field"]>) =>
   new HandsError("refused_field", `That is ${KIND[field]}. Praex does not act on it. Ask the user to do this step.`)
 
 /** What the extension says about the element an action would hit. A target with no ref or x, y means the focused element. */
-export const inspect = (ctx: Ctx, tabId: number, target: { ref?: string; x?: number; y?: number }) =>
-  run<Inspect>(ctx, "inspect", { tabId, ...defined(target) })
+export const inspect = (ctx: Ctx, tab: Tab, target: { ref?: string; x?: number; y?: number }) =>
+  runOn<Inspect>(ctx, tab, "inspect", defined(target))
 
 /** Like `inspect`, but a password, card, CAPTCHA or unchecked frame target fails with `refused_field`. */
-export const inspectChecked = (ctx: Ctx, tabId: number, target: { ref?: string; x?: number; y?: number }) =>
-  Effect.flatMap(inspect(ctx, tabId, target), (seen) => (seen.field ? Effect.fail(refusal(seen.field)) : Effect.succeed(seen)))
+export const inspectChecked = (ctx: Ctx, tab: Tab, target: { ref?: string; x?: number; y?: number }) =>
+  Effect.flatMap(inspect(ctx, tab, target), (seen) => (seen.field ? Effect.fail(refusal(seen.field)) : Effect.succeed(seen)))
 
 /** The type and text of a JS dialog, when this error is the extension saying one is open. */
 export function openDialog(error: unknown): { type: string; message: string } | undefined {

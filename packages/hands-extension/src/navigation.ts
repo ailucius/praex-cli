@@ -142,6 +142,76 @@ export function dropTab(tabId: number) {
   mainFrames.delete(tabId)
   childFrames.delete(tabId)
   refusals.delete(tabId)
+  committed.delete(tabId) // learned again from the frame tree when the debugger attaches
+  land(tabId)
+}
+
+// ---------------------------------------------------------------- the site a page request names
+
+/**
+ * Per tab: the address of the document the main frame shows, from the page events. Those arrive before the tabs API
+ * reports the new address (measured: about 1 ms before chrome.tabs.onUpdated), so they are the first word on a commit.
+ */
+const committed = new Map<number, string>()
+const shownUrl = (frame: { url?: string; unreachableUrl?: string }) => String(frame.unreachableUrl || frame.url || "")
+
+/** The origin of the page the tab shows now, by the page events. Undefined when it is not an http or https page. */
+export const shownOrigin = (tabId: number) => webOrigin(committed.get(tabId) ?? "")
+
+/** Per tab: a top-level navigation the extension let through that has neither committed nor failed yet. */
+type Flight = { origin?: string; networkId?: string }
+const flights = new Map<number, Flight>()
+const landings = new Map<number, Set<() => void>>()
+
+/** A page request waits at most this long for a navigation that is on its way to another site. */
+export const FLIGHT_WAIT_MS = 5_000
+
+/** The tab's navigation committed or failed (only the one with this network id, when given). Waiting requests go on. */
+function land(tabId: number, networkId?: string) {
+  const flight = flights.get(tabId)
+  if (!flight || (networkId !== undefined && flight.networkId !== networkId)) return
+  flights.delete(tabId)
+  for (const wake of [...(landings.get(tabId) ?? [])]) wake()
+}
+
+/**
+ * Waits while a navigation the extension let through is on its way to a site other than `origin`, at most
+ * FLIGHT_WAIT_MS. False when it is still on its way then. One to the same site cannot take the tab elsewhere: a
+ * redirect from it to another site is paused again, and while a request runs that pause is held and asked.
+ */
+export async function settled(tabId: number, origin: string): Promise<boolean> {
+  const end = Date.now() + FLIGHT_WAIT_MS
+  while (true) {
+    const flight = flights.get(tabId)
+    if (!flight || flight.origin === origin) return true
+    const left = end - Date.now()
+    if (left <= 0) {
+      // Some navigations end without a page of their own (a download, an empty answer). Then nothing is pending in the tab.
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+      if (tab && !tab.pendingUrl && flights.get(tabId) === flight) {
+        flights.delete(tabId)
+        return true
+      }
+      return false
+    }
+    await new Promise<void>((resolve) => {
+      const set = landings.get(tabId) ?? new Set<() => void>()
+      landings.set(tabId, set)
+      const wake = () => {
+        clearTimeout(timer)
+        set.delete(wake)
+        resolve()
+      }
+      const timer = setTimeout(wake, left)
+      set.add(wake)
+    })
+  }
+}
+
+/** True when, right now, the tab shows `origin` and no navigation to another site is on its way. */
+export function stillOn(tabId: number, origin: string): boolean {
+  const flight = flights.get(tabId)
+  return shownOrigin(tabId) === origin && (!flight || flight.origin === origin)
 }
 
 export function dropSession(sid: string) {
@@ -183,9 +253,15 @@ async function enable(tabId: number) {
   await chrome.debugger.sendCommand({ tabId }, "Network.enable")
   await chrome.debugger.sendCommand({ tabId }, "Network.setBypassServiceWorker", { bypass: true })
   await chrome.debugger.sendCommand({ tabId }, "Fetch.enable", { patterns: [{ resourceType: "Document", requestStage: "Request" }] })
-  const tree = (await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree")) as { frameTree: { frame: { id: string } } }
+  const tree = (await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree")) as {
+    frameTree: { frame: { id: string; url?: string; unreachableUrl?: string } }
+  }
   mainFrames.set(tabId, tree.frameTree.frame.id)
   childFrames.delete(tabId)
+  committed.set(tabId, shownUrl(tree.frameTree.frame))
+  // A navigation that started before the debugger came is on its way with nobody having seen it: the next request waits for it.
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  if (tab?.pendingUrl) flights.set(tabId, { origin: webOrigin(tab.pendingUrl) })
 }
 
 export function install(sendEvent: Emit) {
@@ -209,6 +285,12 @@ async function onRequestPaused(tabId: number, p: Record<string, any>) {
   const requestId = String(p.requestId)
   const send = (method: string, extra: object = {}) =>
     chrome.debugger.sendCommand({ tabId }, method, { requestId, ...extra }).catch(() => {}) // the request or tab is gone
+  const networkId = typeof p.networkId === "string" ? p.networkId : undefined
+  // A refused redirect hop also ends the navigation it belongs to.
+  const refuse = () => {
+    if (networkId) land(tabId, networkId)
+    return send("Fetch.failRequest", { errorReason: REFUSED })
+  }
   begin(tabId)
   try {
     const own = owner(tabId)
@@ -216,13 +298,19 @@ async function onRequestPaused(tabId: number, p: Record<string, any>) {
     // Frames load third-party pages by the dozen. Acting inside one asks with that frame's own site, so only the top frame is held.
     if (!(await isTop(tabId, p.frameId))) return void (await send("Fetch.continueRequest"))
     const url = String(p.request?.url ?? "")
+    // Set in the same step as the decision to let it go, so a request that starts after it sees the tab is moving.
+    const go = () => {
+      flights.set(tabId, { origin: webOrigin(url), networkId })
+      return send("Fetch.continueRequest")
+    }
     const v = verdict(url, approved(own.s, tabId))
-    if (v.kind === "pass" || usersOwn(own.id, own.s, tabId)) return void (await send("Fetch.continueRequest"))
+    if (v.kind === "pass" || usersOwn(own.id, own.s, tabId)) return void (await go())
     const allow = await gate(own.id, tabId, url, v.origin, `${tabId}/${requestId}`)
-    if (!allow) refusals.set(tabId, v.origin)
-    await send(allow ? "Fetch.continueRequest" : "Fetch.failRequest", allow ? {} : { errorReason: REFUSED })
+    if (allow) return void (await go())
+    refusals.set(tabId, v.origin)
+    await refuse()
   } catch {
-    await send("Fetch.failRequest", { errorReason: REFUSED }) // a failure to decide is a no
+    await refuse() // a failure to decide is a no
   } finally {
     end(tabId)
   }
@@ -231,7 +319,11 @@ async function onRequestPaused(tabId: number, p: Record<string, any>) {
 export function onEvent(tabId: number, method: string, params: Record<string, any>) {
   if (method === "Fetch.requestPaused") void onRequestPaused(tabId, params)
   else if (method === "Page.windowOpen") onWindowOpen(tabId, params)
-  else if (method === "Page.frameNavigated" && !params.frame?.parentId) mainFrames.set(tabId, String(params.frame.id))
+  else if (method === "Page.frameNavigated" && !params.frame?.parentId) {
+    mainFrames.set(tabId, String(params.frame.id))
+    committed.set(tabId, shownUrl(params.frame))
+    land(tabId)
+  } else if (method === "Network.loadingFailed") land(tabId, String(params.requestId))
   else if (method === "Page.frameAttached") {
     const set = childFrames.get(tabId) ?? new Set<string>()
     set.add(String(params.frameId))
@@ -353,7 +445,8 @@ function firstUrl(tab: chrome.tabs.Tab): Promise<string> {
 
 /**
  * The new tab of a window a session tab opened: it joins the session once approved, and is closed if refused. Either way
- * it never keeps the focus: the user's tab and window get it back at once.
+ * it does not keep the focus: the user's tab and window get it back at once. When the opener is no longer a tab of the
+ * session by the time of the answer (the user took it back), the new tab is the user's too: neither adopted nor closed.
  */
 export async function onTabCreated(tab: chrome.tabs.Tab) {
   const tabId = tab.id
@@ -374,9 +467,10 @@ export async function onTabCreated(tab: chrome.tabs.Tab) {
   const before = await focusBefore(tab)
   try {
     await giveBack(tabId, before)
+    const allow = await rec.decision
     const own = sessions.get(rec.session)
-    if (!own || !own.tabs.has(rec.opener)) return void (await chrome.tabs.remove(tabId).catch(() => {}))
-    if (await rec.decision) await adopt(own, tabId).catch(() => {})
+    if (!own || !own.tabs.has(rec.opener)) return
+    if (allow) await adopt(own, tabId).catch(() => {})
     else await chrome.tabs.remove(tabId).catch(() => {})
     await giveBack(tabId, before)
   } finally {

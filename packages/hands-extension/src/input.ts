@@ -1,11 +1,11 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { classifyField, type FieldFacts, type FieldKind } from "./fields"
 import { parseCombo, parseKeys, type Combo } from "./keys"
-import { holding } from "./navigation"
+import { holding, stillOn } from "./navigation"
 import { format } from "./snapshot"
 import { COVERED } from "../../opencode/src/hands/errors"
-import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS } from "./tabs"
-import { keepRefs, newPage, pageOf, type SessionState } from "./state"
+import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS, siteChanged } from "./tabs"
+import { keepRefs, newPage, pageOf, refNode, type SessionState } from "./state"
 
 /** Action follow-up read cap, in characters (about 3,000 tokens). */
 export const ACTION_CAP = 12_000
@@ -155,7 +155,7 @@ async function settle(tabId: number, t: TabInput, started: number) {
 async function followUp(s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
   const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
-  const snap = format(nodes, { url, title, max: ACTION_CAP })
+  const snap = format(nodes, { url, title, doc: page, max: ACTION_CAP })
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -207,6 +207,11 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
 // ---------------------------------------------------------------- elements
 
 const stale = () => fail("stale_ref", "The page changed. Read it again.")
+
+/** Right before input goes to the page: the tab still shows the site the request names, and is not on its way elsewhere. */
+function onSiteNow(req: Request, tabId: number) {
+  if (!stillOn(tabId, String(req.params.origin))) throw siteChanged()
+}
 
 /** Runs on the element in the page. Plain data out. */
 const FACTS = `function () {
@@ -262,7 +267,7 @@ const asStale = (error: unknown) => {
 }
 
 async function refTarget(s: SessionState, tabId: number, ref: unknown): Promise<Target> {
-  const backendNodeId = typeof ref === "string" ? s.refs.get(tabId)?.get(ref) : undefined
+  const backendNodeId = refNode(s, tabId, ref)
   if (backendNodeId === undefined) throw stale()
   try {
     const { object } = await cdp<{ object: { objectId?: string } }>(tabId, "DOM.resolveNode", { backendNodeId })
@@ -498,10 +503,12 @@ export const click = async (req: Request) => {
     const mask = right ? 2 : 1
     const mouse = (type: string, clickCount: number, buttons: number) =>
       cdp(tabId, "Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : name, buttons, clickCount })
+    onSiteNow(req, tabId)
     await mouse("mouseMoved", 0, 0)
     const hit = await pointTarget(tabId, x, y)
     await checked(tabId, hit, { ref: false })
     if (target && !(await lands(tabId, target, hit))) throw fail("failed", COVERED)
+    onSiteNow(req, tabId)
     await mouse("mousePressed", 1, mask)
     await mouse("mouseReleased", 1, 0)
     if (double === true) {
@@ -555,6 +562,7 @@ export const key = async (req: Request) => {
     for (const combo of combos) {
       const focused = await focusedTarget(tabId)
       if (focused) await checked(tabId, focused, { ref: false, typing: true })
+      onSiteNow(req, tabId)
       await press(tabId, combo)
     }
   })
@@ -570,6 +578,7 @@ export const type = async (req: Request) => {
     const target = await refTarget(s, tabId, ref)
     const facts = await checked(tabId, target, { ref: true, typing: true })
     if (!facts.editable) throw fail("failed", "That element does not take text. Click it, or use the key tool.")
+    onSiteNow(req, tabId)
     try {
       await cdp(tabId, "DOM.focus", { backendNodeId: target.backendNodeId })
     } catch (error) {

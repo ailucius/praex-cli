@@ -96,6 +96,18 @@ navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.re
   // Sends itself to site b a few seconds after it loads: long enough to hand the tab over or cut the bridge first.
   "/refresh-b-slow": ({ b }) => `<!doctype html><title>Refresh to b later</title><meta http-equiv="refresh" content="4;url=${b.origin}/"><p>Waiting.</p>`,
   "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
+  // Answers after about a second, so a request can arrive while the tab is still on its way here.
+  "/late": `<!doctype html><title>Late</title><p>Late page text.</p>`,
+  // Reports every press, click and key it gets through /echo, with its own port, so a test knows which site got input.
+  "/record": `<!doctype html><title>Record</title><p>Record page text.</p>
+<input id="field" aria-label="Notes" style="position:absolute;left:0;top:60px;width:400px;height:200px">
+<script>
+const say = (what) => fetch("/echo?" + what + ":" + location.port)
+addEventListener("mousedown", () => say("record-mousedown"), true)
+addEventListener("click", () => say("record-click"), true)
+addEventListener("keydown", () => say("record-keydown"), true)
+document.getElementById("field").focus()
+</script>`,
 }
 
 /** Server redirects: a to b to a. Both servers answer every path, so the chain starts on whichever origin the page came from. */
@@ -112,7 +124,7 @@ export const hits: string[] = []
 export const echoes: string[] = []
 
 /** Paths that answer only after a delay, in ms. */
-const delays: Record<string, number> = { "/slow": 8000 }
+const delays: Record<string, number> = { "/slow": 8000, "/late": 1000 }
 
 export type Site = { a: URL; b: URL; stop(): void }
 

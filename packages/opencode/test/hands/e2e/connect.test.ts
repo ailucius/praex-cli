@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
+import { PROTOCOL_VERSION } from "../../../src/hands/protocol"
 import { chromeBinary, groupAlive, startBrowser } from "./harness"
 
 const chrome = chromeBinary()
@@ -19,7 +20,7 @@ describe.skipIf(!chrome)(`e2e connect (Chrome: ${chrome ?? "none found; set PRAE
     "client hello reaches the extension and answers with the protocol version",
     async () => {
       const result = await browser.client.call<{ version: number; extension: string }>("ses_e2e", "hello", {}, { timeoutMs: 15_000 })
-      expect(result.version).toBe(1)
+      expect(result.version).toBe(PROTOCOL_VERSION)
       expect(typeof result.extension).toBe("string")
     },
     60_000,

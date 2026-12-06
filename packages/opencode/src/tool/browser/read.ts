@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./read.txt"
-import { currentTab, nextHint, originOf, run, settle, short } from "./shared"
+import { currentTab, nextHint, originOf, runOn, settle, short } from "./shared"
 
 export const Parameters = Schema.Struct({
   query: Schema.optional(Schema.String).annotate({ description: "Only elements whose role, name or text match this" }),
@@ -27,8 +27,7 @@ export const BrowserReadTool = Tool.define<typeof Parameters, Metadata, Session.
             originOf(tab.url),
             params.query ? `Reads matches for ${JSON.stringify(short(params.query))} on the page` : "Reads the page",
           )
-          const result = yield* run<{ text: string; next?: number }>(ctx, "read", {
-            tabId: tab.tabId,
+          const result = yield* runOn<{ text: string; next?: number }>(ctx, tab, "read", {
             ...(params.query ? { query: params.query } : {}),
             ...(params.from === undefined ? {} : { from: params.from }),
           })

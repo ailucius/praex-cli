@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./scroll.txt"
-import { currentTab, originOf, run, settle } from "./shared"
+import { currentTab, originOf, runOn, settle } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.optional(Schema.String).annotate({ description: "Element to bring into view, from browser_read" }),
@@ -23,10 +23,7 @@ export const BrowserScrollTool = Tool.define<typeof Parameters, Record<string, n
             return yield* Effect.fail(new Error("Give a ref, or a direction of up or down."))
           const tab = yield* currentTab(ctx)
           yield* Access.askLook(ctx, originOf(tab.url), params.ref ? "Scrolls an element into view" : `Scrolls ${params.direction}`)
-          yield* run(ctx, "scroll", {
-            tabId: tab.tabId,
-            ...(params.ref === undefined ? { direction: params.direction } : { ref: params.ref }),
-          })
+          yield* runOn(ctx, tab, "scroll", params.ref === undefined ? { direction: params.direction } : { ref: params.ref })
           return { title: "Scrolled", output: "Scrolled. Read the page again: refs and text may have changed.", metadata: {} }
         }).pipe(settle(sessions, ctx)),
     }

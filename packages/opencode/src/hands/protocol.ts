@@ -1,6 +1,14 @@
 import { HandsError, type HandsErrorCode } from "./errors"
 
-export const PROTOCOL_VERSION = 1
+/** 2: every page request names the site it was asked about. Each side refuses the other's different version at hello. */
+export const PROTOCOL_VERSION = 2
+
+/**
+ * Requests that read from or act on a page. Each carries `origin`: the origin of the tab's address when the tool layer
+ * asked about it. The extension refuses one whose tab shows another site by the time it runs.
+ */
+export const PAGE_METHODS = ["read", "scroll", "screenshot", "inspect", "click", "type", "key"] as const
+export type PageMethod = (typeof PAGE_METHODS)[number]
 
 export type Method =
   | "hello"

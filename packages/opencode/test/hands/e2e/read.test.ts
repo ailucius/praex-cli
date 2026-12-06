@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chromeBinary, startBrowser } from "./harness"
+import { chromeBinary, startBrowser, withSite } from "./harness"
 
 const chrome = chromeBinary()
 
@@ -8,8 +8,8 @@ type Read = { text: string; next?: number }
 
 describe.skipIf(!chrome)(`e2e read (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
   let browser: Awaited<ReturnType<typeof startBrowser>>
-  const call = <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-    browser.client.call<T>(session, method, params, { timeoutMs: 30_000 })
+  const call = async <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+    browser.client.call<T>(session, method, await withSite(browser.client, session, method, params), { timeoutMs: 30_000 })
   // The praex side approves a site before it opens it: the extension holds the first load of a site the session has not used.
   const open = async (session: string, path: string) => {
     await call(session, "origins.allow", { origin: browser.site.a.origin })
@@ -121,7 +121,7 @@ describe.skipIf(!chrome)(`e2e read (Chrome: ${chrome ?? "none found; set PRAEX_H
 
     const long = await open("ses_scroll", "long")
     const text = (await call<Read>("ses_scroll", "read", { tabId: long.tabId })).text
-    const ref = /button "Save and publish" \[(e\d+)\]/.exec(text)![1]
+    const ref = /button "Save and publish" \[(e[\d-]+)\]/.exec(text)![1]
     await call("ses_scroll", "scroll", { tabId: long.tabId, ref })
     const scrolled = (await browser.evalInWorker(
       `chrome.debugger.sendCommand({ tabId: ${long.tabId} }, "Runtime.evaluate", { expression: "scrollY", returnByValue: true }).then((r) => r.result.value)`,

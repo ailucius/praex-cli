@@ -3,8 +3,9 @@ import { HandsError } from "../../src/hands/errors"
 import { LineDecoder, MAX_LINE, MAX_NATIVE_FRAME, NativeDecoder, PROTOCOL_VERSION, encodeLine, isFatal, encodeNative } from "../../src/hands/protocol"
 
 describe("hands protocol", () => {
-  test("version is 1", () => {
-    expect(PROTOCOL_VERSION).toBe(1)
+  // 2: every page request names the site it was asked about (`origin`), so an older praex or extension is refused at hello.
+  test("version is 2", () => {
+    expect(PROTOCOL_VERSION).toBe(2)
   })
 
   test("encodeNative prefixes a little endian length", () => {

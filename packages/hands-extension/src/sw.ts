@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
+import { PAGE_METHODS, PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
 import * as control from "./control"
 import { loadState } from "./state"
 import { saveTitle, session, sessions, state } from "./state"
@@ -34,6 +34,15 @@ export const handlers: Record<Method, Handler> = {
   "origins.allow": navigation.allowOrigin,
   "navigation.decide": navigation.decide,
   state: async () => snapshot(),
+}
+
+// Every page request runs only while the tab shows the site it names (tabs.onSite). Done here once, so no method can skip it.
+for (const method of PAGE_METHODS) {
+  const handle = handlers[method]
+  handlers[method] = async (req) => {
+    await tabs.onSite(req)
+    return handle(req)
+  }
 }
 
 let port: chrome.runtime.Port | undefined

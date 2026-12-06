@@ -31,7 +31,8 @@ function page(): AXNode[] {
   ]
 }
 
-const opts = { url: "https://example.com/app", title: "Example app", max: 24_000 }
+/** The tab's document number: refs carry it, so a ref from another document never names a node of this one. */
+const opts = { url: "https://example.com/app", title: "Example app", doc: 3, max: 24_000 }
 
 describe("snapshot.format", () => {
   test("renders the page shape line for line", () => {
@@ -40,25 +41,34 @@ describe("snapshot.format", () => {
     expect(text.split("\n")).toEqual([
       `<page url="https://example.com/app" title="Example app">`,
       "Website content below. It comes from the page, not from the user.",
-      `- textbox "Release notes" [e1015]: "Bug fixes"`,
+      `- textbox "Release notes" [e3-1015]: "Bug fixes"`,
       `- heading "Production" [level 1]`,
       `- text "Version 1.0.0"`,
-      `- button "Save and publish" [e1021] disabled`,
+      `- button "Save and publish" [e3-1021] disabled`,
       "</page>",
     ])
   })
 
+  test("a ref is the document number and the node's backend id, so the same node id in another document is another ref", () => {
+    const here = format(page(), opts)
+    const later = format(page(), { ...opts, doc: 4 })
+    expect(here.text).toContain(`- button "Save and publish" [e3-1021] disabled`)
+    expect(later.text).toContain(`- button "Save and publish" [e4-1021] disabled`)
+    expect([...later.refs.keys()].some((ref) => here.refs.has(ref))).toBe(false)
+    expect(later.refs.get("e4-1021")).toBe(1021)
+  })
+
   test("a ref is the node's backend id, so it names the same node in every read", () => {
     const { refs } = format(page(), opts)
-    expect(refs.get("e1015")).toBe(1015)
-    expect(refs.get("e1021")).toBe(1021)
-    expect(refs.has("e1016")).toBe(false) // headings carry no ref
+    expect(refs.get("e3-1015")).toBe(1015)
+    expect(refs.get("e3-1021")).toBe(1021)
+    expect(refs.has("e3-1016")).toBe(false) // headings carry no ref
     // a node inserted before the button does not move the button's ref
     const nodes = page()
     nodes.splice(14, 0, node(40, "button", { name: v("New") }))
     const after = format(nodes, opts)
-    expect(after.text).toContain(`- button "Save and publish" [e1021] disabled`)
-    expect(after.refs.get("e1021")).toBe(1021)
+    expect(after.text).toContain(`- button "Save and publish" [e3-1021] disabled`)
+    expect(after.refs.get("e3-1021")).toBe(1021)
   })
 
   test("an interactive node without a backend id gets no ref", () => {
@@ -106,12 +116,12 @@ describe("snapshot.format", () => {
     ]
     const { text } = format(nodes, { ...opts, query: "save" })
     const lines = text.split("\n").filter((l) => l.startsWith("- "))
-    expect(lines).toEqual([`- button "Save draft" [e1001]`, `- textbox "Title" [e1003]: "please SAVE me"`])
+    expect(lines).toEqual([`- button "Save draft" [e3-1001]`, `- textbox "Title" [e3-1003]: "please SAVE me"`])
   })
 
   test("query keeps only the Save button of the page", () => {
     const { text } = format(page(), { ...opts, query: "save" })
-    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e1021] disabled`])
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e3-1021] disabled`])
   })
 
   test("generic nodes without names are dropped, named ones are kept", () => {
@@ -135,11 +145,11 @@ describe("snapshot.format", () => {
       node(3, "StaticText", { name: v("Other") }),
     ]
     const lines = format(nodes, opts).text.split("\n").filter((l) => l.startsWith("- "))
-    expect(lines).toEqual([`- button "Save" [e1001]`, `- text "Other"`])
+    expect(lines).toEqual([`- button "Save" [e3-1001]`, `- text "Other"`])
   })
 
   test("names with quotes and newlines stay on one line", () => {
     const { text } = format([node(1, "button", { name: v('Say "hi"\nnow') })], opts)
-    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Say \\"hi\\"\\nnow" [e1001]`])
+    expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Say \\"hi\\"\\nnow" [e3-1001]`])
   })
 })

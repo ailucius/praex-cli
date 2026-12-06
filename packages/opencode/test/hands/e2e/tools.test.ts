@@ -117,13 +117,13 @@ describe.skipIf(!chrome)(`e2e browser tools (Chrome: ${chrome ?? "none found; se
         expect(read.output).toContain("Website content below.")
 
         // a normal button: no ask in auto mode
-        const plain = /button "Plain button" \[(e\d+)\]/.exec(read.output)![1]
+        const plain = /button "Plain button" \[(e[\d-]+)\]/.exec(read.output)![1]
         const clicked = yield* drive("browser_click", { ref: plain })
         expect(clicked.asks).toEqual([])
         expect(clicked.output).toContain('text "plain"')
 
         // typing and a harmless key: no ask; Enter in the form goes through its submit button, which reads as final
-        const name = /textbox "Full name" \[(e\d+)\]/.exec(read.output)![1]
+        const name = /textbox "Full name" \[(e[\d-]+)\]/.exec(read.output)![1]
         const typed = yield* drive("browser_type", { ref: name, text: "Zdravo, ćevapi 😀" })
         expect(typed.asks).toEqual([])
         const escaped = yield* drive("browser_key", { keys: "Escape" })
@@ -135,7 +135,7 @@ describe.skipIf(!chrome)(`e2e browser tools (Chrome: ${chrome ?? "none found; se
         expect(entered.output).toContain("submitted:Zdravo, ćevapi 😀")
 
         // Place order: asks, with the final-control risk
-        const order = /button "Place order" \[(e\d+)\]/.exec(read.output)![1]
+        const order = /button "Place order" \[(e[\d-]+)\]/.exec(read.output)![1]
         const placed = yield* drive("browser_click", { ref: order })
         expect(placed.asks).toHaveLength(1)
         expect(placed.asks[0]).toMatchObject({ permission: "browser_act", patterns: [a.origin] })

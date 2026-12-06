@@ -5,6 +5,7 @@ export type HandsErrorCode =
   | "stopped"
   | "tab_closed"
   | "stale_ref"
+  | "site_changed"
   | "refused_field"
   | "not_interactive"
   | "socket_unsafe"
@@ -19,6 +20,8 @@ const TEXT: Record<HandsErrorCode, string> = {
   stopped: "Browser control is off. Ask the user to turn it back on in the Praex extension.",
   tab_closed: "The tab was closed.",
   stale_ref: "The page changed. Read it again.",
+  // a page request named one site and the tab is on another by the time it runs
+  site_changed: "The tab moved to another site. List the tabs again.",
   refused_field: "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step.",
   not_interactive: "Browser tools work in interactive Praex sessions only (the terminal app or the desktop app).",
   // callers append the folder path

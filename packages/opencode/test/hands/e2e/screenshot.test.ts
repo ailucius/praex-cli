@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import os from "node:os"
-import { chromeBinary, startBrowser } from "./harness"
+import { chromeBinary, startBrowser, withSite } from "./harness"
 
 const chrome = chromeBinary()
 
@@ -20,9 +20,9 @@ const heavy = process.env.PRAEX_HANDS_HEAVY === "1"
 describe.skipIf(!chrome || !heavy)(`e2e screenshot after cross-origin navigation (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"}; set PRAEX_HANDS_HEAVY=1 to run)`, () => {
   let browser: Awaited<ReturnType<typeof startBrowser>>
   const id = "ses_shots"
-  const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-    browser.client.call<T>(id, method, params, { timeoutMs: 40_000 })
-  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e\\d+)\\]`).exec(text)![1]
+  const call = async <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+    browser.client.call<T>(id, method, await withSite(browser.client, id, method, params), { timeoutMs: 40_000 })
+  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e[\\d-]+)\\]`).exec(text)![1]
 
   beforeAll(async () => {
     browser = await startBrowser()

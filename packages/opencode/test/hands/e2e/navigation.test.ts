@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test"
-import { Effect, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Database } from "@opencode-ai/core/database/database"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
@@ -17,7 +17,7 @@ import { Session } from "../../../src/session/session"
 import { ToolRegistry } from "../../../src/tool/registry"
 import { useHooks } from "../../../src/tool/browser/shared"
 import { testEffect } from "../../lib/effect"
-import { chromeBinary, startBrowser } from "./harness"
+import { chromeBinary, startBrowser, withSite } from "./harness"
 import { echoes, hits } from "./site"
 
 const chrome = chromeBinary()
@@ -103,11 +103,34 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
         return { asks, output: result.output as string }
       })
     const tabs = () => drive("browser_tabs", { action: "list" }).pipe(Effect.map((r) => r.output))
-    return { session, drive, tabs }
+    /** Like `drive`, but a tool call that fails returns its error text as the output instead of failing the test. */
+    const attempt = (
+      id: string,
+      args: Record<string, unknown>,
+      answer: (request: { permission: string; patterns: readonly string[] }) => Reply | Promise<Reply> = () => "once",
+    ) =>
+      Effect.gen(function* () {
+        const tool = tools.get(id)
+        if (!tool) throw new Error(`tool ${id} is not registered`)
+        const fiber = yield* Effect.forkChild(tool.execute(args, ctxFor() as never))
+        const asks: Seen[] = []
+        while (!fiber.pollUnsafe()) {
+          for (const request of yield* permission.list()) {
+            asks.push({ permission: request.permission, patterns: request.patterns, guard: request.metadata?.guard })
+            const reply = yield* Effect.promise(async () => answer(request))
+            yield* permission.reply({ requestID: request.id, reply })
+          }
+          yield* Effect.sleep("20 millis")
+        }
+        const exit = yield* Effect.exit(Fiber.join(fiber))
+        if (Exit.isSuccess(exit)) return { asks, output: exit.value.output as string, failed: false }
+        return { asks, output: String((Cause.squash(exit.cause) as Error).message), failed: true }
+      })
+    return { session, drive, tabs, attempt }
   })
 
   const page = (path: string, origin: URL = browser.site.a) => new URL(path, origin).href
-  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e\\d+)\\]`).exec(text)![1]
+  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e[\\d-]+)\\]`).exec(text)![1]
   const firstUse = (url: URL) => `First time Praex uses ${url.host} in your browser this session`
   const otherSite = (asks: Seen[], url: URL) => asks.filter((a) => a.patterns.includes(url.origin))
 
@@ -275,8 +298,8 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
         const a = browser.site.a
         const b = browser.site.b
         const id = "ses_history"
-        const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-          browser.client.call<T>(id, method, params, { timeoutMs: 40_000 })
+        const call = async <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+          browser.client.call<T>(id, method, await withSite(browser.client, id, method, params), { timeoutMs: 40_000 })
         const paused: { url: string; origin: string }[] = []
         let answer = true
         const off = browser.client.on("navigation.paused", (e) => {
@@ -319,8 +342,8 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
 
   /** Extension-level driving: this test plays the praex side and answers `navigation.paused` with `onPaused`. */
   const raw = (id: string, onPaused: (p: { requestId: string; url: string; origin: string }) => Promise<boolean> | boolean) => {
-    const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-      browser.client.call<T>(id, method, params, { timeoutMs: 40_000 })
+    const call = async <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+      browser.client.call<T>(id, method, await withSite(browser.client, id, method, params), { timeoutMs: 40_000 })
     const paused: string[] = []
     const off = browser.client.on("navigation.paused", (e) => {
       if (e.session !== id) return
@@ -670,5 +693,213 @@ describe.skipIf(!chrome)(`e2e navigation holds (Chrome: ${chrome ?? "none found;
       }),
     { config: { hands: { enabled: true } } },
     120_000,
+  )
+
+  // ---------------------------------------------------------------- the approved site at the moment a request runs
+
+  const MOVED = "The tab moved to another site. List the tabs again."
+  const statusOf = async (tabId: number) => (await worker(`chrome.tabs.get(${tabId}).then((t) => t.status)`)) as string
+  /** A tab the user has open outside any session, handed over the way the popup does. */
+  const shareTab = async (sessionID: string, url: string) => {
+    const id = (await worker(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then((t) => t.id)`)) as number
+    await waitFor("the tab to load", 10_000, async () => (await statusOf(id)) === "complete")
+    await worker(`self.praexHands.share(${id}, ${JSON.stringify(sessionID)}).then(() => true)`)
+    return id
+  }
+  /** The user types an address into the tab. Resolves once the new page is the tab's own and has loaded. */
+  const moveTab = async (tabId: number, url: string) => {
+    await browser.navigateAsUser(tabId, url)
+    await waitFor("the tab to show the new page", 10_000, async () => (await urlOf(tabId)) === url && (await statusOf(tabId)) === "complete")
+  }
+  /** Presses, clicks and keys that a /record page on this site reported. */
+  const inputFrom = (site: URL) => echoes.filter((e) => e.startsWith("record-") && e.endsWith(`:${site.port}`))
+  const outcome = (p: Promise<unknown>) => p.then(() => "answered", (e: { code: string; message: string }) => `${e.code}: ${e.message}`)
+
+  it.instance(
+    "a read approved for one site returns nothing from another site the shared tab moved to",
+    () =>
+      Effect.gen(function* () {
+        const { session, drive, attempt } = yield* scenario
+        const a = browser.site.a
+        const b = browser.site.b
+        const tabId = yield* Effect.promise(() => shareTab(session.id, page("long")))
+        // While the first-use question for a is open, no call of the session runs: the tab moves to b and the move loads.
+        const read = yield* attempt("browser_read", {}, async (r): Promise<Reply> => {
+          if (r.patterns.includes(a.origin)) await moveTab(tabId, page("record", b))
+          return "once"
+        })
+        expect(read.asks.map((x) => x.patterns)).toEqual([[a.origin]])
+        expect(read.output).toBe(MOVED)
+        expect(read.output).not.toContain("Record page text.")
+        // the next read is about b, and asks first use for it
+        const next = yield* drive("browser_read", {})
+        const asks = otherSite(next.asks, b)
+        expect(asks).toHaveLength(1)
+        expect(String(asks[0].guard)).toBe(firstUse(b))
+        expect(next.output).toContain("Record page text.")
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "a click by position and a key press approved for one site do not land on another",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        echoes.length = 0
+        const moveOnAsk = (tabId: number) => async (r: { patterns: readonly string[] }): Promise<Reply> => {
+          if (r.patterns.includes(a.origin)) await moveTab(tabId, page("record", b))
+          return "once"
+        }
+        // Each part runs in a session that has not used site a, so its first-use question is open while the tab moves.
+        const one = yield* scenario
+        const clickTab = yield* Effect.promise(() => shareTab(one.session.id, page("record")))
+        const clicked = yield* one.attempt("browser_click", { x: 200, y: 160 }, moveOnAsk(clickTab))
+        expect(otherSite(clicked.asks, a)).toHaveLength(1)
+        expect(clicked.output).toBe(MOVED)
+
+        const two = yield* scenario
+        const keyTab = yield* Effect.promise(() => shareTab(two.session.id, page("record")))
+        const pressed = yield* two.attempt("browser_key", { keys: "x" }, moveOnAsk(keyTab))
+        expect(otherSite(pressed.asks, a)).toHaveLength(1)
+        expect(pressed.output).toBe(MOVED)
+
+        yield* Effect.promise(() => sleep(500)) // whatever b got has reported by now
+        expect(inputFrom(b)).toEqual([])
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "a request that arrives while the tab is still loading another site waits, then is refused",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        const { call, done } = raw("ses_flight", async () => false)
+        try {
+          yield* Effect.promise(async () => {
+            const tabId = await shareTab("ses_flight", page("long"))
+            const start = hits.length
+            // Started while no call of the session runs, so the shared tab lets it go. Site b answers about a second later.
+            const moving = browser.navigateAsUser(tabId, page("late", b))
+            await waitFor("b to be asked for its page", 5_000, async () => hits.slice(start).includes(`${b.origin}/late`))
+            const answer = await call<{ text: string }>("read", { tabId, origin: a.origin }).then(
+              (r) => ({ text: r.text, error: "" }),
+              (e: { code: string; message: string }) => ({ text: "", error: `${e.code}: ${e.message}` }),
+            )
+            expect(answer).toEqual({ text: "", error: `site_changed: ${MOVED}` })
+            await moving
+            expect(await urlOf(tabId)).toBe(page("late", b))
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "a page request without the approved site is refused",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const { call, done } = raw("ses_no_site", async () => false)
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            const { tabId } = await call<{ tabId: number }>("tabs.open", { url: page("record") })
+            const field = refOf((await call<{ text: string }>("read", { tabId })).text, /textbox "Notes"/)
+            echoes.length = 0
+            const bare = (method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown>) =>
+              outcome(browser.client.call("ses_no_site", method, { tabId, ...params }, { timeoutMs: 20_000 })).then((s) => s.split(":")[0])
+            const answers = {
+              read: await bare("read", {}),
+              scroll: await bare("scroll", { direction: "down" }),
+              screenshot: await bare("screenshot", {}),
+              inspect: await bare("inspect", { x: 200, y: 160 }),
+              click: await bare("click", { x: 200, y: 160 }),
+              type: await bare("type", { ref: field, text: "typed" }),
+              key: await bare("key", { keys: "x" }),
+            }
+            const refused = "protocol_mismatch"
+            expect(answers).toEqual({ read: refused, scroll: refused, screenshot: refused, inspect: refused, click: refused, type: refused, key: refused })
+            await sleep(500)
+            expect(inputFrom(a)).toEqual([])
+            const value = await worker(
+              `chrome.debugger.sendCommand({ tabId: ${tabId} }, "Runtime.evaluate", { expression: "document.getElementById('field').value", returnByValue: true }).then((r) => r.result.value)`,
+            )
+            expect(value).toBe("")
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "the same checks hold in a tab Praex opened",
+    () =>
+      Effect.gen(function* () {
+        const a = browser.site.a
+        const b = browser.site.b
+        const { call, done } = raw("ses_own_tab", async () => false)
+        try {
+          yield* Effect.promise(async () => {
+            await call("origins.allow", { origin: a.origin })
+            await call("origins.allow", { origin: b.origin }) // so b loads in this tab with no question while no call runs
+            const { tabId } = await call<{ tabId: number }>("tabs.open", { url: page("long") })
+            await moveTab(tabId, page("record", b))
+            echoes.length = 0
+            expect(await outcome(call("read", { tabId, origin: a.origin }))).toBe(`site_changed: ${MOVED}`)
+            expect(await outcome(call("click", { tabId, origin: a.origin, x: 200, y: 160 }))).toBe(`site_changed: ${MOVED}`)
+            await sleep(500)
+            expect(inputFrom(b)).toEqual([])
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
+  )
+
+  it.instance(
+    "a tab opened by a page stays open when its opener was taken back before the answer",
+    () =>
+      Effect.gen(function* () {
+        let opener = -1
+        // The person takes the opener back while the question about its new window is open.
+        const { call, done } = raw("ses_taken_back", async () => {
+          await worker(`self.praexHands.unshare(${opener}).then(() => true)`)
+          await sleep(300)
+          return false
+        })
+        try {
+          yield* Effect.promise(async () => {
+            opener = await shareTab("ses_taken_back", page("popup-b"))
+            const ref = refOf((await call<{ text: string }>("read", { tabId: opener })).text, /button "Open popup"/)
+            // the test's own record of new tabs, so a tab that is closed again at once is still seen
+            await worker(`self.__opened = []; chrome.tabs.onCreated.addListener((t) => self.__opened.push(t.id)); true`)
+            await call("click", { tabId: opener, ref, snapshot: false }).catch(() => undefined)
+            const opened = async () => (await worker(`self.__opened`)) as number[]
+            await waitFor("the page's new tab", 10_000, async () => (await opened()).length > 0)
+            await sleep(1500) // the extension has made its decision about the new tab
+            const [popup] = await opened()
+            expect(await worker(`chrome.tabs.get(${popup}).then(() => true, () => false)`)).toBe(true)
+            expect((await call<{ tabs: unknown[] }>("tabs.list")).tabs).toEqual([]) // not adopted either
+          })
+        } finally {
+          yield* Effect.promise(done)
+        }
+      }),
+    { config: { hands: { enabled: true } } },
+    90_000,
   )
 })

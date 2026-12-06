@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./type.txt"
-import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, run, settle, short, type Action } from "./shared"
+import { SNAPSHOT, actionOutput, currentTab, defined, inspectChecked, originOf, quiet, runOn, settle, short, type Action } from "./shared"
 
 export const Parameters = Schema.Struct({
   ref: Schema.String.annotate({ description: "Field to type into, from browser_read" }),
@@ -23,7 +23,7 @@ export const BrowserTypeTool = Tool.define<typeof Parameters, Record<string, nev
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Record<string, never>>) =>
         Effect.gen(function* () {
           const tab = yield* currentTab(ctx)
-          const seen = yield* inspectChecked(ctx, tab.tabId, { ref: params.ref })
+          const seen = yield* inspectChecked(ctx, tab, { ref: params.ref })
           const label = `${seen.role} ${JSON.stringify(short(seen.name))}`
           // Typing is not a final step: the field's own name is left out of the final-control check.
           // Only the form's submit button counts, and only when Enter is pressed after.
@@ -33,8 +33,7 @@ export const BrowserTypeTool = Tool.define<typeof Parameters, Record<string, nev
             { role: seen.role, name: "", ...(params.submit && seen.submitName ? { submitName: seen.submitName } : {}) },
             `Types ${JSON.stringify(short(params.text, 200))} into ${label}${params.submit ? " and presses Enter" : ""}`,
           )
-          const result = yield* run<Action>(ctx, "type", {
-            tabId: tab.tabId,
+          const result = yield* runOn<Action>(ctx, tab, "type", {
             ref: params.ref,
             text: params.text,
             ...defined({ clear: params.clear, submit: params.submit }),

@@ -42,6 +42,28 @@ export function groupAlive(pgid: number): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** The methods that read from or act on a page. Each names the site the caller saw in the tab, as `origin`. */
+const PAGE_METHODS = new Set(["read", "scroll", "screenshot", "inspect", "click", "type", "key"])
+
+/**
+ * Adds `origin` to a page request the way the tool layer does: from the tab's address in tabs.list. For tests that drive
+ * the extension directly and are not about that check. A request that already has one, or a tab the session does not
+ * list, is left as it is.
+ */
+export async function withSite(client: HandsClient, session: string, method: string, params: Record<string, unknown>) {
+  if (!PAGE_METHODS.has(method) || "origin" in params || typeof params.tabId !== "number") return params
+  const tabs = await client
+    .call<{ tabs: { tabId: number; url: string }[] }>(session, "tabs.list", {}, { timeoutMs: 10_000 })
+    .then((r) => r.tabs, () => [])
+  const url = tabs.find((t) => t.tabId === params.tabId)?.url
+  if (!url) return params
+  try {
+    return { ...params, origin: new URL(url).origin }
+  } catch {
+    return params
+  }
+}
+
 async function until<T>(what: string, ms: number, fn: () => T | undefined | Promise<T | undefined>, fail: () => string): Promise<T> {
   const end = Date.now() + ms
   while (true) {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chromeBinary, startBrowser } from "./harness"
+import { PROTOCOL_VERSION } from "../../../src/hands/protocol"
+import { chromeBinary, startBrowser, withSite } from "./harness"
 import { hits } from "./site"
 
 const chrome = chromeBinary()
@@ -10,15 +11,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
   let browser: Awaited<ReturnType<typeof startBrowser>>
-  const call = <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}, title?: string) =>
-    browser.client.call<T>(session, method, params, { timeoutMs: 30_000, ...(title ? { title } : {}) })
+  const call = async <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}, title?: string) =>
+    browser.client.call<T>(session, method, await withSite(browser.client, session, method, params), { timeoutMs: 30_000, ...(title ? { title } : {}) })
   const worker = (expression: string) => browser.evalInWorker(expression)
   const open = async (session: string, path: string, title?: string) => {
     await call(session, "origins.allow", { origin: browser.site.a.origin }, title)
     return call<Tab>(session, "tabs.open", { url: new URL(path, browser.site.a).href })
   }
   const read = async (session: string, tabId: number) => (await call<{ text: string }>(session, "read", { tabId })).text
-  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e\\d+)\\]`).exec(text)![1]
+  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e[\\d-]+)\\]`).exec(text)![1]
   /** True while the extension's debugger is attached to the tab. */
   const attached = async (tabId: number) =>
     (await worker(`chrome.debugger.getTargets().then((t) => t.some((x) => x.tabId === ${tabId} && x.attached))`)) as boolean
@@ -51,7 +52,7 @@ describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; 
       expect(error.message).toBe("Browser control is off. Ask the user to turn it back on in the Praex extension.")
       await expect(call("ses_stop", "tabs.list")).rejects.toMatchObject({ code: "stopped" })
       await expect(call("ses_stop", "tabs.open", { url: browser.site.a.href })).rejects.toMatchObject({ code: "stopped" })
-      expect((await call<{ version: number }>("ses_stop", "hello")).version).toBe(1)
+      expect((await call<{ version: number }>("ses_stop", "hello")).version).toBe(PROTOCOL_VERSION)
       expect((await stateNow()).stopped).toBe(true)
       expect(await attached(tab.tabId)).toBe(false) // a refused call does not re-attach
     } finally {
@@ -60,6 +61,20 @@ describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; 
     expect((await stateNow()).stopped).toBe(false)
     expect(await read("ses_stop", tab.tabId)).toContain("Long page") // the tab is still in the session and attaches again
     expect(await attached(tab.tabId)).toBe(true)
+  }, 90_000)
+
+  test("after Stop and Resume, an old ref answers stale_ref", async () => {
+    const tab = await open("ses_resume_ref", "trusted")
+    const ref = refOf(await read("ses_resume_ref", tab.tabId), /button "Press me"/)
+    await worker("self.praexHands.stop().then(() => true)")
+    await worker("self.praexHands.resume().then(() => true)")
+    // While the debugger was off nothing told the extension what the tab did, so refs from before do not carry over.
+    await expect(call("ses_resume_ref", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "stale_ref" })
+    const fresh = await read("ses_resume_ref", tab.tabId)
+    expect(fresh).toContain('text "idle"') // the refused click reached nothing
+    const now = refOf(fresh, /button "Press me"/)
+    expect(now).not.toBe(ref)
+    expect((await call<{ text: string }>("ses_resume_ref", "click", { tabId: tab.tabId, ref: now })).text).toContain("isTrusted:true")
   }, 90_000)
 
   test("a click waiting on a slow page fails with stopped as soon as the user stops", async () => {

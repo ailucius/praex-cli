@@ -40,13 +40,15 @@ praex  <-- local socket -->  native host  <-- native messaging -->  extension  <
 - praex connects to that socket from the terminal app or the desktop app. Each praex session sees only the tabs it opened or was handed.
 - The eight browser tools (`browser_tabs`, `browser_navigate`, `browser_read`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_key`, `browser_scroll`) turn the agent's calls into messages on that socket.
 
-New tabs open in the background in your current window and are put in a purple tab group named Praex. They do not take focus. A tab or popup window that a page in a Praex tab opens does not keep the focus either: your tab and window get it back.
+New tabs open in the background in your current window and are put in a purple tab group named Praex. They do not take focus. A tab or popup window that a page in a Praex tab opens does not keep the focus either: your tab and window get it back. In a tab you handed over, that holds only while a Praex call runs. At other times what it opens is yours and keeps the focus.
 
 Any process running as your user can connect to the local socket. It never leaves your computer.
 
-To hand a tab to the agent, open the extension popup on that tab and choose Let Praex use this tab. Choose Stop sharing this tab to take it back. The popup also has Stop, which makes every browser call fail until you press Resume. When the native host stops, every session is let go: no tab stays under the debugger, and the tabs stay open in their groups.
+To hand a tab to the agent, open the extension popup on that tab and choose Let Praex use this tab. Choose Stop sharing this tab to take it back. If you take a tab back while Praex is asking about a window its page opened, that window stays open and stays yours. The popup also has Stop, which makes every browser call fail until you press Resume. When the native host stops, every session is let go: no tab stays under the debugger, and the tabs stay open in their groups.
 
 While no Praex call runs for its session, a tab you handed over is yours to drive. It goes wherever you or the page take it, and a tab or window it opens stays yours and does not join the session. Praex asks before it uses a new site in this tab: its first-use question comes before the agent's next call there. While a call runs, a move to a new site waits for your answer, as in tabs Praex opened.
+
+In every tab, a call reads or acts only on the site it was asked about. If the tab moved to another site in the meantime, for example while you were answering the question, the call stops and tells the agent to list the tabs again. It returns no text from the other site and sends it no input. A move that is still loading is waited for, a few seconds at most.
 
 In tabs Praex opened, a move to a new site while no call runs is blocked. That includes an address you type there, because the extension cannot tell it from the page's own move. To take such a tab over, choose Stop sharing this tab first.
 

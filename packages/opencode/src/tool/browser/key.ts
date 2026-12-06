@@ -12,7 +12,7 @@ import {
   originOf,
   quiet,
   refusal,
-  run,
+  runOn,
   settle,
   short,
   type Action,
@@ -49,7 +49,7 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
           const tab = yield* currentTab(ctx)
           const answer = /^(enter|escape)$/i.exec(params.keys.trim())?.[1].toLowerCase()
           // While a dialog is open the extension cannot inspect the page. Enter or Escape alone answer the dialog.
-          const seen: Inspect | { dialog: { type: string; message: string } } = yield* inspect(ctx, tab.tabId, {}).pipe(
+          const seen: Inspect | { dialog: { type: string; message: string } } = yield* inspect(ctx, tab, {}).pipe(
             Effect.catch((error) => {
               const dialog = answer ? openDialog(error) : undefined
               return dialog ? Effect.succeed({ dialog }) : Effect.fail(error)
@@ -78,7 +78,7 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
               `${detail} in ${seen.role} ${JSON.stringify(short(seen.name))}`,
             )
           }
-          const result = yield* run<Action>(ctx, "key", { tabId: tab.tabId, keys: params.keys, ...quiet(params.snapshot) })
+          const result = yield* runOn<Action>(ctx, tab, "key", { keys: params.keys, ...quiet(params.snapshot) })
           return {
             title: `Pressed ${short(params.keys, 40)}`,
             output: actionOutput(`Pressed ${short(params.keys, 100)}.`, result, params.snapshot ?? true),

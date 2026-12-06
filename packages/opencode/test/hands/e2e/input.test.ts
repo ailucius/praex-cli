@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chromeBinary, startBrowser } from "./harness"
+import { chromeBinary, startBrowser, withSite } from "./harness"
 import { echoes } from "./site"
 
 const chrome = chromeBinary()
@@ -10,15 +10,15 @@ type Inspect = { role: string; name: string; origin: string; field: string | nul
 
 describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
   let browser: Awaited<ReturnType<typeof startBrowser>>
-  const call = <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
-    browser.client.call<T>(session, method, params, { timeoutMs: 30_000 })
+  const call = async <T>(session: string, method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>
+    browser.client.call<T>(session, method, await withSite(browser.client, session, method, params), { timeoutMs: 30_000 })
   // The praex side approves a site before it opens it: the extension holds the first load of a site the session has not used.
   const open = async (session: string, path: string) => {
     await call(session, "origins.allow", { origin: browser.site.a.origin })
     return call<Tab>(session, "tabs.open", { url: new URL(path, browser.site.a).href })
   }
   const read = async (session: string, tabId: number) => (await call<{ text: string }>(session, "read", { tabId })).text
-  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e\\d+)\\]`).exec(text)![1]
+  const refOf = (text: string, line: RegExp) => new RegExp(`${line.source} \\[(e[\\d-]+)\\]`).exec(text)![1]
   const pageEval = (tabId: number, expression: string) =>
     browser.evalInWorker(
       `chrome.debugger.sendCommand({ tabId: ${tabId} }, "Runtime.evaluate", { expression: ${JSON.stringify(expression)}, returnByValue: true }).then((r) => r.result.value)`,
@@ -282,6 +282,21 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     await expect(call("ses_stale", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "stale_ref" })
     await expect(call("ses_stale", "type", { tabId: tab.tabId, ref, text: "x" })).rejects.toMatchObject({ code: "stale_ref" })
     await expect(call("ses_stale", "click", { tabId: tab.tabId, ref: "e999999" })).rejects.toMatchObject({ code: "stale_ref" })
+  }, 60_000)
+
+  test("after the tab loads another page, an old ref answers stale_ref even when the new page has an element with the same node id", async () => {
+    const other = `http://www.embed.test:${browser.site.b.port}`
+    await call("ses_twin", "origins.allow", { origin: other })
+    const tab = await open("ses_twin", "trusted")
+    // Another site gets a new renderer, and so does the way back: each new renderer numbers its nodes from the start.
+    await call("ses_twin", "navigate", { tabId: tab.tabId, url: `${other}/trusted` })
+    const old = refOf(await read("ses_twin", tab.tabId), /button "Press me"/)
+    await call("ses_twin", "navigate", { tabId: tab.tabId, url: new URL("trusted", browser.site.a).href })
+    const fresh = await read("ses_twin", tab.tabId)
+    expect(fresh).toContain('button "Press me"')
+    expect([...fresh.matchAll(/\[(e[\d-]+)\]/g)].map((m) => m[1])).not.toContain(old)
+    await expect(call("ses_twin", "click", { tabId: tab.tabId, ref: old })).rejects.toMatchObject({ code: "stale_ref" })
+    expect(await pageEval(tab.tabId, "document.getElementById('log').textContent")).toBe("idle")
   }, 60_000)
 
   test("a ref taken before a DOM insertion still clicks its own element, with or without the follow-up read", async () => {

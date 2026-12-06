@@ -6,6 +6,7 @@ import path from "node:path"
 import yargs from "yargs"
 import { HandsCommand, installLines, runStatus, statusLines } from "../../../src/cli/cmd/hands"
 import { install, type RegistryWriter } from "../../../src/hands/install"
+import { PROTOCOL_VERSION } from "../../../src/hands/protocol"
 
 const roots: string[] = []
 const tmp = () => {
@@ -134,7 +135,7 @@ describe("status output", () => {
         for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
           const req = JSON.parse(buffer.slice(0, at))
           buffer = buffer.slice(at + 1)
-          socket.write(`${JSON.stringify({ id: req.id, result: req.method === "hello" ? { version: 1 } : twoSessions })}\n`)
+          socket.write(`${JSON.stringify({ id: req.id, result: req.method === "hello" ? { version: PROTOCOL_VERSION } : twoSessions })}\n`)
         }
       })
     })

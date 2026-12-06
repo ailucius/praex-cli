@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
 import { runHost } from "../../src/hands/host"
-import { LineDecoder, NativeDecoder, encodeLine, encodeNative } from "../../src/hands/protocol"
+import { LineDecoder, NativeDecoder, PROTOCOL_VERSION, encodeLine, encodeNative } from "../../src/hands/protocol"
 
 let dir: string
 let sock: string
@@ -104,7 +104,7 @@ describe("runHost", () => {
     early.send({ id: 1, session: "ses_early", method: "tabs.list", params: {} })
     await until(() => host.seen.length === 1)
     expect(host.counts).toEqual([]) // the extension has not said hello yet
-    host.send({ id: 0, session: "", method: "hello", params: { version: 1 } })
+    host.send({ id: 0, session: "", method: "hello", params: { version: PROTOCOL_VERSION } })
     await until(() => host.counts.length === 1)
     expect(host.counts).toEqual([1]) // the count as the extension connects
     const late = await client(sock)
@@ -123,10 +123,10 @@ describe("runHost", () => {
 
   test("rejects a protocol mismatch", async () => {
     const host = await start()
-    host.send({ id: 0, session: "", method: "hello", params: { version: 2 } })
+    host.send({ id: 0, session: "", method: "hello", params: { version: PROTOCOL_VERSION + 1 } })
     await new Promise((r) => setTimeout(r, 30))
     const a = await client(sock)
-    a.send({ id: 7, session: "ses_a", method: "hello", params: { version: 1 } })
+    a.send({ id: 7, session: "ses_a", method: "hello", params: { version: PROTOCOL_VERSION } })
     await until(() => a.got.length === 1)
     expect(a.got[0].id).toBe(7)
     expect(a.got[0].error.code).toBe("protocol_mismatch")
@@ -137,10 +137,10 @@ describe("runHost", () => {
 
   test("forwards a client hello when versions match", async () => {
     const host = await start()
-    host.send({ id: 0, session: "", method: "hello", params: { version: 1 } })
+    host.send({ id: 0, session: "", method: "hello", params: { version: PROTOCOL_VERSION } })
     await new Promise((r) => setTimeout(r, 30))
     const a = await client(sock)
-    a.send({ id: 7, session: "ses_a", method: "hello", params: { version: 1 } })
+    a.send({ id: 7, session: "ses_a", method: "hello", params: { version: PROTOCOL_VERSION } })
     await until(() => host.seen.length === 1)
     expect(host.seen[0].method).toBe("hello")
     host.stdin.end()

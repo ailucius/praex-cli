@@ -182,8 +182,8 @@ describe("tool.browser", () => {
       expect(asked[0].metadata.risk).toBeUndefined()
       expect(asked[0].patterns).toEqual(["https://a.test"])
       const click = calls.find((c) => c.method === "click")!
-      expect(click.params).toEqual({ tabId: 4, x: 10, y: 20, button: "right", double: true })
-      expect(calls.find((c) => c.method === "inspect")!.params).toEqual({ tabId: 4, x: 10, y: 20 })
+      expect(click.params).toEqual({ tabId: 4, origin: "https://a.test", x: 10, y: 20, button: "right", double: true })
+      expect(calls.find((c) => c.method === "inspect")!.params).toEqual({ tabId: 4, origin: "https://a.test", x: 10, y: 20 })
     }),
   )
 
@@ -194,6 +194,41 @@ describe("tool.browser", () => {
       yield* exec("BrowserClickTool", { x: 1, y: 2 }, ctx)
       expect(asked[0].patterns).toEqual(["https://b.test"])
       expect(String(asked[0].metadata.risk)).toStartWith("First time Praex uses b.test")
+    }),
+  )
+
+  it.instance("every page request names the site of the tab the tool saw, the page's own site even for a click into a frame", () =>
+    Effect.gen(function* () {
+      const { ctx } = fakeCtx()
+      handler = (m) =>
+        m === "tabs.list"
+          ? tab()
+          : m === "inspect"
+            ? field({ origin: "https://frame.test" })
+            : m === "read"
+              ? { text: "page text" }
+              : m === "screenshot"
+                ? { png: "AAAA" }
+                : {}
+      yield* exec("BrowserReadTool", {}, ctx)
+      yield* exec("BrowserScrollTool", { direction: "down" }, ctx)
+      yield* exec("BrowserScreenshotTool", {}, ctx)
+      yield* exec("BrowserClickTool", { x: 1, y: 2 }, ctx)
+      yield* exec("BrowserTypeTool", { ref: "e1-2", text: "x" }, ctx)
+      yield* exec("BrowserKeyTool", { keys: "Escape" }, ctx)
+      const page = calls.filter((c) => c.method !== "tabs.list" && c.method !== "origins.allow")
+      expect(page.map((c) => c.method)).toEqual(["read", "scroll", "screenshot", "inspect", "click", "inspect", "type", "inspect", "key"])
+      expect(page.map((c) => c.params.origin)).toEqual(Array(9).fill("https://a.test"))
+    }),
+  )
+
+  it.instance("a tab that moved to another site fails the tool with the plain refusal", () =>
+    Effect.gen(function* () {
+      const { ctx, sessionID } = fakeCtx()
+      markUsed(sessionID, "https://a.test")
+      handler = (m) => (m === "tabs.list" ? tab() : new HandsError("site_changed"))
+      const exit = yield* Effect.exit(exec("BrowserReadTool", {}, ctx))
+      expect(failure(exit)).toBe("The tab moved to another site. List the tabs again.")
     }),
   )
 
@@ -347,7 +382,7 @@ describe("tool.browser", () => {
               : { text: "A file picker opened. Ask the user to choose the file.\nafter", next: 7, dialog: { type: "confirm", message: "Sure?" } }
       const read = yield* exec("BrowserReadTool", { query: "x", from: 12 }, ctx)
       expect(read.output).toContain("browser_read with from set to 41")
-      expect(calls.find((c) => c.method === "read")!.params).toEqual({ tabId: 4, query: "x", from: 12 })
+      expect(calls.find((c) => c.method === "read")!.params).toEqual({ tabId: 4, origin: "https://a.test", query: "x", from: 12 })
       const click = yield* exec("BrowserClickTool", { ref: "e1" }, ctx)
       expect(click.output).toContain("A file picker opened. Ask the user to choose the file.")
       expect(click.output).toContain("from set to 7")
@@ -358,8 +393,8 @@ describe("tool.browser", () => {
       expect(quiet.output).not.toContain("from set to")
       // the extension is told, so it skips the follow-up read instead of reading a page nobody sees
       expect(calls.filter((c) => c.method === "click").map((c) => c.params)).toEqual([
-        { tabId: 4, ref: "e1" },
-        { tabId: 4, ref: "e1", snapshot: false },
+        { tabId: 4, origin: "https://a.test", ref: "e1" },
+        { tabId: 4, origin: "https://a.test", ref: "e1", snapshot: false },
       ])
     }),
   )
@@ -374,8 +409,8 @@ describe("tool.browser", () => {
       yield* exec("BrowserTypeTool", { ref: "e2", text: "Ana", clear: true, submit: true }, ctx)
       expect(asked[1].metadata.risk).toBe('Clicks "Place order" on a.test')
       expect(calls.filter((c) => c.method === "type").map((c) => c.params)).toEqual([
-        { tabId: 4, ref: "e2", text: "Zdravo, ćevapi 😀" },
-        { tabId: 4, ref: "e2", text: "Ana", clear: true, submit: true },
+        { tabId: 4, origin: "https://a.test", ref: "e2", text: "Zdravo, ćevapi 😀" },
+        { tabId: 4, origin: "https://a.test", ref: "e2", text: "Ana", clear: true, submit: true },
       ])
     }),
   )

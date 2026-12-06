@@ -4,6 +4,7 @@ import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { PROTOCOL_VERSION } from "../../src/hands/protocol"
 
 const client = path.resolve(import.meta.dir, "../../src/hands/client.ts")
 let dir: string
@@ -26,7 +27,7 @@ function host(file: string, delay: number) {
       buffer += chunk.toString()
       for (const line of buffer.split("\n").slice(0, -1)) {
         const req = JSON.parse(line)
-        const reply = () => socket.write(JSON.stringify({ id: req.id, result: req.method === "hello" ? { version: 1 } : { ok: true } }) + "\n")
+        const reply = () => socket.write(JSON.stringify({ id: req.id, result: req.method === "hello" ? { version: PROTOCOL_VERSION } : { ok: true } }) + "\n")
         if (req.method === "hello") reply()
         else setTimeout(reply, delay)
       }

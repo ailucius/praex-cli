@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream"
 import { HandsClient, getClient } from "../../src/hands/client"
 import { HandsError } from "../../src/hands/errors"
 import { runHost } from "../../src/hands/host"
-import { NativeDecoder, encodeNative } from "../../src/hands/protocol"
+import { NativeDecoder, PROTOCOL_VERSION, encodeNative } from "../../src/hands/protocol"
 
 let dir: string
 let sock: string
@@ -52,11 +52,11 @@ async function start(opts: { version?: number; handle?: Handler; file?: string }
       seen.push(req)
       const reply = (m: object) => send({ id: req.id, client: req.client, ...m })
       if (opts.handle?.(req, reply)) continue
-      if (req.method === "hello") reply({ result: { version: opts.version ?? 1 } })
+      if (req.method === "hello") reply({ result: { version: opts.version ?? PROTOCOL_VERSION } })
       else if (req.method === "tabs.list") reply({ result: { tabs: [{ id: 7 }] } })
     }
   })
-  send({ id: 0, session: "", method: "hello", params: { version: opts.version ?? 1 } })
+  send({ id: 0, session: "", method: "hello", params: { version: opts.version ?? PROTOCOL_VERSION } })
   const done = runHost({ stdin, stdout, socket: file })
   await until(() => fs.existsSync(file))
   const host = { stdin, done, seen, send }
@@ -81,7 +81,7 @@ describe("HandsClient", () => {
     expect(req.params).toEqual({ x: 1 })
     expect(req.title).toBe("My chat")
     const hello = host.seen.find((m) => m.method === "hello")
-    expect(hello.params).toEqual({ version: 1 })
+    expect(hello.params).toEqual({ version: PROTOCOL_VERSION })
     expect("title" in hello).toBe(false)
   })
 
@@ -206,7 +206,7 @@ describe("HandsClient", () => {
   })
 
   test("hello mismatch rejects with protocol_mismatch", async () => {
-    await start({ version: 2 })
+    await start({ version: PROTOCOL_VERSION + 1 })
     const err: any = await HandsClient.connect({ socket: sock }).catch((e) => e)
     expect(err).toBeInstanceOf(HandsError)
     expect(err.code).toBe("protocol_mismatch")

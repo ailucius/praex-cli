@@ -14,14 +14,34 @@ export type SessionState = {
   refs: Map<number, Map<string, number>>
 }
 
-/** Per tab: bumped by every main-frame navigation. A read that straddles one keeps none of its refs. */
+/**
+ * Per tab: the number of the document its refs belong to. It goes up on every main-frame navigation and every time the
+ * debugger attaches to or detaches from the tab (while detached, nothing reports what the tab did). A ref is
+ * `e<number>-<backendDOMNodeId>`, so a ref from an earlier document never equals one of a later document, even when a
+ * new renderer numbers its nodes from the start again. Kept in session storage, so a restarted worker goes on counting.
+ */
 const pages = new Map<number, number>()
 export const pageOf = (tabId: number) => pages.get(tabId) ?? 0
 
-/** A new document in the tab: every ref from before it is stale (a new process may even reuse the same node ids). */
+const savePages = () => void chrome.storage.session.set({ docs: Object.fromEntries(pages) }).catch(() => {})
+
+/** A new document in the tab, or the debugger came or went: every ref from before it is stale. */
 export function newPage(tabId: number) {
   pages.set(tabId, pageOf(tabId) + 1)
   for (const s of sessions.values()) s.refs.delete(tabId)
+  savePages()
+}
+
+/** The tab is gone: its number is not needed again (Chrome does not reuse tab ids). */
+export function dropPage(tabId: number) {
+  if (pages.delete(tabId)) savePages()
+}
+
+/** The node a ref names on the tab's current document. A ref of another document answers nothing, without a lookup. */
+export function refNode(s: SessionState, tabId: number, ref: unknown): number | undefined {
+  const parts = typeof ref === "string" ? /^e(\d+)-\d+$/.exec(ref) : null
+  if (!parts || Number(parts[1]) !== pageOf(tabId)) return undefined
+  return s.refs.get(tabId)?.get(ref as string)
 }
 
 /** Adds a read's refs to the tab's map. A ref names one node for that node's life, so earlier refs stay valid. */
@@ -51,8 +71,11 @@ export const state = { stopped: false }
 const titles: Record<string, string> = {}
 
 export async function loadState(): Promise<void> {
-  const [kept, saved] = await Promise.all([chrome.storage.local.get("stopped"), chrome.storage.session.get("titles")])
+  const [kept, saved] = await Promise.all([chrome.storage.local.get("stopped"), chrome.storage.session.get(["titles", "docs"])])
   state.stopped = kept.stopped === true
+  const docs = saved.docs
+  if (docs && typeof docs === "object")
+    for (const [id, n] of Object.entries(docs)) if (typeof n === "number") pages.set(Number(id), Math.max(pageOf(Number(id)), n))
   const stored = saved.titles
   if (stored && typeof stored === "object") {
     for (const [id, title] of Object.entries(stored)) {

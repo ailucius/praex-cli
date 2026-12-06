@@ -1,8 +1,8 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
 import { message as errorText } from "../../opencode/src/hands/errors"
-import { dropTitle, keepRefs, pageOf, session, sessions, state, type SessionState } from "./state"
-import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, takeRefusal } from "./navigation"
+import { dropPage, dropTitle, keepRefs, newPage, pageOf, refNode, session, sessions, state, type SessionState } from "./state"
+import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, settled, shownOrigin, takeRefusal, webOrigin } from "./navigation"
 
 export const READ_CAP = 24_000
 export const SETTLE_MS = 10_000
@@ -21,6 +21,29 @@ export function owned(req: Request): { s: SessionState; tabId: number } {
   const s = sessions.get(req.session)
   if (typeof tabId !== "number" || !s || !s.tabs.has(tabId)) throw tabClosed()
   return { s, tabId }
+}
+
+export const siteChanged = () => fail("site_changed", errorText("site_changed"))
+
+/** True when the tab shows `origin`: by the page events (the first word on a commit) and by the tabs API, as tabs.list reports. */
+export async function shows(tabId: number, origin: string): Promise<boolean> {
+  if (shownOrigin(tabId) !== origin) return false
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  if (!tab) throw tabClosed()
+  return webOrigin(tab.url ?? "") === origin
+}
+
+/**
+ * Runs before every page request (read, scroll, screenshot, inspect, click, type, key). The request names the site the
+ * tool layer asked about; it goes ahead only while the tab shows that site. A navigation the extension let through to
+ * another site is waited for first, a few seconds at most. A request that names no site is from another version.
+ */
+export async function onSite(req: Request): Promise<void> {
+  const { tabId } = owned(req)
+  const origin = req.params.origin
+  if (typeof origin !== "string") throw fail("protocol_mismatch", errorText("protocol_mismatch"))
+  await attach(tabId)
+  if (!(await settled(tabId, origin)) || !(await shows(tabId, origin))) throw siteChanged()
 }
 
 export function forget(s: SessionState, tabId: number) {
@@ -53,6 +76,7 @@ export async function attach(tabId: number): Promise<void> {
       // With the domain on, Chrome keeps the tree up to date, so the first read does not pay to build it.
       await chrome.debugger.sendCommand({ tabId }, "Accessibility.enable")
       for (const hook of onAttach) await hook(tabId)
+      newPage(tabId) // nothing reported what the tab did before: refs from then are stale
       attached.add(tabId)
     })().finally(() => attaching.delete(tabId))
     attaching.set(tabId, pending)
@@ -77,6 +101,7 @@ export async function cdp<T = any>(tabId: number, method: string, params?: objec
 
 export async function detach(tabId: number) {
   attached.delete(tabId)
+  newPage(tabId) // while detached nothing reports what the tab does
   await chrome.debugger.detach({ tabId }).catch(() => {}) // not attached, or the tab is gone
 }
 
@@ -298,16 +323,20 @@ export async function fullTree(tabId: number): Promise<AXNode[]> {
 export const read = async (req: Request) => {
   const { s, tabId } = owned(req)
   const { query, from, max } = req.params
+  await attach(tabId) // first, as attaching starts a new document number
   const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const cap = typeof max === "number" && max > 0 ? Math.min(Math.floor(max), READ_CAP) : READ_CAP
   const snap = format(nodes, {
     url,
     title,
+    doc: page,
     query: typeof query === "string" && query ? query : undefined,
     from: typeof from === "number" ? from : undefined,
     max: cap,
   })
+  // The tab may have moved on while the text was collected: text from a site the request did not name is never returned.
+  if (!(await shows(tabId, String(req.params.origin)))) throw siteChanged()
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -316,7 +345,7 @@ export const scroll = async (req: Request) => {
   const { s, tabId } = owned(req)
   const { ref, direction, amount } = req.params
   if (typeof ref === "string") {
-    const backendNodeId = s.refs.get(tabId)?.get(ref)
+    const backendNodeId = refNode(s, tabId, ref)
     if (backendNodeId === undefined) throw fail("stale_ref", "The page changed. Read it again.")
     try {
       await cdp(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId })
@@ -395,6 +424,7 @@ export const release = async (req: Request) => {
 export function onTabRemoved(tabId: number, emit: (event: string, params: Record<string, unknown>, session?: string) => void) {
   attached.delete(tabId)
   dropTab(tabId)
+  dropPage(tabId)
   for (const [id, s] of sessions) {
     if (!s.tabs.has(tabId)) continue
     forget(s, tabId)
@@ -405,4 +435,5 @@ export function onTabRemoved(tabId: number, emit: (event: string, params: Record
 export function onDebuggerDetached(tabId: number) {
   attached.delete(tabId)
   dropTab(tabId)
+  newPage(tabId)
 }
