@@ -36,7 +36,7 @@ describe("Truncate", () => {
         const result = yield* svc.output(content)
 
         expect(result.truncated).toBe(true)
-        expect(result.content).toContain("truncated...")
+        expect(result.content).toContain("truncated (full output: ")
         if (result.truncated) expect(result.outputPath).toBeDefined()
       }),
     )
@@ -59,7 +59,83 @@ describe("Truncate", () => {
         const result = yield* svc.output(lines, { maxLines: 10 })
 
         expect(result.truncated).toBe(true)
-        expect(result.content).toContain("...90 lines truncated...")
+        expect(result.content).toContain("...90 lines truncated (full output: 100 lines, 689 bytes)...")
+      }),
+    )
+
+    it.live("keeps the head and the tail by default", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const lines = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
+        const result = yield* svc.output(lines, { maxLines: 10 })
+
+        expect(result.truncated).toBe(true)
+        for (const n of [0, 1, 2, 3, 4, 95, 96, 97, 98, 99]) expect(result.content).toContain(`line${n}`)
+        expect(result.content).not.toContain("line50")
+        const marker = "...90 lines truncated (full output: 100 lines, 689 bytes)..."
+        expect(result.content).toContain(marker)
+        const at = (text: string) => result.content.indexOf(text)
+        expect(at("line4")).toBeLessThan(at(marker))
+        expect(at(marker)).toBeLessThan(at("line95"))
+        expect(at("line99")).toBeLessThan(at("The tool call succeeded but the output was truncated"))
+      }),
+    )
+
+    it.live("one long line keeps its start and its end", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const result = yield* svc.output("H".repeat(500) + "T".repeat(500), { maxBytes: 100 })
+
+        expect(result.truncated).toBe(true)
+        const marker = "...900 bytes truncated (full output: 1 line, 1000 bytes)..."
+        expect(result.content).toContain(marker)
+        expect(result.content.startsWith("H".repeat(50) + "\n\n")).toBe(true)
+        const afterMarker = result.content.slice(result.content.indexOf(marker) + marker.length)
+        expect(afterMarker.startsWith("\n\n" + "T".repeat(50) + "\n\nThe tool call succeeded")).toBe(true)
+      }),
+    )
+
+    it.live("a cut never splits a character", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const result = yield* svc.output("é".repeat(600), { maxBytes: 101 })
+
+        expect(result.truncated).toBe(true)
+        expect(result.content).not.toContain("�")
+        const kept = result.content.slice(0, result.content.indexOf("...")).trim()
+        const tail = result.content.slice(result.content.indexOf(")...") + 4, result.content.indexOf("The tool call")).trim()
+        expect(kept.length).toBeGreaterThan(0)
+        expect(tail.length).toBeGreaterThan(0)
+        expect(kept).toBe("é".repeat(kept.length))
+        expect(tail).toBe("é".repeat(tail.length))
+      }),
+    )
+
+    it.live("the last line of a long failing log survives", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const lines = Array.from({ length: 5000 }, (_, i) => `step ${i} finished`)
+        lines[3] = "warning: first problem"
+        lines[4999] = "ERROR: build failed"
+        const result = yield* svc.output(lines.join("\n"))
+
+        expect(result.truncated).toBe(true)
+        expect(result.content).toContain("warning: first problem")
+        expect(result.content).toContain("ERROR: build failed")
+      }),
+    )
+
+    it.live("head and tail never repeat a line", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const lines = Array.from({ length: 11 }, (_, i) => `line${i}`)
+        const result = yield* svc.output(lines.join("\n"), { maxLines: 10 })
+
+        expect(result.truncated).toBe(true)
+        expect(result.content).toContain("...1 line truncated (full output: 11 lines, ")
+        const kept = result.content.split("\n").filter((l) => /^line\d+$/.test(l))
+        expect(kept.length).toBe(10)
+        expect(new Set(kept).size).toBe(10)
       }),
     )
 
@@ -70,17 +146,18 @@ describe("Truncate", () => {
         const result = yield* svc.output(content, { maxBytes: 100 })
 
         expect(result.truncated).toBe(true)
-        expect(result.content).toContain("truncated...")
+        expect(result.content).toContain("truncated (full output: 1 line, 1000 bytes)...")
       }),
     )
 
-    it.live("truncates from head by default", () =>
+    it.live("truncates from head when direction is head", () =>
       Effect.gen(function* () {
         const svc = yield* Truncate.Service
         const lines = Array.from({ length: 10 }, (_, i) => `line${i}`).join("\n")
-        const result = yield* svc.output(lines, { maxLines: 3 })
+        const result = yield* svc.output(lines, { maxLines: 3, direction: "head" })
 
         expect(result.truncated).toBe(true)
+        expect(result.content).toContain("...7 lines truncated (full output: 10 lines, ")
         expect(result.content).toContain("line0")
         expect(result.content).toContain("line1")
         expect(result.content).toContain("line2")
@@ -95,6 +172,7 @@ describe("Truncate", () => {
         const result = yield* svc.output(lines, { maxLines: 3, direction: "tail" })
 
         expect(result.truncated).toBe(true)
+        expect(result.content).toContain("...7 lines truncated (full output: 10 lines, ")
         expect(result.content).toContain("line7")
         expect(result.content).toContain("line8")
         expect(result.content).toContain("line9")
@@ -134,7 +212,7 @@ describe("Truncate", () => {
           const content = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
           const result = yield* (yield* Truncate.Service).output(content)
           expect(result.truncated).toBe(true)
-          expect(result.content).toContain("...90 lines truncated...")
+          expect(result.content).toContain("...90 lines truncated (full output: 100 lines, ")
         }),
       )
 
@@ -145,7 +223,7 @@ describe("Truncate", () => {
           const content = "a".repeat(1000)
           const result = yield* (yield* Truncate.Service).output(content)
           expect(result.truncated).toBe(true)
-          expect(result.content).toContain("bytes truncated...")
+          expect(result.content).toContain("bytes truncated (full output: 1 line, 1000 bytes)...")
         }),
       )
 
@@ -170,7 +248,7 @@ describe("Truncate", () => {
         const result = yield* svc.output(content)
 
         expect(result.truncated).toBe(true)
-        expect(result.content).toContain("bytes truncated...")
+        expect(result.content).toMatch(/bytes truncated \(full output: \d+ lines, \d+\.\d (KB|MB)\)\.\.\./)
         expect(Buffer.byteLength(content, "utf-8")).toBeGreaterThan(Truncate.MAX_BYTES)
       }),
     )
@@ -239,6 +317,64 @@ describe("Truncate", () => {
 
       expect(out.code).toBe(0)
     }, 20000)
+  })
+
+  describe("collector", () => {
+    test("keeps the first and the last line of 10 MB pushed in chunks", () => {
+      const line = "x".repeat(63) + "\n"
+      const chunkSize = 64 * 1024
+      const total = 10 * 1024 * 1024
+      const c = Truncate.collector(Truncate.MAX_LINES, Truncate.MAX_BYTES)
+      let pushed = 0
+      let newlines = 0
+      for (let at = 0; at < total; at += chunkSize) {
+        let chunk = line.repeat(chunkSize / line.length)
+        if (at === 0) chunk = "FIRST LINE\n" + chunk
+        if (at + chunkSize >= total) chunk += "LAST LINE"
+        pushed += Buffer.byteLength(chunk)
+        newlines += chunk.split("\n").length - 1
+        c.push(chunk)
+      }
+      const out = c.done()
+
+      expect(out.cut).toBe(true)
+      expect(out.head).toContain("FIRST LINE")
+      expect(out.tail).toContain("LAST LINE")
+      expect(out.tail.endsWith("LAST LINE")).toBe(true)
+      expect(out.bytes).toBe(pushed)
+      expect(out.head.length + out.tail.length).toBeLessThanOrEqual(Truncate.MAX_BYTES)
+      expect(out.removed).toBeGreaterThan(0)
+      expect(out.lines).toBe(newlines + 1)
+    })
+
+    test("one big chunk stays bounded and keeps both ends", () => {
+      const c = Truncate.collector(2000, 1000)
+      c.push("A".repeat(5_000_000) + "\n" + "B".repeat(5_000_000))
+      const out = c.done()
+      expect(out.head).toBe("A".repeat(500))
+      expect(out.tail).toBe("B".repeat(500))
+      expect(out.bytes).toBe(10_000_001)
+      expect(out.lines).toBe(2)
+    })
+
+    test("a split character across chunks is kept whole", () => {
+      const c = Truncate.collector(10, 100)
+      for (let i = 0; i < 300; i++) c.push("é")
+      const out = c.done()
+      expect(out.head + out.tail).not.toContain("�")
+    })
+  })
+
+  describe("marker", () => {
+    const base = { cut: true, head: "", tail: "", removed: 5, unit: "lines" as const }
+    test("formats sizes", () => {
+      expect(Truncate.marker({ ...base, lines: 7, bytes: 1023 })).toBe("...5 lines truncated (full output: 7 lines, 1023 bytes)...")
+      expect(Truncate.marker({ ...base, lines: 1, bytes: 1024 })).toBe("...5 lines truncated (full output: 1 line, 1.0 KB)...")
+      expect(Truncate.marker({ ...base, lines: 2, bytes: 1536 * 1024 })).toBe("...5 lines truncated (full output: 2 lines, 1.5 MB)...")
+      expect(Truncate.marker({ ...base, removed: 1, unit: "bytes", lines: 2, bytes: 10 })).toBe(
+        "...1 byte truncated (full output: 2 lines, 10 bytes)...",
+      )
+    })
   })
 
   describe("cleanup", () => {
