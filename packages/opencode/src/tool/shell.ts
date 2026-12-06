@@ -532,8 +532,9 @@ export const ShellTool = Tool.define(
       }
       if (aborted) meta.push("User aborted the command")
       const kept = out.done()
-      // A kill message is printed last, so look at the end of the output (all of it when nothing was cut).
-      if (!aborted && !expired && Oom.killed(code, kept.cut ? kept.tail : kept.head)) meta.push(Oom.KILLED_HINT)
+      // Other jobs can keep printing after a kill message, so look at all the recent output, not only the kept end.
+      // It is the whole output when nothing was cut.
+      if (!aborted && !expired && Oom.killed(code, out.recent())) meta.push(Oom.KILLED_HINT)
       // Without a file yet, the whole output is still in `full` (it is only dropped once the file exists).
       if (!file && kept.cut) file = yield* trunc.write(full)
 

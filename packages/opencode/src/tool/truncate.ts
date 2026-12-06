@@ -92,17 +92,21 @@ function takeTail(lines: string[], maxLines: number, maxBytes: number) {
   const out: string[] = []
   let bytes = 0
   let hitBytes = false
+  let partial = false
   for (let i = lines.length - 1; i >= 0 && out.length < maxLines; i--) {
     const next = size(lines[i]) + (out.length > 0 ? 1 : 0)
     if (bytes + next > maxBytes) {
       hitBytes = true
-      if (out.length === 0) out.push(suffixOf(lines[i], maxBytes))
+      if (out.length === 0) {
+        out.push(suffixOf(lines[i], maxBytes))
+        partial = true
+      }
       break
     }
     out.unshift(lines[i])
     bytes += next
   }
-  return { text: out.join("\n"), count: out.length, hitBytes }
+  return { text: out.join("\n"), count: out.length, hitBytes, partial }
 }
 
 // Half of the budget for the start, the rest for the end. `start` is where the text begins, `end` is the text the
@@ -117,6 +121,11 @@ function split(start: string[], end: string[], maxLines: number, maxBytes: numbe
         ? [end[0].slice(head.text.length), ...end.slice(1)]
         : end.slice(head.count)
   const tail = takeTail(rest, maxLines - head.count, maxBytes - size(head.text))
+  // Head and tail together keep every line whole: only the newline between them would be left out, so the text is
+  // returned as it is, the same as under the limits.
+  if (start === end && !head.partial && !tail.partial && head.count + tail.count === start.length) {
+    return { cut: false, head: start.join("\n"), tail: "", removed: 0, unit: "lines", lines, bytes }
+  }
   const hitBytes = head.hitBytes || tail.hitBytes
   return {
     cut: true,
@@ -153,11 +162,14 @@ export function collector(maxLines: number, maxBytes: number) {
   const keep = maxBytes * 2
   let head = ""
   let headBytes = 0
+  let headFull = false
   const window: { text: string; size: number }[] = []
   let used = 0
   let dropped = false
   let bytes = 0
   let breaks = 0
+
+  const recent = () => window.map((item) => item.text).join("")
 
   return {
     push(chunk: string) {
@@ -166,16 +178,22 @@ export function collector(maxLines: number, maxBytes: number) {
       bytes += next
       breaks += newlines(chunk)
 
-      if (headBytes < maxBytes) {
-        const part = next <= maxBytes - headBytes ? chunk : prefixOf(chunk, maxBytes - headBytes)
+      if (!headFull) {
+        const room = maxBytes - headBytes
+        const part = next <= room ? chunk : prefixOf(chunk, room)
         head += part
         headBytes += size(part)
+        // Once a piece did not fit whole, the head is full: adding later pieces would leave a gap after the cut.
+        if (next > room) headFull = true
       }
 
       let item = { text: chunk, size: next }
       if (next > keep) {
+        // Only the end of this piece is kept, so nothing before it can stay in the window without a gap.
         const text = suffixOf(chunk, keep)
         item = { text, size: size(text) }
+        window.length = 0
+        used = 0
         dropped = true
       }
       window.push(item)
@@ -185,8 +203,10 @@ export function collector(maxLines: number, maxBytes: number) {
         dropped = true
       }
     },
+    /** The most recent output: all of it until some was dropped, then about the last `2 * maxBytes` bytes. */
+    recent,
     done(): Clip {
-      const text = window.map((item) => item.text).join("")
+      const text = recent()
       if (!dropped) return cut(text, maxLines, maxBytes)
       return split(head.split("\n"), text.split("\n"), maxLines, maxBytes, breaks + 1, bytes)
     },
@@ -283,6 +303,7 @@ export const layer = Layer.effect(
 
       if (direction === "middle") {
         const kept = clip(text, maxLines, maxBytes)
+        if (!kept.cut) return { content: text, truncated: false } as const
         const file = yield* write(text)
         return {
           content: `${kept.head}\n\n${marker(kept)}\n\n${kept.tail}\n\n${hint(file)}`,

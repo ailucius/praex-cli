@@ -139,6 +139,25 @@ describe("Truncate", () => {
       }),
     )
 
+    it.live("returns the text unchanged when the head and the tail keep every line", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        // 6 lines of 16 bytes and 5 newlines: 101 bytes, one over the limit. Half the budget keeps the first 3 lines,
+        // the rest keeps the last 3, so the only byte left out would be the newline between them.
+        const content = Array.from({ length: 6 }, (_, i) => String(i).repeat(16)).join("\n")
+        expect(Buffer.byteLength(content)).toBe(101)
+
+        const result = yield* svc.output(content, { maxBytes: 100 })
+        expect(result.truncated).toBe(false)
+        expect(result.content).toBe(content)
+        expect("outputPath" in result).toBe(false)
+        expect(Truncate.clip(content, Truncate.MAX_LINES, 100)).toMatchObject({ cut: false, head: content, tail: "" })
+
+        const longer = yield* svc.output(content + "x", { maxBytes: 100 })
+        expect(longer.truncated).toBe(true)
+      }),
+    )
+
     it.live("truncates by byte count", () =>
       Effect.gen(function* () {
         const svc = yield* Truncate.Service
@@ -362,6 +381,57 @@ describe("Truncate", () => {
       for (let i = 0; i < 300; i++) c.push("é")
       const out = c.done()
       expect(out.head + out.tail).not.toContain("�")
+    })
+
+    test("the head stays a true start when a piece stops short at a character", () => {
+      const pieces = ["a😀", "bcd", "e".repeat(20)]
+      const c = Truncate.collector(10, 4)
+      for (const piece of pieces) c.push(piece)
+      const out = c.done()
+      const text = pieces.join("")
+      expect(out.cut).toBe(true)
+      expect(text.startsWith(out.head)).toBe(true)
+      expect(text.endsWith(out.tail)).toBe(true)
+    })
+
+    test("random pieces of mixed-width text keep a true start and a true end", () => {
+      // Seeded (mulberry32) so every run checks the same cases.
+      let seed = 1206
+      const random = (n: number) => {
+        seed = (seed + 0x6d2b79f5) | 0
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n)
+      }
+      // 1, 1, 2, 3 and 4 bytes in UTF-8. Pieces are cut between characters, as decoded stream text is.
+      const chars = ["a", "\n", "é", "€", "😀"]
+      const bad: string[] = []
+      let cut = 0
+      for (let round = 0; round < 400; round++) {
+        const maxLines = 1 + random(8)
+        const maxBytes = 1 + random(24)
+        const all = Array.from({ length: random(120) }, () => chars[random(chars.length)])
+        const pieces: string[] = []
+        for (let at = 0; at < all.length; ) {
+          const n = 1 + random(12)
+          pieces.push(all.slice(at, at + n).join(""))
+          at += n
+        }
+        const text = pieces.join("")
+        const c = Truncate.collector(maxLines, maxBytes)
+        for (const piece of pieces) c.push(piece)
+        const out = c.done()
+        if (out.cut) cut++
+        const problems = [
+          !text.startsWith(out.head) && "head is not a start",
+          !text.endsWith(out.tail) && "tail is not an end",
+          (out.head + out.tail).includes("�") && "U+FFFD",
+          !out.cut && out.head !== text && "not cut but not the whole text",
+        ].filter(Boolean)
+        if (problems.length) bad.push(`${round} ${problems.join(", ")}: ${JSON.stringify({ maxLines, maxBytes, pieces })}`)
+      }
+      expect(bad).toEqual([])
+      expect(cut).toBeGreaterThan(200)
     })
   })
 

@@ -12,6 +12,7 @@ import { provideInstance, testInstanceStoreLayer, tmpdirScoped } from "../fixtur
 import type { Permission } from "../../src/permission"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
+import * as Oom from "@/tool/shell/oom"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -1328,6 +1329,27 @@ describe("tool.shell truncation", () => {
         expect(result.output).toContain("FIRST-BYTES")
         expect(result.output).toContain("LAST-BYTES")
         expect(Buffer.byteLength(result.output)).toBeLessThan(Truncate.MAX_BYTES + 2000)
+      }),
+    ),
+  )
+
+  // A parallel build prints the kill line, then other jobs keep printing before it exits with its own code. With
+  // 400 rows before it and 1000 after, the kill line is in neither the kept start nor the kept end of the output.
+  if (process.platform !== "win32") it.live("sees a kill line that was cut from the middle of long output", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const code =
+          "const nl=String.fromCharCode(10);const row=String.fromCharCode(120).repeat(80);const out=[];for(let i=0;i<Number(Bun.argv[1]);i++)out.push(row);out.push(`make: *** [all] Error 137`);for(let i=0;i<Number(Bun.argv[2]);i++)out.push(row);console.log(out.join(nl));process.exitCode=2"
+        const text = `${bin} -e ${evalarg(code)} 400 1000`
+        const result = yield* run({
+          command: PS.has(sh()) ? `& ${text}` : text,
+          description: "Print a kill line, then more output",
+        })
+        mustTruncate(result)
+        expect(result.metadata.exit).toBe(2)
+        expect(result.output).not.toContain("Error 137")
+        expect(result.output).toContain(Oom.KILLED_HINT)
       }),
     ),
   )
