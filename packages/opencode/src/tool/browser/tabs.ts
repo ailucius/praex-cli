@@ -46,7 +46,7 @@ export const BrowserTabsTool = Tool.define<typeof Parameters, Metadata, Session.
             params.action === "close" ? "Closed tab" : "Selected tab",
             params.action === "close" ? `Closed tab ${params.tabId}.` : `Selected tab ${params.tabId}.`,
           )
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

@@ -61,8 +61,22 @@ onfocus="fetch('/echo?focused')" oninput="fetch('/echo?typed:' + encodeURICompon
 <button onclick="alert('Saved'); document.getElementById('log').textContent = 'alerted'">Save</button>`,
   "/chooser": `<!doctype html><title>Chooser</title><p id="log">idle</p><input id="f" type="file" hidden>
 <button onclick="document.getElementById('f').click()">Attach file</button>`,
+  // Pages that send the tab (or a new window) to the other origin.
+  "/link-b": ({ b }) => `<!doctype html><title>Link to b</title><a href="${b.origin}/">Open site b</a>`,
+  "/js-redirect-b": ({ b }) => `<!doctype html><title>Script to b</title><button onclick="location.href='${b.origin}/'">Go to b</button>`,
+  "/chain": `<!doctype html><title>Chain</title><a href="/chain-out">Start chain</a>`,
+  "/chain-end": `<!doctype html><title>Chain end</title><p>Chain finished.</p>`,
+  "/meta-refresh-b": ({ b }) => `<!doctype html><title>Refresh to b</title><meta http-equiv="refresh" content="1;url=${b.origin}/"><p>Waiting.</p>`,
+  "/popup-b": ({ b }) => `<!doctype html><title>Popup to b</title><button onclick="window.open('${b.origin}/')">Open popup</button>`,
   "/gotoslow": `<!doctype html><title>Go slow</title><button onclick="location.href='/slow'">Open report</button>`,
   "/slow": `<!doctype html><title>Slow</title><p>Finally here.</p>`,
+}
+
+/** Server redirects: a to b to a. Both servers answer every path, so the chain starts on whichever origin the page came from. */
+const redirects: Record<string, (o: Origins) => string> = {
+  "/chain-out": ({ b }) => `${b.origin}/chain-mid`,
+  "/chain-mid": ({ a }) => `${a.origin}/chain-end`,
+  "/to-b": ({ b }) => `${b.origin}/`,
 }
 
 /** What pages in the test site reported through /echo, in order. Frames on another origin use it to say what they saw. */
@@ -86,6 +100,8 @@ export function startSite(): Site {
           echoes.push(decodeURIComponent(url.search.slice(1)))
           return new Response("ok")
         }
+        const redirect = redirects[path]
+        if (redirect) return new Response(null, { status: 302, headers: { location: redirect(origins()) } })
         const page = pages[path]
         if (page === undefined) return new Response("not found", { status: 404 })
         if (delays[path]) await Bun.sleep(delays[path])

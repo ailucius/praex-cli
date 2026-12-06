@@ -83,7 +83,7 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
             output: actionOutput(`Pressed ${short(params.keys, 100)}.`, result, params.snapshot ?? true),
             metadata: {},
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

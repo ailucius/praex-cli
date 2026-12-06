@@ -1,6 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { classifyField, type FieldFacts, type FieldKind } from "./fields"
 import { parseCombo, parseKeys, type Combo } from "./keys"
+import { holding } from "./navigation"
 import { format } from "./snapshot"
 import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS } from "./tabs"
 import { sessions, type SessionState } from "./state"
@@ -133,15 +134,17 @@ async function guarded<T>(tabId: number, work: () => Promise<T>): Promise<T> {
 /**
  * Settle signal: the page is quiet when no tab load is running, no document, XHR or fetch request is in flight, and nothing
  * started for QUIET_MS; then two animation frames let the page paint what the action changed. Never longer than SETTLE_MS
- * counted from `started`.
+ * counted from `started`, not counting the time a navigation spends waiting for the user's answer.
  */
 async function settle(tabId: number, t: TabInput, started: number) {
-  const deadline = started + SETTLE_MS
+  let deadline = started + SETTLE_MS
   await sleep(QUIET_MS)
-  while (Date.now() < deadline) {
+  // A navigation waiting for the user's answer is not the page being slow: wait for the answer, then for the load.
+  while (Date.now() < deadline || holding(tabId)) {
+    if (holding(tabId)) deadline = Date.now() + SETTLE_MS
     const tab = await chrome.tabs.get(tabId).catch(() => undefined)
     if (!tab) return
-    const quiet = tab.status !== "loading" && (t.net?.open.size ?? 0) === 0 && Date.now() - (t.net?.last ?? 0) >= QUIET_MS
+    const quiet = !holding(tabId) && tab.status !== "loading" && (t.net?.open.size ?? 0) === 0 && Date.now() - (t.net?.last ?? 0) >= QUIET_MS
     if (quiet) break
     await sleep(50)
   }

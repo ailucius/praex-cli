@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
 import { loadState } from "./state"
 import * as input from "./input"
+import * as navigation from "./navigation"
 import * as tabs from "./tabs"
 
 const HOST = "com.praex.hands"
@@ -32,8 +33,8 @@ export const handlers: Record<Method, Handler> = {
   click: input.click,
   type: input.type,
   key: input.key,
-  "origins.allow": notYet("origins.allow"),
-  "navigation.decide": notYet("navigation.decide"),
+  "origins.allow": navigation.allowOrigin,
+  "navigation.decide": navigation.decide,
   state: notYet("state"),
 }
 
@@ -57,6 +58,7 @@ async function dispatch(req: Request, from: chrome.runtime.Port) {
       from.postMessage({ id: req.id, client: req.client, ...body })
     } catch {} // the port disconnected meanwhile
   }
+  navigation.callStarted(req)
   try {
     if (!handler) throw failure(`Unknown browser method ${String(req.method)}.`)
     const result = await handler(req)
@@ -64,6 +66,8 @@ async function dispatch(req: Request, from: chrome.runtime.Port) {
   } catch (error) {
     const code = (error as { code?: string }).code ?? "failed"
     reply({ error: { code, message: error instanceof Error ? error.message : String(error) } })
+  } finally {
+    navigation.callEnded(req)
   }
 }
 
@@ -101,9 +105,14 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   input.onDetached(source.tabId, reason)
   tabs.onDebuggerDetached(source.tabId)
 })
+chrome.tabs.onCreated.addListener((tab) => void navigation.onTabCreated(tab))
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (source.tabId !== undefined && source.sessionId === undefined) input.onEvent(source.tabId, method, (params ?? {}) as Record<string, any>)
+  if (source.tabId === undefined || source.sessionId !== undefined) return
+  const body = (params ?? {}) as Record<string, any>
+  input.onEvent(source.tabId, method, body)
+  navigation.onEvent(source.tabId, method, body)
 })
+navigation.install(emit)
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) connect()

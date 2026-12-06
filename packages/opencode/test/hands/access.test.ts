@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { Session } from "../../src/session/session"
 import { SessionID } from "../../src/session/schema"
-import { askAct, askLook, FINAL_CONTROL, hostOf, markUsed, requireInteractive, used } from "../../src/hands/access"
+import { askAct, askLook, FINAL_CONTROL, hostOf, markUsed, requireInteractive, setOriginSink, used } from "../../src/hands/access"
 import { HandsError } from "../../src/hands/errors"
 
 let counter = 0
@@ -48,6 +48,32 @@ describe("hands access: ask helpers", () => {
     expect(used(a.ctx.sessionID, "https://a.test")).toBe(true)
     expect(used(b.ctx.sessionID, "https://a.test")).toBe(false)
     expect(used(a.ctx.sessionID, "https://other.test")).toBe(false)
+  })
+
+  test("a resolved ask tells the extension, after the ask and before the ask returns; a rejected one does not", async () => {
+    const order: string[] = []
+    setOriginSink(async (sessionID, origin) => {
+      await Promise.resolve()
+      order.push(`allow ${sessionID} ${origin}`)
+    })
+    try {
+      const id = fresh()
+      const ctx = { sessionID: id, ask: () => Effect.sync(() => void order.push("ask")) }
+      await Effect.runPromise(askLook(ctx as never, "https://a.test", "x"))
+      await Effect.runPromise(askAct(ctx as never, "https://b.test", { role: "button", name: "Go" }, "x"))
+      expect(order).toEqual(["ask", `allow ${id} https://a.test`, "ask", `allow ${id} https://b.test`])
+      order.length = 0
+      await Effect.runPromiseExit(askLook({ sessionID: id, ask: () => Effect.die(new Error("rejected")) } as never, "https://c.test", "x"))
+      expect(order).toEqual([])
+      // an extension that cannot be reached does not fail the ask: the call that follows reports it
+      setOriginSink(async () => {
+        throw new Error("not running")
+      })
+      await Effect.runPromise(askLook(ctx as never, "https://d.test", "x"))
+      expect(used(id, "https://d.test")).toBe(true)
+    } finally {
+      setOriginSink(undefined)
+    }
   })
 
   test("a rejected ask does not mark the origin used", async () => {

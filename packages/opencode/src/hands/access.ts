@@ -22,6 +22,21 @@ export function markUsed(sessionID: string, origin: string): void {
   usedOrigins.set(sessionID, set)
 }
 
+type OriginSink = (sessionID: string, origin: string, signal?: AbortSignal) => Promise<unknown>
+let sink: OriginSink | undefined
+
+/** Where an approved origin goes next: the extension, so a page that sends the tab there is not asked about again. */
+export function setOriginSink(fn: OriginSink | undefined): void {
+  sink = fn
+}
+
+/** Marks the origin used and tells the extension before the caller goes on to the action that could navigate there. */
+const approve = Effect.fn("Hands.approve")(function* (sessionID: string, origin: string, signal?: AbortSignal) {
+  markUsed(sessionID, origin)
+  const send = sink
+  if (send) yield* Effect.promise(() => send(sessionID, origin, signal).catch(() => {})) // a missing extension fails the call itself, with the right message
+})
+
 /** The site as shown in prompts: no scheme and no default port (`a.test`, `a.test:8080`). */
 export function hostOf(origin: string): string {
   try {
@@ -45,7 +60,7 @@ export const requireInteractive = Effect.fn("Hands.requireInteractive")(function
   if (!(yield* interactive(ctx.sessionID))) return yield* Effect.fail(new HandsError("not_interactive"))
 })
 
-type AskContext = Pick<Tool.Context, "sessionID" | "ask">
+type AskContext = Pick<Tool.Context, "sessionID" | "ask"> & Partial<Pick<Tool.Context, "abort">>
 
 function firstUse(sessionID: string, origin: string): string | undefined {
   return used(sessionID, origin) ? undefined : `First time Praex uses ${hostOf(origin)} in your browser this session`
@@ -68,7 +83,7 @@ function request(
 /** Ask before reading, scrolling, navigating or taking a screenshot on `origin`. */
 export const askLook = Effect.fn("Hands.askLook")(function* (ctx: AskContext, origin: string, detail: string) {
   yield* ctx.ask(request("browser", origin, detail, firstUse(ctx.sessionID, origin)))
-  markUsed(ctx.sessionID, origin)
+  yield* approve(ctx.sessionID, origin, ctx.abort)
 })
 
 /**
@@ -91,5 +106,5 @@ export const askAct = Effect.fn("Hands.askAct")(function* (
         : undefined
   const finalRisk = final === undefined ? undefined : `Clicks "${final}" on ${hostOf(origin)}`
   yield* ctx.ask(request("browser_act", origin, detail, firstUse(ctx.sessionID, origin) ?? finalRisk))
-  markUsed(ctx.sessionID, origin)
+  yield* approve(ctx.sessionID, origin, ctx.abort)
 })

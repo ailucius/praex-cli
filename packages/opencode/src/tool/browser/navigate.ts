@@ -39,7 +39,7 @@ export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Sess
             output: `Now at ${result.url} (${JSON.stringify(result.title)}). Use browser_read to see the page.`,
             metadata: { url: result.url },
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

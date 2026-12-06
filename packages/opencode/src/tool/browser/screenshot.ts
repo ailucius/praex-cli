@@ -25,7 +25,7 @@ export const BrowserScreenshotTool = Tool.define<typeof Parameters, Record<strin
             metadata: {},
             attachments: [{ type: "file" as const, mime: "image/png", url: `data:image/png;base64,${png}` }],
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

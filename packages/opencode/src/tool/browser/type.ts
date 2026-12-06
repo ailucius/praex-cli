@@ -44,7 +44,7 @@ export const BrowserTypeTool = Tool.define<typeof Parameters, Record<string, nev
             output: actionOutput(`Typed ${params.text.length} characters into ${label}${params.submit ? " and pressed Enter" : ""}.`, result, params.snapshot ?? true),
             metadata: {},
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

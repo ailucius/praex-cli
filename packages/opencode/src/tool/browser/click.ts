@@ -50,7 +50,7 @@ export const BrowserClickTool = Tool.define<typeof Parameters, Record<string, ne
             output: actionOutput(`Clicked ${label}.`, result, params.snapshot ?? true),
             metadata: {},
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

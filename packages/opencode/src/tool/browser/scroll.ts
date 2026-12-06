@@ -28,7 +28,7 @@ export const BrowserScrollTool = Tool.define<typeof Parameters, Record<string, n
             ...(params.ref === undefined ? { direction: params.direction } : { ref: params.ref }),
           })
           return { title: "Scrolled", output: "Scrolled. Read the page again: refs and text may have changed.", metadata: {} }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )

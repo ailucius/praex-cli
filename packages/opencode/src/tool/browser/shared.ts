@@ -1,5 +1,5 @@
 import os from "node:os"
-import { Effect } from "effect"
+import { Effect, type Context } from "effect"
 import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import { getClient, type HandsClient } from "../../hands/client"
@@ -8,7 +8,7 @@ import { isInstalled } from "../../hands/install"
 import type { Method } from "../../hands/protocol"
 import type * as Tool from "../tool"
 
-type Caller = Pick<HandsClient, "call">
+type Caller = Pick<HandsClient, "call"> & Partial<Pick<HandsClient, "on">>
 
 let provider: () => Promise<Caller> = getClient
 let installed = () => isInstalled({ platform: process.platform, home: os.homedir() })
@@ -19,14 +19,46 @@ export function useHooks(hooks: { client?: () => Promise<Caller>; installed?: ()
   installed = hooks.installed ?? (() => isInstalled({ platform: process.platform, home: os.homedir() }))
 }
 
+// Approved origins go to the extension as soon as a check passes, before the action that could navigate there.
+Access.setOriginSink(async (sessionID, origin, signal) =>
+  (await provider()).call(sessionID, "origins.allow", { origin }, { timeoutMs: 5_000, ...(signal ? { signal } : {}) }),
+)
+
 // Sessions whose title the host has already been told about, in this process.
 const titled = new Set<string>()
 
-/** Runs a tool body with the session service captured at init, and turns failures into tool errors (defects the runner reports). */
+/** Things the page did that the next tool result of the session has to say first. Said once. */
+const notes = new Map<string, string[]>()
+
+function addNote(sessionID: string, text: string) {
+  const list = notes.get(sessionID) ?? []
+  if (!list.includes(text)) list.push(text)
+  notes.set(sessionID, list)
+}
+
+const takeNotes = (sessionID: string): string[] => {
+  const list = notes.get(sessionID) ?? []
+  notes.delete(sessionID)
+  return list
+}
+
+/**
+ * Runs a tool body with the session service captured at init, and turns failures into tool errors (defects the runner reports).
+ * With `ctx`, pending notes (blocked navigations) go in front of the tool's output.
+ */
 export const settle =
-  (sessions: Session.Interface) =>
+  (sessions: Session.Interface, ctx?: Pick<Tool.Context, "sessionID">) =>
   <A>(self: Effect.Effect<A, Error, Session.Service>): Effect.Effect<A> =>
-    self.pipe(Effect.provideService(Session.Service, sessions), Effect.orDie)
+    self.pipe(
+      Effect.provideService(Session.Service, sessions),
+      Effect.orDie,
+      Effect.map((result) => {
+        const said = ctx ? takeNotes(ctx.sessionID) : []
+        const output = (result as { output?: unknown } | undefined)?.output
+        if (!said.length || typeof output !== "string") return result
+        return { ...result, output: `${said.join("\n")}\n${output}` }
+      }),
+    )
 
 export type Ctx = Pick<Tool.Context, "sessionID" | "abort" | "ask">
 
@@ -35,10 +67,49 @@ function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+// A held navigation fails in the extension after 120 s; a call that may be holding one waits a little longer than that.
+const HOLDS = new Set<Method>(["navigate", "tabs.open", "click", "type", "key"])
+const HOLD_CALL_MS = 130_000
+
+const watched = new WeakSet<object>()
+
+/** Navigations the extension refused while no call of the session was running become notes for its next result. */
+function watchBlocked(client: Caller) {
+  if (!client.on || watched.has(client)) return
+  watched.add(client)
+  client.on("navigation.blocked", (e) => {
+    if (typeof e.session === "string" && typeof e.params.origin === "string")
+      addNote(e.session, `The page tried to open ${e.params.origin} while no action was running. Blocked.`)
+  })
+}
+
+/** Answers one `navigation.paused`: the first-use question for the site, then the extension's decide. */
+async function answerPaused(
+  ctx: Ctx,
+  services: Context.Context<never>,
+  client: Caller,
+  params: Record<string, unknown>,
+  denied: string[],
+) {
+  const origin = String(params.origin)
+  let allow = false
+  try {
+    // The ask needs the calling fiber's services (the project instance), so it runs with the ones the call has.
+    await Effect.runPromiseWith(services)(Access.askLook(ctx, origin, `The page is opening ${short(String(params.url), 200)}`), {
+      signal: ctx.abort,
+    })
+    allow = true
+  } catch {
+    if (!ctx.abort.aborted) denied.push(origin)
+  }
+  await client.call(ctx.sessionID, "navigation.decide", { requestId: params.requestId, allow }).catch(() => {})
+}
+
 /**
  * One call to the browser. Fails (typed, with the user-facing text) when the session is not interactive, when the
  * host is not set up or not running, or when the extension answers with an error. The title of the session goes
- * along on its first call only.
+ * along on its first call only. While the call is pending, a page navigating to a site the session has not used asks
+ * the first-use question here, and the answer goes back to the extension, which was holding the navigation.
  */
 export const run = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Effect.Effect<T, Error, Session.Service> =>
   Effect.gen(function* () {
@@ -49,15 +120,31 @@ export const run = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>
       const sessions = yield* Session.Service
       title = (yield* sessions.get(ctx.sessionID).pipe(Effect.catchCause(() => Effect.succeed(undefined))))?.title
     }
+    const denied: string[] = []
+    const services = yield* Effect.context<never>()
     const result = yield* Effect.tryPromise({
-      try: async () =>
-        (await provider()).call<T>(ctx.sessionID, method, params, {
-          signal: ctx.abort,
-          ...(title ? { title } : {}),
-        }),
+      try: async () => {
+        const client = await provider()
+        watchBlocked(client)
+        const answers: Promise<void>[] = []
+        const off = client.on?.("navigation.paused", (e) => {
+          if (e.session === ctx.sessionID) answers.push(answerPaused(ctx, services, client, e.params, denied))
+        })
+        try {
+          return await client.call<T>(ctx.sessionID, method, params, {
+            signal: ctx.abort,
+            ...(HOLDS.has(method) ? { timeoutMs: HOLD_CALL_MS } : {}),
+            ...(title ? { title } : {}),
+          })
+        } finally {
+          off?.()
+          await Promise.all(answers) // a question the user is still answering is not cut off by the call ending
+        }
+      },
       catch: toError,
     })
     titled.add(ctx.sessionID)
+    for (const origin of denied) addNote(ctx.sessionID, `Blocked the page from opening ${origin}.`)
     return result
   })
 

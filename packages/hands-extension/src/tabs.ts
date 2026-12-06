@@ -1,6 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
 import { session, sessions, type SessionState } from "./state"
+import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, implicitAllow } from "./navigation"
 
 export const READ_CAP = 24_000
 export const SETTLE_MS = 10_000
@@ -90,9 +91,19 @@ async function loaded(tabId: number, start: () => Promise<unknown>): Promise<voi
     if (!t) return done()
     if (t.status === "loading") sawLoading = true
     // Nothing started loading (same-document change, or an instant load): do not wait out the clock.
-    if (t.status === "complete" && (sawLoading || Date.now() - started > 600)) done()
+    if (t.status === "complete" && (sawLoading || Date.now() - started > 600) && !holding(tabId)) done()
   }, 100)
-  const timer = setTimeout(done, SETTLE_MS)
+  // A navigation waiting for the user's answer is not slow: the clock runs only while nothing is being decided.
+  let wasHeld = false
+  let timer = setTimeout(function tick() {
+    if (holding(tabId)) {
+      wasHeld = true
+      timer = setTimeout(tick, 250)
+    } else if (wasHeld) {
+      wasHeld = false // answered: the page gets a fresh settle window to load
+      timer = setTimeout(tick, SETTLE_MS)
+    } else done()
+  }, SETTLE_MS)
   try {
     await start()
     await finished
@@ -116,6 +127,13 @@ async function group(s: SessionState, tabId: number) {
   await chrome.tabGroups.update(s.groupId, { title: "Praex", color: "purple" })
 }
 
+/** A window the page opened joins the session of the tab that opened it. */
+export async function adopt(s: SessionState, tabId: number) {
+  s.tabs.add(tabId)
+  await group(s, tabId)
+  await attach(tabId)
+}
+
 const webUrl = (value: unknown): string => {
   if (typeof value === "string") {
     try {
@@ -135,14 +153,24 @@ export async function info(tabId: number) {
 export const tabsOpen = async (req: Request) => {
   const url = webUrl(req.params.url)
   const s = session(req.session)
-  const tab = await chrome.tabs.create({ url, active: false })
-  const tabId = tab.id!
-  s.tabs.add(tabId)
+  implicitAllow(s, url) // the tool asked about this address before the call
+  const tabId = await creatingOwnTab(async () => {
+    const tab = await chrome.tabs.create({ url, active: false })
+    s.tabs.add(tab.id!)
+    return tab.id!
+  })
   s.selected = tabId
   try {
     await group(s, tabId)
     await loaded(tabId, async () => {})
     await attach(tabId) // the agent is going to read this tab: pay for the attachment here, not in the first read
+    // The debugger cannot be attached before the first request goes out, so redirects of the first load are judged where
+    // they ended: a page that landed on another site is asked about, and closed if the answer is no.
+    try {
+      await checkStep(req, tabId, (await info(tabId)).url)
+    } finally {
+      endStep(tabId)
+    }
   } catch (error) {
     forget(s, tabId)
     await chrome.tabs.remove(tabId).catch(() => {})
@@ -181,22 +209,29 @@ export const tabsClose = async (req: Request) => {
 }
 
 export const navigate = async (req: Request) => {
-  const { tabId } = owned(req)
+  const { s, tabId } = owned(req)
   const { url, action } = req.params
   if (url !== undefined) {
     const target = webUrl(url)
+    implicitAllow(s, target) // the tool asked about this address before the call
     await loaded(tabId, () => chrome.tabs.update(tabId, { url: target }))
-  } else if (action === "back" || action === "forward") await loaded(tabId, () => step(tabId, action === "back" ? -1 : 1))
-  else if (action === "reload") await loaded(tabId, () => chrome.tabs.reload(tabId))
+  } else if (action === "back" || action === "forward") {
+    try {
+      await loaded(tabId, () => step(req, tabId, action === "back" ? -1 : 1))
+    } finally {
+      endStep(tabId)
+    }
+  } else if (action === "reload") await loaded(tabId, () => chrome.tabs.reload(tabId))
   else throw fail("failed", "Give a url, or an action of back, forward or reload.")
   return info(tabId)
 }
 
 /** One step through the tab's history. chrome.tabs.goBack refuses on tabs the agent opened in the background. */
-async function step(tabId: number, by: -1 | 1) {
-  const history = await cdp<{ currentIndex: number; entries: { id: number }[] }>(tabId, "Page.getNavigationHistory")
+async function step(req: Request, tabId: number, by: -1 | 1) {
+  const history = await cdp<{ currentIndex: number; entries: { id: number; url: string }[] }>(tabId, "Page.getNavigationHistory")
   const entry = history.entries[history.currentIndex + by]
   if (!entry) throw fail("failed", by < 0 ? "There is no earlier page in this tab's history." : "There is no later page in this tab's history.")
+  await checkStep(req, tabId, entry.url)
   await cdp(tabId, "Page.navigateToHistoryEntry", { entryId: entry.id })
 }
 
@@ -309,6 +344,7 @@ export const screenshot = async (req: Request) => {
 
 export const release = async (req: Request) => {
   const s = sessions.get(req.session)
+  dropSession(req.session)
   sessions.delete(req.session)
   if (!s) return
   await Promise.all([...s.tabs].map(detach))
@@ -317,6 +353,7 @@ export const release = async (req: Request) => {
 /** A session tab went away (closed by the user or the page): forget it and tell the owner. */
 export function onTabRemoved(tabId: number, emit: (event: string, params: Record<string, unknown>, session?: string) => void) {
   attached.delete(tabId)
+  dropTab(tabId)
   for (const [id, s] of sessions) {
     if (!s.tabs.has(tabId)) continue
     forget(s, tabId)
@@ -326,4 +363,5 @@ export function onTabRemoved(tabId: number, emit: (event: string, params: Record
 
 export function onDebuggerDetached(tabId: number) {
   attached.delete(tabId)
+  dropTab(tabId)
 }

@@ -37,7 +37,7 @@ export const BrowserReadTool = Tool.define<typeof Parameters, Metadata, Session.
             output: result.next === undefined ? result.text : `${result.text}\n${nextHint(result.next)}`,
             metadata: result.next === undefined ? {} : { next: result.next },
           }
-        }).pipe(settle(sessions)),
+        }).pipe(settle(sessions, ctx)),
     }
   }),
 )
