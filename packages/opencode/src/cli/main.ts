@@ -1,0 +1,155 @@
+import yargs from "yargs"
+import { hideBin } from "yargs/helpers"
+import { RunCommand } from "./cmd/run"
+import { GenerateCommand } from "./cmd/generate"
+import { ProvidersCommand, LoginCommand, LogoutCommand } from "./cmd/providers"
+import { AgentCommand } from "./cmd/agent"
+import { UpgradeCommand } from "./cmd/upgrade"
+import { UninstallCommand } from "./cmd/uninstall"
+import { ModelsCommand } from "./cmd/models"
+import { UI } from "./ui"
+import { InstallationVersion } from "@opencode-ai/core/installation/version"
+import { FormatError } from "./error"
+import { ServeCommand } from "./cmd/serve"
+import { DebugCommand } from "./cmd/debug"
+import { StatsCommand } from "./cmd/stats"
+import { McpCommand } from "./cmd/mcp"
+import { ExportCommand } from "./cmd/export"
+import { ImportCommand } from "./cmd/import"
+import { AttachCommand } from "./cmd/attach"
+import { TuiThreadCommand } from "./cmd/tui"
+import { AcpCommand } from "./cmd/acp"
+import { EOL } from "os"
+import { WebCommand } from "./cmd/web"
+import { PrCommand } from "./cmd/pr"
+import { SessionCommand } from "./cmd/session"
+import { DbCommand } from "./cmd/db"
+import { errorMessage } from "../util/error"
+import { PluginCommand } from "./cmd/plug"
+import { Heap } from "./heap"
+
+const args = hideBin(process.argv)
+
+function show(out: string) {
+  const text = out.trimStart()
+  if (!text.startsWith("praex ")) {
+    process.stderr.write(UI.logo() + EOL + EOL)
+    process.stderr.write(text + EOL)
+    return
+  }
+  process.stderr.write(out)
+}
+
+// 10-23: when the reader of our output goes away (a closed pipe), stop quietly like other CLIs instead of
+// crashing with an unhandled EPIPE.
+for (const stream of [process.stdout, process.stderr])
+  stream.on("error", (err: NodeJS.ErrnoException) => {
+    if (err?.code === "EPIPE") process.exit(process.exitCode ?? 0)
+    throw err
+  })
+
+const cli = yargs(args)
+  .parserConfiguration({ "populate--": true })
+  .scriptName("praex")
+  .wrap(100)
+  .help("help", "show help")
+  .alias("help", "h")
+  .version("version", "show version number", InstallationVersion)
+  .alias("version", "v")
+  .option("print-logs", {
+    describe: "print logs to stderr",
+    type: "boolean",
+  })
+  .option("log-level", {
+    describe: "log level",
+    type: "string",
+    choices: ["DEBUG", "INFO", "WARN", "ERROR"],
+  })
+  .option("pure", {
+    describe: "run without external plugins",
+    type: "boolean",
+  })
+  .option("trust-workspace", {
+    describe: "trust this folder's own config for this run, for CI (not saved)",
+    type: "boolean",
+  })
+  .middleware(async (opts) => {
+    if (opts.printLogs) process.env.OPENCODE_PRINT_LOGS = "1"
+    if (opts.logLevel) process.env.OPENCODE_LOG_LEVEL = opts.logLevel
+    if (opts.pure) {
+      process.env.OPENCODE_PURE = "1"
+    }
+    // 29 Nov: workspace trust for this run (CI). Set in the environment so the server worker sees it too.
+    if (opts.trustWorkspace) process.env.OPENCODE_TRUST_WORKSPACE = "1"
+
+    Heap.start()
+
+    process.env.AGENT = "1"
+    process.env.OPENCODE = "1"
+    process.env.OPENCODE_PID = String(process.pid)
+  })
+  .usage("")
+  // Everyday commands first in --help; server, protocol and maintenance commands after.
+  .command(TuiThreadCommand)
+  .command(RunCommand)
+  .command(LoginCommand)
+  .command(LogoutCommand)
+  .command(ModelsCommand)
+  .command(UpgradeCommand)
+  .command(ProvidersCommand)
+  .command(McpCommand)
+  .command(AgentCommand)
+  .command(SessionCommand)
+  .command(StatsCommand)
+  .command(ExportCommand)
+  .command(ImportCommand)
+  .command(PrCommand)
+  .command(PluginCommand)
+  .command(AttachCommand)
+  .command(ServeCommand)
+  .command(WebCommand)
+  .command(AcpCommand)
+  .command(DebugCommand)
+  .command(DbCommand)
+  .command(UninstallCommand)
+  .command(GenerateCommand)
+  .completion("completion", "generate shell completion script")
+  .fail((msg, err) => {
+    if (
+      msg?.startsWith("Unknown argument") ||
+      msg?.startsWith("Not enough non-option arguments") ||
+      msg?.startsWith("Invalid values:")
+    ) {
+      if (err) throw err
+      cli.showHelp(show)
+    }
+    if (err) throw err
+    process.exit(1)
+  })
+  .strict()
+
+try {
+  if (args.includes("-h") || args.includes("--help")) {
+    await cli.parse(args, (err: Error | undefined, _argv: unknown, out: string) => {
+      if (err) throw err
+      if (!out) return
+      show(out)
+    })
+  } else {
+    await cli.parse()
+  }
+} catch (e) {
+  const formatted = FormatError(e)
+  if (formatted) UI.error(formatted)
+  if (formatted === undefined) {
+    UI.error("Unexpected error" + EOL)
+    process.stderr.write(errorMessage(e) + EOL)
+  }
+  process.exitCode = 1
+} finally {
+  // Some subprocesses don't react properly to SIGTERM and similar signals.
+  // Most notably, some docker-container-based MCP servers don't handle such signals unless
+  // run using `docker run --init`.
+  // Explicitly exit to avoid any hanging subprocesses.
+  process.exit()
+}
