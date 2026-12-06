@@ -32,16 +32,33 @@ export const SkillTool = Tool.define(
             metadata: {},
           })
 
-          const dir = path.dirname(info.location)
-          const base = pathToFileURL(dir).href
-          const files = yield* ripgrep.find({
-            cwd: dir,
-            pattern: "!**/SKILL.md",
-            hidden: true,
-            follow: false,
-            signal: ctx.abort,
-            limit: 10,
-          })
+          // The built-in skill has no folder: path.dirname of its marker is ".",
+          // which would list the user's project as the skill's files. It gets
+          // its content only, with no base directory and no file list.
+          const dir = info.location === Skill.BUILT_IN_LOCATION ? undefined : path.dirname(info.location)
+          const files =
+            dir === undefined
+              ? []
+              : yield* ripgrep.find({
+                  cwd: dir,
+                  pattern: "!**/SKILL.md",
+                  hidden: true,
+                  follow: false,
+                  signal: ctx.abort,
+                  limit: 10,
+                })
+          const folder =
+            dir === undefined
+              ? []
+              : [
+                  `Base directory for this skill: ${pathToFileURL(dir).href}`,
+                  "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
+                  "Note: file list is sampled.",
+                  "",
+                  "<skill_files>",
+                  files.map((file) => `<file>${path.resolve(dir, file.path)}</file>`).join("\n"),
+                  "</skill_files>",
+                ]
 
           return {
             title: `Loaded skill: ${info.name}`,
@@ -51,13 +68,7 @@ export const SkillTool = Tool.define(
               "",
               info.content.trim(),
               "",
-              `Base directory for this skill: ${base}`,
-              "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
-              "Note: file list is sampled.",
-              "",
-              "<skill_files>",
-              files.map((file) => `<file>${path.resolve(dir, file.path)}</file>`).join("\n"),
-              "</skill_files>",
+              ...folder,
               "</skill_content>",
             ].join("\n"),
             metadata: {

@@ -11,7 +11,9 @@ import { Global } from "@opencode-ai/core/global"
 import { provideInstance, provideTmpdirInstance, testInstanceStoreLayer, tmpdir } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import path from "path"
+import os from "os"
 import fs from "fs/promises"
+import { pathToFileURL } from "url"
 
 const node = CrossSpawnSpawner.defaultLayer
 
@@ -223,6 +225,90 @@ Instructions here.
           expect(item!.description).toBeUndefined()
           expect(Skill.fmt(list, { verbose: false })).toBe("No skills are currently available.")
           expect(Skill.fmt(list, { verbose: true })).toBe("No skills are currently available.")
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live("verbose list shows the built-in skill's marker, the same from any folder", () =>
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const diskSkill = path.join(dir, ".opencode", "skill", "disk-skill", "SKILL.md")
+          yield* Effect.promise(() =>
+            Bun.write(
+              diskSkill,
+              `---
+name: disk-skill
+description: A skill on disk.
+---
+
+# Disk Skill
+`,
+            ),
+          )
+          // two folders the process could have been started from
+          const folders = yield* Effect.promise(async () => [
+            await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "praex-skill-cwd-a-"))),
+            await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "praex-skill-cwd-b-"))),
+          ])
+          yield* Effect.addFinalizer(() =>
+            Effect.promise(() => Promise.all(folders.map((f) => fs.rm(f, { recursive: true, force: true })))),
+          )
+
+          const list = yield* (yield* Skill.Service).all()
+          expect(list.some((s) => s.name === "customize-praex")).toBe(true)
+          const render = (folder: string) => {
+            const prev = process.cwd()
+            process.chdir(folder)
+            try {
+              return Skill.fmt(list, { verbose: true })
+            } finally {
+              process.chdir(prev)
+            }
+          }
+          const [first, second] = folders.map(render)
+
+          expect(first).toContain("<location><built-in></location>")
+          expect(first).toContain(`<location>${pathToFileURL(diskSkill).href}</location>`)
+          expect(second).toBe(first)
+          const locations = first.split("\n").filter((line) => line.includes("<location>"))
+          for (const folder of folders) {
+            for (const line of locations) {
+              expect(line).not.toContain(folder)
+              expect(line).not.toContain(pathToFileURL(folder).href)
+            }
+          }
+        }),
+      { git: true },
+    ),
+  )
+
+  it.live("a disk skill named like the built-in one replaces it, with a file location", () =>
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const diskSkill = path.join(dir, ".opencode", "skill", "customize-praex", "SKILL.md")
+          yield* Effect.promise(() =>
+            Bun.write(
+              diskSkill,
+              `---
+name: customize-praex
+description: My own config notes.
+---
+
+# Mine
+`,
+            ),
+          )
+
+          const skill = yield* Skill.Service
+          const item = yield* skill.get("customize-praex")
+          expect(item?.location).toBe(diskSkill)
+          expect(item?.description).toBe("My own config notes.")
+          const text = Skill.fmt(yield* skill.all(), { verbose: true })
+          expect(text).toContain(`<location>${pathToFileURL(diskSkill).href}</location>`)
+          expect(text).not.toContain("<location><built-in></location>")
         }),
       { git: true },
     ),
