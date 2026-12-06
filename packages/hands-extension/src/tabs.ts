@@ -326,18 +326,34 @@ export const scroll = async (req: Request) => {
   return {}
 }
 
+/** How long a capture may stay unanswered before the viewport override is applied again and the capture is asked for again. */
+const CAPTURE_RETRY_MS = 1_500
+const CAPTURE_LIMIT_MS = 15_000
+
 export const screenshot = async (req: Request) => {
   const { tabId } = owned(req)
   // A background tab may not produce frames; a viewport override makes it render one at its current size.
   const m = await cdp<{ cssVisualViewport: { clientWidth: number; clientHeight: number } }>(tabId, "Page.getLayoutMetrics")
   const width = Math.max(1, Math.round(m.cssVisualViewport.clientWidth))
   const height = Math.max(1, Math.round(m.cssVisualViewport.clientHeight))
-  await cdp(tabId, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
+  const override = () => cdp(tabId, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
+  await override()
+  let retry: ReturnType<typeof setInterval> | undefined
+  let give: ReturnType<typeof setTimeout> | undefined
   try {
-    const shot = cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" })
-    const late = new Promise<never>((_, reject) => setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), 15_000))
-    return { png: (await Promise.race([shot, late])).data }
+    // Right after a cross-origin navigation the first capture can stay unanswered for good while the page itself renders
+    // (visible, focused, animation frames firing). Applying the same override again lets a new request through, so keep
+    // asking until one answers.
+    const shot = await new Promise<{ data: string }>((resolve, reject) => {
+      const ask = () => void cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "png" }).then(resolve, reject)
+      ask()
+      retry = setInterval(() => void override().then(ask, () => {}), CAPTURE_RETRY_MS)
+      give = setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), CAPTURE_LIMIT_MS)
+    })
+    return { png: shot.data }
   } finally {
+    clearInterval(retry)
+    clearTimeout(give)
     await chrome.debugger.sendCommand({ tabId }, "Emulation.clearDeviceMetricsOverride").catch(() => {})
   }
 }
