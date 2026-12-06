@@ -26,6 +26,17 @@ describe.skipIf(!chrome)(`e2e connect (Chrome: ${chrome ?? "none found; set PRAE
   )
 
   test(
+    "the reconnect alarm is cleared once the host talks to the extension",
+    async () => {
+      await browser.evalInWorker(`chrome.alarms.create("hands-reconnect", { periodInMinutes: 0.5 }).then(() => true)`)
+      expect(await browser.evalInWorker(`chrome.alarms.get("hands-reconnect").then((a) => !!a)`)).toBe(true)
+      await browser.client.call("ses_e2e", "hello", {}, { timeoutMs: 15_000 })
+      expect(await browser.evalInWorker(`chrome.alarms.get("hands-reconnect").then((a) => !!a)`)).toBe(false)
+    },
+    60_000,
+  )
+
+  test(
     "unimplemented methods answer failed",
     async () => {
       await expect(browser.client.call("ses_e2e", "tabs.list", {}, { timeoutMs: 15_000 })).rejects.toMatchObject({ code: "failed" })

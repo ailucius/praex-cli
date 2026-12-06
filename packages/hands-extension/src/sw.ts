@@ -43,14 +43,20 @@ let busy = false
 
 /** Sends an event to the host, which routes it to the praex process that owns the session. */
 export function emit(event: string, params: Record<string, unknown>, session?: string) {
-  port?.postMessage(session === undefined ? { event, params } : { event, session, params })
+  try {
+    port?.postMessage(session === undefined ? { event, params } : { event, session, params })
+  } catch {} // the port disconnected meanwhile
 }
 
-async function dispatch(req: Request) {
+/** Replies only on the port that received the request; a port that is gone drops the reply. */
+async function dispatch(req: Request, from: chrome.runtime.Port) {
   const handler = Object.hasOwn(handlers, req.method) ? handlers[req.method] : undefined
   // Requests without a client come from the host itself (session.release): never answer those.
   const reply = (body: object) => {
-    if (typeof req.client === "string") port?.postMessage({ id: req.id, client: req.client, ...body })
+    if (typeof req.client !== "string" || port !== from) return
+    try {
+      from.postMessage({ id: req.id, client: req.client, ...body })
+    } catch {} // the port disconnected meanwhile
   }
   try {
     if (!handler) throw failure(`Unknown browser method ${String(req.method)}.`)
@@ -67,6 +73,8 @@ function connect() {
   const p = chrome.runtime.connectNative(HOST)
   port = p
   p.onMessage.addListener((msg: Partial<Request> & { event?: string }) => {
+    // The first message from the host proves the connection works: stop the reconnect ticks.
+    void chrome.alarms.clear(RECONNECT_ALARM)
     if (typeof msg.event === "string") {
       if (msg.event === "busy_profile") {
         busy = true
@@ -75,7 +83,7 @@ function connect() {
       }
       return
     }
-    if (typeof msg.id === "number" && typeof msg.method === "string") void dispatch(msg as Request)
+    if (typeof msg.id === "number" && typeof msg.method === "string") void dispatch(msg as Request, p)
   })
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError // read it so Chrome does not log it as unchecked
