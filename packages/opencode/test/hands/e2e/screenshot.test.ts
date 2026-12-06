@@ -13,7 +13,11 @@ function load(): () => void {
   return () => loops.forEach((p) => p.kill("SIGKILL"))
 }
 
-describe.skipIf(!chrome)(`e2e screenshot after cross-origin navigation (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"})`, () => {
+// Heavy: it runs busy loops on up to 12 cores for about 30 s, which slows everything else on the machine. It runs only
+// with PRAEX_HANDS_HEAVY=1, for example before a release or after a change to screenshots or navigation holds.
+const heavy = process.env.PRAEX_HANDS_HEAVY === "1"
+
+describe.skipIf(!chrome || !heavy)(`e2e screenshot after cross-origin navigation (Chrome: ${chrome ?? "none found; set PRAEX_HANDS_CHROME"}; set PRAEX_HANDS_HEAVY=1 to run)`, () => {
   let browser: Awaited<ReturnType<typeof startBrowser>>
   const id = "ses_shots"
   const call = <T>(method: Parameters<typeof browser.client.call>[1], params: Record<string, unknown> = {}) =>

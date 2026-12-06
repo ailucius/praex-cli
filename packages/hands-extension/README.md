@@ -21,9 +21,9 @@ Requirements: the `praex` command, Chrome (or another Chromium browser) with a p
    praex hands install
    ```
 
-   This writes a native messaging manifest for each Chromium browser profile it finds and turns browser control on in the praex config. If you run praex from source, run it from the repository (`bun run packages/opencode/src/index.ts hands install`). If you move the praex binary, run the command again. `praex hands status` shows the browsers with the host installed, whether the extension is connected and which sessions are connected. `praex hands uninstall` removes the host and turns browser control off.
+   This writes a native messaging manifest for each Chromium browser profile it finds and turns browser control on in the praex config. If you run praex from source, run it from the repository (`bun run packages/opencode/src/index.ts hands install`). If you move the praex binary, run the command again. `praex hands status` shows the browsers with the host installed, whether the extension is connected and its version, and each connected session with its number of tabs. `praex hands uninstall` removes the host and turns browser control off.
 
-3. Load the extension: open `chrome://extensions`, turn on Developer mode, choose Load unpacked, and pick the `dist` folder.
+3. Load the extension: open `chrome://extensions`, turn on Developer mode, choose Load unpacked, and pick the `packages/hands-extension/dist` folder.
 
 The extension has a fixed id, so the host manifest only allows that one extension to talk to it.
 
@@ -40,11 +40,15 @@ praex  <-- local socket -->  native host  <-- native messaging -->  extension  <
 - praex connects to that socket from the terminal app or the desktop app. Each praex session sees only the tabs it opened or was handed.
 - The eight browser tools (`browser_tabs`, `browser_navigate`, `browser_read`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_key`, `browser_scroll`) turn the agent's calls into messages on that socket.
 
-New tabs open in the background in your current window and are put in a purple tab group named Praex. They do not take focus.
+New tabs open in the background in your current window and are put in a purple tab group named Praex. They do not take focus. A tab or popup window that a page in a Praex tab opens does not keep the focus either: your tab and window get it back.
 
 Any process running as your user can connect to the local socket. It never leaves your computer.
 
-To hand a tab to the agent, open the extension popup on that tab and choose Let Praex use this tab. Choose Stop sharing this tab to take it back. The popup also has Stop, which makes every browser call fail until you press Resume. Sharing a tab means moving around that tab's own site is not treated as a new site by the extension. Praex still asks its own first-use question for that site in the session.
+To hand a tab to the agent, open the extension popup on that tab and choose Let Praex use this tab. Choose Stop sharing this tab to take it back. The popup also has Stop, which makes every browser call fail until you press Resume. When the native host stops, every session is let go: no tab stays under the debugger, and the tabs stay open in their groups.
+
+While no Praex call runs for its session, a tab you handed over is yours to drive. It goes wherever you or the page take it, and a tab or window it opens stays yours and does not join the session. Praex asks before it uses a new site in this tab: its first-use question comes before the agent's next call there. While a call runs, a move to a new site waits for your answer, as in tabs Praex opened.
+
+In tabs Praex opened, a move to a new site while no call runs is blocked. That includes an address you type there, because the extension cannot tell it from the page's own move. To take such a tab over, choose Stop sharing this tab first.
 
 ## Permissions
 
@@ -65,9 +69,11 @@ There are two permissions. `browser` covers looking (read, scroll, navigate, scr
 Details of the refusals:
 
 - Password fields, fields whose autocomplete is `current-password`, `new-password`, `one-time-code` or `cc-*`, fields named like a card number, CVC or expiry, and anything inside a CAPTCHA frame (reCAPTCHA, hCaptcha, Cloudflare Turnstile, Arkose). The tool error tells the agent to ask you to do that step.
-- Embedded frames the extension cannot check are refused for the same reason.
+- Clicks into an embedded frame from another site are allowed, unless it is a CAPTCHA frame. Typing and keys there are refused, because the extension cannot check the field that would get them.
 
-The list of final controls is short and catches the obvious cases, not all of them. It looks at the accessible name of the control and, for Enter, at the submit button of the focused form. A control with an unusual name can slip past it. Treat the first-use question and the per-site approvals as the main protection, and use Stop if something looks wrong.
+The list of final controls is short and catches the obvious cases, not all of them. It looks at the accessible name of the control and, for Enter, at the submit button of the focused form. A control with an unusual name can slip past it. Enter or Ctrl+Enter in a box that is not inside a form is not recognised as a final action. Treat the first-use question and the per-site approvals as the main protection, and use Stop if something looks wrong.
+
+A page Praex uses can open a new tab or popup. That page loads once before Praex can ask about its site, and then waits for your answer.
 
 ## Privacy
 
@@ -82,6 +88,8 @@ Taken on 2026-12-06 on a Linux x86_64 development machine (Fedora, Chrome for Te
 | Native host, idle memory | 52,664 kB (VmRSS) | The compiled linux-x64 `praex` binary running `hands host` for 6 seconds with an open stdin. |
 | `browser_read` | median 4.3 ms, min 4.2 ms, max 13.4 ms | 20 calls through the registered tool on a small test page. |
 | `browser_click` | median 1,010 ms, min 665 ms, max 1,604 ms | 20 calls through the registered tool on the same page. Each call waits for the page to settle and returns the page text afterwards. |
-| The eight tool descriptions | about 970 tokens | 3,876 characters divided by 4. No tokenizer was available, so this is an estimate. The parameter schemas are not included. |
+| The eight tool descriptions | about 995 tokens | 3,980 characters divided by 4. No tokenizer was available, so this is an estimate. The parameter schemas are not included. |
 
-The click time is most likely the wait for the page to settle, not the click itself. The test page loads nothing over the network and the tab was in the background. This was not investigated further.
+The read and click numbers were taken before refs became stable and before `snapshot: false` skipped the page text after a click. A later run with the same method was not clean, because another program kept the load average near 11, so the numbers above were kept. In that run a click with `snapshot: false` took as long as a click with the page text (median 1,009 ms against 975 ms).
+
+The click time is the wait for the page to settle, not the click itself. A background tab never fires animation frames, so the settle wait runs to its 500 ms cap. A follow-up read also runs after each click unless `snapshot` is false, but it takes milliseconds, as the later run shows.
