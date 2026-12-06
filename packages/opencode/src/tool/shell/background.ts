@@ -15,7 +15,7 @@ import * as Oom from "./oom"
 export type Exit = { code: number | null; signal: NodeJS.Signals | null; tail: string; stopped?: boolean }
 
 // 6 Dec: owner = the session that started the command, so the cancel tool stops only that session's commands
-type Running = { child: ChildProcess; owner?: string; stopped?: boolean }
+type Running = { child: ChildProcess; owner?: string; stopped?: boolean; command?: string; log?: string }
 const running = new Map<number, Running>()
 let hooked = false
 
@@ -93,6 +93,15 @@ export function stopOwned(owner: string): number {
 
 export const runningCount = () => running.size
 
+// 6 Dec: the commands a session started that are still running, for its compaction checkpoints (CheckpointLists)
+export function listOwned(owner: string): { pid: number; command: string; log: string }[] {
+  const out: { pid: number; command: string; log: string }[] = []
+  for (const [pid, entry] of running)
+    if (entry.owner === owner && !entry.stopped && entry.child.exitCode === null && entry.child.signalCode === null)
+      out.push({ pid, command: entry.command ?? "", log: entry.log ?? "" })
+  return out
+}
+
 export function start(input: {
   shell: string
   command: string
@@ -121,7 +130,7 @@ export function start(input: {
   })
   const pid = child.pid
   if (!pid) throw new Error(`Could not start the command in the background (${input.shell})`)
-  const entry: Running = { child, owner: input.owner }
+  const entry: Running = { child, owner: input.owner, command: input.command, log }
   running.set(pid, entry)
   if (!hooked) {
     hooked = true

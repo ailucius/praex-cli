@@ -27,6 +27,9 @@ import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { EventV2 } from "@opencode-ai/core/event"
 import { buildPrompt } from "@opencode-ai/core/session/compaction"
+import { BackgroundJob } from "@/background/job"
+import * as BackgroundCommand from "@/tool/shell/background"
+import { CheckpointLists } from "./checkpoint-lists"
 
 export const Event = {
   Compacted: EventV2.define({
@@ -232,6 +235,7 @@ export const layer = Layer.effect(
     const events = yield* EventV2Bridge.Service
     const flags = yield* RuntimeFlags.Service
     const llm = yield* LLM.Service
+    const jobs = yield* BackgroundJob.Service
     const scope = yield* Scope.Scope
     const held = new Map<SessionID, Held>()
 
@@ -407,6 +411,7 @@ export const layer = Layer.effect(
       const messages = yield* MessageV2.toModelMessagesEffect(msgs, input.model, {
         stripMedia: true,
         toolOutputMaxChars: TOOL_OUTPUT_MAX_CHARS,
+        checkpointLists: false,
       })
       return { prompt, messages }
     })
@@ -559,6 +564,27 @@ export const layer = Layer.effect(
       return { ...waited.value.value, anchorID: entry.anchorID }
     })
 
+    // 6 Dec: hand-port of upstream #65136, see checkpoint-lists.ts. The session's direct subagents (running: its
+    // background job or one of its own background commands is still going) and its own running background commands.
+    const checkpointLists = Effect.fn("SessionCompaction.checkpointLists")(function* (sessionID: SessionID) {
+      const running = new Set((yield* jobs.list()).filter((job) => job.status === "running").map((job) => job.id))
+      const children = (yield* session.children(sessionID))
+        .filter((child) => !child.time.archived)
+        .sort((a, b) => (b.time.updated ?? b.time.created) - (a.time.updated ?? a.time.created))
+      const subagents = CheckpointLists.pick(
+        children.map((child) => ({
+          id: child.id,
+          agent: child.agent,
+          title: child.title,
+          status:
+            running.has(child.id) || BackgroundCommand.listOwned(child.id).length > 0
+              ? ("running" as const)
+              : ("idle" as const),
+        })),
+      )
+      return { subagents, commands: CheckpointLists.commands(BackgroundCommand.listOwned(sessionID)) }
+    })
+
     const processCompaction = Effect.fn("SessionCompaction.process")(function* (input: {
       parentID: MessageID
       messages: SessionV1.WithParts[]
@@ -666,6 +692,7 @@ export const layer = Layer.effect(
           yield* MessageV2.toModelMessagesEffect(history.slice(tailIndex), model, {
             stripMedia: true,
             toolOutputMaxChars: TOOL_OUTPUT_MAX_CHARS,
+            checkpointLists: false,
           }),
         )
         result = "continue"
@@ -698,6 +725,7 @@ export const layer = Layer.effect(
                 yield* MessageV2.toModelMessagesEffect(history.slice(tailIndex), model, {
                   stripMedia: true,
                   toolOutputMaxChars: TOOL_OUTPUT_MAX_CHARS,
+                  checkpointLists: false,
                 }),
               )
         // 10-24 (audit C07): a summary with no text must never count as a finished compaction (filterCompacted
@@ -852,14 +880,21 @@ export const layer = Layer.effect(
 
       if (failed) return "stop"
       if (result === "continue") {
-        const summary = summaryText(
-          (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
-            (item) => item.info.id === msg.id,
-          ) ?? {
-            info: msg,
-            parts: [],
-          },
+        const written = (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
+          (item) => item.info.id === msg.id,
         )
+        const summary = summaryText(written ?? { info: msg, parts: [] })
+        // Read when the compaction lands, not when its summary was written (a background summary may predate them).
+        // A failure here never fails the compaction.
+        const lists = yield* checkpointLists(input.sessionID).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+        const textPart = written?.parts.findLast(
+          (part): part is SessionV1.TextPart => part.type === "text" && part.text.trim() !== "",
+        )
+        if (lists && textPart && (lists.subagents.length > 0 || lists.commands.length > 0))
+          yield* session.updatePart({
+            ...textPart,
+            metadata: { ...textPart.metadata, [CheckpointLists.METADATA_KEY]: lists },
+          })
         if (flags.experimentalEventSystem) {
           if (summary)
             yield* events.publish(SessionEvent.Compaction.Ended, {
@@ -931,6 +966,7 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(Config.defaultLayer),
     Layer.provide(RuntimeFlags.defaultLayer),
     Layer.provide(EventV2Bridge.defaultLayer),
+    Layer.provide(BackgroundJob.defaultLayer),
   ),
 )
 
@@ -944,6 +980,7 @@ export const node = LayerNode.make(layer, [
   Provider.node,
   EventV2Bridge.node,
   RuntimeFlags.node,
+  BackgroundJob.node,
 ])
 
 export * as SessionCompaction from "./compaction"

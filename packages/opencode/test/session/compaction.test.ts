@@ -31,6 +31,10 @@ import { testEffect } from "../lib/effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { TestConfig } from "../fixture/config"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { BackgroundJob } from "@/background/job"
+import * as BackgroundCommand from "@/tool/shell/background"
+import { CheckpointLists } from "../../src/session/checkpoint-lists"
+import os from "os"
 import { LLMEvent, Usage } from "@opencode-ai/llm"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
@@ -252,6 +256,7 @@ const deps = Layer.mergeAll(
   Database.defaultLayer,
   EventV2Bridge.defaultLayer,
   llm().layer,
+  BackgroundJob.defaultLayer,
 )
 
 const env = Layer.mergeAll(
@@ -308,6 +313,8 @@ function compactionProcessLayer(options?: CompactionProcessOptions) {
     Layer.provide(events),
     Layer.provide(options?.config ?? Config.defaultLayer),
     Layer.provide(RuntimeFlags.layer({ experimentalEventSystem: true, ...options?.flags })),
+    // merged, not only provided: a test reaches the same job registry the compaction reads (checkpoint lists)
+    Layer.provideMerge(BackgroundJob.defaultLayer),
     Layer.provide(EventV2Bridge.defaultLayer),
   )
 }
@@ -2321,4 +2328,118 @@ describe("SessionNs.getUsage", () => {
     expect(result.tokens.cache.read).toBe(200)
     expect(result.tokens.cache.write).toBe(300)
   })
+})
+
+// 6 Dec: hand-port of upstream #65136 (see src/session/checkpoint-lists.ts)
+describe("compaction checkpoint lists", () => {
+  itCompaction.instance(
+    "6 Dec: the summary keeps subagent ids and background commands, the model sees them, the next compaction does not copy them",
+    () => {
+      const stub = llm()
+      let secondInput = ""
+      stub.push(reply("first summary"))
+      stub.push(reply("second summary", (input) => (secondInput = JSON.stringify(input.messages))))
+      const started: { pid: number; owner: string }[] = []
+      let jobID: string | undefined
+      const cleanup = Effect.gen(function* () {
+        for (const item of started) BackgroundCommand.stop(item.pid, item.owner, 0)
+        if (jobID) yield* (yield* BackgroundJob.Service).cancel(jobID)
+      })
+      const run = (owner: string) => {
+        const out = BackgroundCommand.start({
+          shell: "/bin/sh",
+          command: "sleep 30",
+          cwd: os.tmpdir(),
+          env: process.env,
+          owner,
+          onExit: () => {},
+        })
+        started.push({ pid: out.pid, owner })
+        return out
+      }
+      return Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const jobs = yield* BackgroundJob.Service
+        const session = yield* ssn.create({})
+        const searching = yield* ssn.create({ parentID: session.id, title: "Find the config loader", agent: "explore" })
+        const serving = yield* ssn.create({ parentID: session.id, title: "Run the dev server", agent: "general" })
+        const done = yield* ssn.create({ parentID: session.id, title: "Old research" })
+        jobID = searching.id
+        yield* jobs.start({
+          id: searching.id,
+          type: "task",
+          metadata: { parentSessionId: session.id, background: true },
+          run: Effect.never,
+        })
+        run(serving.id)
+        const own = run(session.id)
+
+        yield* createUserMessage(session.id, "first")
+        yield* createUserMessage(session.id, "second")
+        yield* createSummaryCompaction(session.id)
+        let msgs = yield* ssn.messages({ sessionID: session.id })
+        expect(
+          yield* SessionCompaction.use.process({ parentID: msgs.at(-1)!.info.id, messages: msgs, sessionID: session.id, auto: false }),
+        ).toBe("continue")
+
+        msgs = yield* ssn.messages({ sessionID: session.id })
+        const summary = msgs.find((msg) => msg.info.role === "assistant" && msg.info.summary)!
+        const text = summary.parts.find((part): part is SessionV1.TextPart => part.type === "text")!
+        expect(text.text).toBe("first summary")
+        const lists = CheckpointLists.read(text.metadata)!
+        // running first (their order follows time.updated, which can tie inside one millisecond), idle after
+        expect(lists.subagents.slice(0, 2).map((item) => item.id).sort()).toEqual([searching.id, serving.id].sort())
+        expect(lists.subagents.slice(0, 2).every((item) => item.status === "running")).toBe(true)
+        expect(lists.subagents[2]).toEqual({ id: done.id, title: "Old research", status: "idle" })
+        expect(lists.subagents.find((item) => item.id === searching.id)).toMatchObject({
+          agent: "explore",
+          title: "Find the config loader",
+        })
+        expect(lists.commands).toEqual([{ pid: own.pid, command: "sleep 30", log: own.log }])
+
+        // what the model is sent after the compaction
+        const model = yield* MessageV2.toModelMessagesEffect(MessageV2.filterCompacted(msgs), createModel({ context: 100_000, output: 32_000 }))
+        const sent = JSON.stringify(model)
+        expect(sent).toContain("first summary")
+        expect(sent).toContain(`- ${searching.id} (explore, running): Find the config loader`)
+        expect(sent).toContain(`- ${done.id} (idle): Old research`)
+        expect(sent).toContain(`- pid ${own.pid}: sleep 30 (output: ${own.log})`)
+        expect(sent).not.toContain(CheckpointLists.METADATA_KEY)
+
+        // a second compaction collects a fresh list and never carries the old block into its own input
+        BackgroundCommand.stop(own.pid, session.id, 0)
+        yield* createUserMessage(session.id, "third")
+        yield* createSummaryCompaction(session.id)
+        msgs = yield* ssn.messages({ sessionID: session.id })
+        yield* SessionCompaction.use.process({ parentID: msgs.at(-1)!.info.id, messages: msgs, sessionID: session.id, auto: false })
+        // the old summary text is handed on as <previous-summary>, without the list
+        expect(secondInput).toContain("<previous-summary>")
+        expect(secondInput).toContain("first summary")
+        expect(secondInput).not.toContain("<subagents>")
+        expect(secondInput).not.toContain(CheckpointLists.NOTE)
+        msgs = yield* ssn.messages({ sessionID: session.id })
+        const latest = msgs.findLast((msg) => msg.info.role === "assistant" && msg.info.summary)!
+        const latestText = latest.parts.find((part): part is SessionV1.TextPart => part.type === "text")!
+        expect(latestText.text).toBe("second summary")
+        expect(CheckpointLists.read(latestText.metadata)?.commands).toEqual([])
+
+        // the second compaction keeps turns from before the first summary, so the model is sent both summaries;
+        // only the newest one carries a list (the old one would show the stopped command as still running)
+        const after = JSON.stringify(yield* MessageV2.toModelMessagesEffect(MessageV2.filterCompacted(msgs), createModel({ context: 100_000, output: 32_000 })))
+        expect(after).toContain("first summary")
+        expect(after).toContain("second summary")
+        expect(after.split("<subagents>").length - 1).toBe(1)
+        expect(after).not.toContain(`pid ${own.pid}`)
+
+        // a fork does not own the original's subagents: its copies of the summaries carry no list
+        const forked = yield* ssn.fork({ sessionID: session.id })
+        const forkedMsgs = yield* ssn.messages({ sessionID: forked.id })
+        const forkedSummaries = forkedMsgs.filter((msg) => msg.info.role === "assistant" && msg.info.summary)
+        expect(forkedSummaries).toHaveLength(2)
+        for (const msg of forkedSummaries)
+          for (const part of msg.parts) if (part.type === "text") expect(CheckpointLists.read(part.metadata)).toBeUndefined()
+      }).pipe(Effect.ensuring(cleanup), withCompaction({ llm: stub.layer }))
+    },
+    { git: true },
+  )
 })

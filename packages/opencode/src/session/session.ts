@@ -45,6 +45,7 @@ import { NonNegativeInt, optionalOmitUndefined } from "@opencode-ai/core/schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { CheckpointLists } from "./checkpoint-lists"
 
 const runtime = makeRuntime(Database.Service, Database.defaultLayer)
 
@@ -769,6 +770,9 @@ export const layer: Layer.Layer<
           if (p.type === "compaction" && p.tail_start_id) {
             p.tail_start_id = idMap.get(p.tail_start_id)
           }
+          // 6 Dec: the fork does not own the original's subagents or commands (checkpoint-lists.ts); its next
+          // compaction collects its own lists
+          if (p.type === "text" && p.metadata) p.metadata = CheckpointLists.strip(p.metadata)
           yield* updatePart(p)
         }
       }

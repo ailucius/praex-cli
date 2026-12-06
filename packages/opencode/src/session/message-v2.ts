@@ -37,6 +37,7 @@ import { isMedia } from "@/util/media"
 import type { SystemError } from "bun"
 import type { Provider } from "@/provider/provider"
 import { Effect, Schema } from "effect"
+import { CheckpointLists } from "./checkpoint-lists"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -142,7 +143,7 @@ function providerMeta(metadata: Record<string, any> | undefined) {
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
   input: WithParts[],
   model: Provider.Model,
-  options?: { stripMedia?: boolean; toolOutputMaxChars?: number },
+  options?: { stripMedia?: boolean; toolOutputMaxChars?: number; checkpointLists?: boolean },
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
@@ -209,6 +210,17 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
   // a note that it was interrupted (replayed: 0 of 8 cut). A step interrupted before any text, or on a
   // tool call, has no text to close, so the next prompt starts with the note instead.
   let interrupted = false
+  // 6 Dec: only the newest summary shows its checkpoint lists (checkpoint-lists.ts). An older summary can still be
+  // sent when a retained tail starts before it, and its list would show stale statuses. filterCompacted reorders the
+  // messages, so the newest is picked by id (MessageID.ascending is monotonic), not by position.
+  const listsFrom =
+    options?.checkpointLists === false
+      ? undefined
+      : input.reduce<MessageID | undefined>(
+          (latest, msg) =>
+            msg.info.role === "assistant" && msg.info.summary && (!latest || msg.info.id > latest) ? msg.info.id : latest,
+          undefined,
+        )
   for (const msg of input) {
     // before the skips below: an interrupt before any output leaves the prompt unanswered too
     if (msg.info.role === "assistant") interrupted = AbortedError.isInstance(msg.info.error)
@@ -297,10 +309,13 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
       for (const part of msg.parts) {
         if (part.type === "text") {
           const text = part.text === "" && hasSignedReasoning ? " " : part.text
+          // 6 Dec: a compaction summary carries the session's subagents and background commands (checkpoint-lists.ts)
+          const lists = msg.info.summary && msg.info.id === listsFrom ? CheckpointLists.read(part.metadata) : undefined
+          const block = lists ? CheckpointLists.format(lists) : ""
           assistantMessage.parts.push({
             type: "text",
-            text,
-            ...(differentModel ? {} : { providerMetadata: part.metadata }),
+            text: block ? `${text}\n\n${block}` : text,
+            ...(differentModel ? {} : { providerMetadata: CheckpointLists.strip(part.metadata) }),
           })
         }
         if (part.type === "step-start")
@@ -441,7 +456,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 export function toModelMessages(
   input: WithParts[],
   model: Provider.Model,
-  options?: { stripMedia?: boolean; toolOutputMaxChars?: number },
+  options?: { stripMedia?: boolean; toolOutputMaxChars?: number; checkpointLists?: boolean },
 ): Promise<ModelMessage[]> {
   return Effect.runPromise(toModelMessagesEffect(input, model, options))
 }

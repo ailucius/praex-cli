@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { APICallError } from "ai"
 import { MessageV2 } from "../../src/session/message-v2"
+import { CheckpointLists } from "../../src/session/checkpoint-lists"
 import { CONTEXT_OVERFLOW_MESSAGE } from "../../src/provider/error"
 import { ProviderTransform } from "@/provider/transform"
 import type { Provider } from "@/provider/provider"
@@ -1711,5 +1712,49 @@ describe("session.message-v2.latest", () => {
     expect(state.user?.id).toBe(NEW_COMPACTION_USER)
     expect(state.tasks).toHaveLength(1)
     expect(state.tasks[0]).toMatchObject({ type: "compaction", auto: true })
+  })
+})
+
+// 6 Dec: subagent ids kept across compaction (hand-port of upstream #65136), see checkpoint-lists.ts
+describe("session.message-v2 compaction checkpoint lists", () => {
+  const lists = {
+    subagents: [{ id: "ses_child1", agent: "explore", title: "Find the config loader", status: "running" as const }],
+    commands: [{ pid: 4242, command: "bun run dev", log: "/tmp/tool-output/abc" }],
+  }
+  const conversation = (summary: boolean): SessionV1.WithParts[] => [
+    {
+      info: userInfo("m-user"),
+      parts: [{ ...basePart("m-user", "u1"), type: "text", text: "What did we do so far?" }] as SessionV1.Part[],
+    },
+    {
+      info: { ...assistantInfo("m-sum", "m-user"), ...(summary ? { summary: true } : {}) } as SessionV1.Assistant,
+      parts: [
+        {
+          ...basePart("m-sum", "s1"),
+          type: "text",
+          text: "## Goal\nShip it.",
+          metadata: { [CheckpointLists.METADATA_KEY]: lists, test: { keep: true } },
+        },
+      ] as SessionV1.Part[],
+    },
+  ]
+  const assistantText = (messages: Awaited<ReturnType<typeof MessageV2.toModelMessages>>) =>
+    JSON.stringify(messages.filter((m) => m.role === "assistant"))
+
+  test("a summary shows its subagents and background commands to the model", async () => {
+    const out = await MessageV2.toModelMessages(conversation(true), model)
+    const text = assistantText(out)
+    expect(text).toContain("## Goal\\nShip it.\\n\\n" + JSON.stringify(CheckpointLists.NOTE).slice(1, -1))
+    expect(text).toContain("- ses_child1 (explore, running): Find the config loader")
+    expect(text).toContain("- pid 4242: bun run dev (output: /tmp/tool-output/abc)")
+    // the key is ours: it never goes to the provider, other metadata still does
+    expect(JSON.stringify(out)).not.toContain(CheckpointLists.METADATA_KEY)
+    expect(JSON.stringify(out)).toContain('"keep":true')
+  })
+
+  test("the same metadata on an ordinary reply adds nothing", async () => {
+    const text = assistantText(await MessageV2.toModelMessages(conversation(false), model))
+    expect(text).not.toContain("ses_child1")
+    expect(text).not.toContain("<subagents>")
   })
 })
