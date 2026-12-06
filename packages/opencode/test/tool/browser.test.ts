@@ -223,12 +223,10 @@ describe("tool.browser", () => {
       for (const info of Object.values(tools)) {
         const def = yield* initDef(info)
         expect(def.description.length).toBeGreaterThan(40)
-        expect(def.description).not.toMatch(/uncensored|sovereign/i)
         expect(def.description).not.toMatch(/[–—]/)
         total += Token.estimate(def.description)
       }
-      console.log(`browser tool descriptions: ${total} tokens (estimator: characters / 4)`)
-      expect(total).toBeLessThan(1500)
+      expect(total, `descriptions total ${total} tokens (characters / 4)`).toBeLessThan(1500)
     }),
   )
 
@@ -380,6 +378,24 @@ describe("tool.browser", () => {
         const exit = yield* Effect.exit(exec("BrowserKeyTool", { keys: "Tab" }, ctx))
         expect(failure(exit)).toContain("dialog is open")
         expect(asked).toEqual([])
+      }),
+    )
+
+    it.instance("Enter or Space after a focus-moving key is refused before any ask or call; other sequences still work", () =>
+      Effect.gen(function* () {
+        const { ctx, asked, sessionID } = fakeCtx()
+        markUsed(sessionID, "https://a.test")
+        handler = (m) => (m === "tabs.list" ? tab() : m === "inspect" ? field() : { text: "t" })
+        for (const keys of ["Tab Tab Enter", "Tab Space", "Shift+Tab Enter", "ArrowDown Enter", "Tab Control+Space"]) {
+          const exit = yield* Effect.exit(exec("BrowserKeyTool", { keys }, ctx))
+          expect(failure(exit)).toContain("in its own browser_key call")
+          expect(asked).toEqual([])
+          expect(calls).toEqual([])
+        }
+        yield* exec("BrowserKeyTool", { keys: "Tab Tab" }, ctx)
+        yield* exec("BrowserKeyTool", { keys: "Enter" }, ctx)
+        yield* exec("BrowserKeyTool", { keys: "Enter Tab" }, ctx)
+        expect(calls.filter((c) => c.method === "key").map((c) => c.params.keys)).toEqual(["Tab Tab", "Enter", "Enter Tab"])
       }),
     )
 

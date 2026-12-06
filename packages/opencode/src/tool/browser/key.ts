@@ -20,7 +20,7 @@ import {
 
 export const Parameters = Schema.Struct({
   keys: Schema.String.annotate({
-    description: 'One key or a space separated sequence, such as "Enter", "Escape", "Tab Tab Enter" or "Control+A"',
+    description: 'One key or a space separated sequence, such as "Enter", "Escape", "Tab Tab" or "Control+A"',
   }),
   snapshot: Schema.optional(Schema.Boolean).annotate(SNAPSHOT),
 })
@@ -29,6 +29,13 @@ const TEXT_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"])
 const keyNames = (keys: string) => keys.trim().split(/\s+/).map((k) => k.split("+").at(-1)!.toLowerCase())
 // Keys that press a focused button or link.
 const activates = (keys: string) => keyNames(keys).some((k) => k === "enter" || k === "return" || k === " " || k === "space")
+const MOVES_FOCUS = new Set(["tab", "arrowup", "arrowdown", "arrowleft", "arrowright"])
+// Enter or Space after a key that moves focus would activate an element Praex has not inspected.
+const activatesAfterMove = (keys: string) => {
+  const names = keyNames(keys)
+  const first = names.findIndex((k) => MOVES_FOCUS.has(k))
+  return first >= 0 && names.slice(first + 1).some((k) => k === "enter" || k === "return" || k === "space")
+}
 const presses = (keys: string, key: string) => keyNames(keys).includes(key)
 
 export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, never>, Session.Service>(
@@ -40,6 +47,8 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
       parameters: Parameters,
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Record<string, never>>) =>
         Effect.gen(function* () {
+          if (activatesAfterMove(params.keys))
+            return yield* Effect.fail(new Error("Send Enter or Space in its own browser_key call, so Praex can check what it activates."))
           const tab = yield* currentTab(ctx)
           const answer = /^(enter|escape)$/i.exec(params.keys.trim())?.[1].toLowerCase()
           // While a dialog is open the extension cannot inspect the page. Enter or Escape alone answer the dialog.
