@@ -1,4 +1,5 @@
-export type FieldKind = "password" | "card" | "captcha"
+/** "frame" is an embedded frame Praex cannot check; classifyField never returns it, the caller does. */
+export type FieldKind = "password" | "card" | "captcha" | "frame"
 
 /** What the page says about one element. Everything is optional except the tag. */
 export type FieldFacts = {

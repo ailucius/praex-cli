@@ -352,12 +352,12 @@ async function factsOf(tabId: number, target: Target): Promise<Facts> {
   return facts
 }
 
-/** Which kind of field, if any, an element is; a frame that cannot be checked counts as a CAPTCHA. */
+/** Which kind of field, if any, an element is; a frame that cannot be checked is "frame". */
 function classify(f: Facts): FieldKind | null {
-  if (f.frameUnknown) return "captcha"
   const own = classifyField(f)
   if (own) return own
-  return (f.frameUrls ?? []).some((u) => classifyField({ tag: "iframe", frameUrl: u }) === "captcha") ? "captcha" : null
+  if ((f.frameUrls ?? []).some((u) => classifyField({ tag: "iframe", frameUrl: u }) === "captcha")) return "captcha"
+  return f.frameUnknown ? "frame" : null
 }
 
 const REFUSED = "That is a password, card or CAPTCHA field. Praex never fills those. Ask the user to do this step."
@@ -370,7 +370,8 @@ const EMBEDDED = "This field is inside an embedded frame Praex cannot check. Ask
 async function checked(tabId: number, target: Target, opts: { ref: boolean; typing?: boolean }): Promise<Facts> {
   const facts = await factsOf(tabId, target)
   if (opts.ref && !facts.connected) throw stale()
-  if (classify(facts)) throw fail("refused_field", REFUSED)
+  const kind = classify(facts)
+  if (kind) throw fail("refused_field", kind === "frame" ? EMBEDDED : REFUSED)
   if (opts.typing && facts.inspectable === false) throw fail("refused_field", EMBEDDED)
   return facts
 }

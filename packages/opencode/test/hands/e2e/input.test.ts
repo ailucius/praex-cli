@@ -152,7 +152,10 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     const clicked = await call<Action>("ses_xfield", "click", { tabId: tab.tabId, x: 100, y: 120 })
     expect(clicked.text).toBeDefined()
     await waitFor("the frame to report focus", async () => (await frameTitles()).includes("focused"))
-    await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({ code: "refused_field" })
+    await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "a" })).rejects.toMatchObject({
+      code: "refused_field",
+      message: expect.stringContaining("embedded frame Praex cannot check"),
+    })
     await expect(call("ses_xfield", "key", { tabId: tab.tabId, keys: "Tab" })).rejects.toMatchObject({ code: "refused_field" })
     await new Promise((r) => setTimeout(r, 500))
     expect((await frameTitles()).filter((t) => t.startsWith("typed:"))).toEqual([])
@@ -162,20 +165,24 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     expect((await frameTitles()).filter((t) => t.startsWith("typed:"))).toEqual([])
   }, 60_000)
 
-  test("a frame is judged by its current document: a redirect into the CAPTCHA host is refused", async () => {
+  test("a frame is judged by its current document: a redirect into a frame Praex cannot see is refused and reported as frame", async () => {
     const tab = await open("ses_hop", "hopframe")
-    await waitFor("the frame to reach the CAPTCHA host", async () => (await call<Inspect>("ses_hop", "inspect", { tabId: tab.tabId, x: 100, y: 120 })).field === "captcha")
-    await expect(call("ses_hop", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
+    await waitFor("the frame to leave the page it was given", async () => (await call<Inspect>("ses_hop", "inspect", { tabId: tab.tabId, x: 100, y: 120 })).field === "frame")
+    await expect(call("ses_hop", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({
+      code: "refused_field",
+      message: expect.stringContaining("embedded frame Praex cannot check"),
+    })
     const ref = refOf(await read("ses_hop", tab.tabId), /button "Hopping"/)
+    expect((await call<Inspect>("ses_hop", "inspect", { tabId: tab.tabId, ref })).field).toBe("frame")
     await expect(call("ses_hop", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "refused_field" })
     expect(echoes).not.toContain("clicked")
   }, 60_000)
 
-  test("a wrapper frame with a CAPTCHA frame under it is refused", async () => {
+  test("a wrapper frame with a CAPTCHA frame under it is refused and reported as captcha", async () => {
     const tab = await open("ses_wrap", "wrapframe")
     await waitFor("the wrapper to load its child", async () => (await call<Inspect>("ses_wrap", "inspect", { tabId: tab.tabId, x: 100, y: 120 })).field === "captcha")
     await expect(call("ses_wrap", "click", { tabId: tab.tabId, x: 100, y: 120 })).rejects.toMatchObject({ code: "refused_field" })
-    // by ref the target is the wrapper itself, whose own document is benign: only the frame under it is on a CAPTCHA host
+    // by ref the target is the wrapper itself, whose own document is benign; the CAPTCHA frame under it is only visible through its src
     const ref = refOf(await read("ses_wrap", tab.tabId), /button "Wrapper"/)
     expect((await call<Inspect>("ses_wrap", "inspect", { tabId: tab.tabId, ref })).field).toBe("captcha")
     await expect(call("ses_wrap", "click", { tabId: tab.tabId, ref })).rejects.toMatchObject({ code: "refused_field" })
