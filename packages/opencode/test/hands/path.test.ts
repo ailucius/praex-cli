@@ -23,7 +23,7 @@ describe("socketPath", () => {
     expect(socketPath({ platform: "darwin", uid: 501 })).toBe("/tmp/praex-hands-501/hands.sock")
   })
   test("win32", () => {
-    expect(socketPath({ platform: "win32", user: "Davor" })).toBe("\\\\.\\pipe\\praex-hands-Davor")
+    expect(socketPath({ platform: "win32", user: "alice" })).toBe("\\\\.\\pipe\\praex-hands-alice")
   })
   test("base override", () => {
     expect(socketPath({ platform: "linux", uid: 7, base: "/x" })).toBe("/x/praex-hands-7/hands.sock")

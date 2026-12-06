@@ -1,4 +1,4 @@
-import type { HandsErrorCode } from "./errors"
+import { HandsError, type HandsErrorCode } from "./errors"
 
 export const PROTOCOL_VERSION = 1
 
@@ -51,8 +51,38 @@ export type Event = {
   params: Record<string, unknown>
 }
 
+/** Cap per native frame and per socket line (Chrome limits browser-to-host messages to 64 MiB). */
+export const MAX_NATIVE_FRAME = 64 * 1024 * 1024
+export const MAX_LINE = 64 * 1024 * 1024
+
+/**
+ * Decoder error contract, shared by both decoders:
+ * - `push()` always returns every good message it could decode from the chunk.
+ * - A frame or line that is not valid JSON is skipped and reported to `onError`; later input still decodes.
+ * - A frame or line over the cap cannot be resynced, so it is fatal: the decoder is marked dead,
+ *   the fatal error goes to `onError` (the good messages of that push are still returned), and every
+ *   later `push()` throws it. Without an `onError`, the fatal push throws immediately. Callers close the connection.
+ */
+export type DecoderOptions = { onError?: (error: HandsError) => void; max?: number }
+
+const tooBig = (what: string, size: number, max: number) =>
+  new HandsError("protocol_mismatch", `A ${what} of ${size} bytes is over the ${max} byte limit.`)
+
+const badJson = (what: string) => new HandsError("protocol_mismatch", `A ${what} was not valid JSON.`)
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+
+function concat(chunks: Uint8Array[], size: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const c of chunks) {
+    out.set(c, at)
+    at += c.length
+  }
+  return out
+}
 
 /** Chrome native messaging frame: 4-byte little endian length, then UTF-8 JSON. */
 export function encodeNative(msg: object): Uint8Array {
@@ -64,23 +94,57 @@ export function encodeNative(msg: object): Uint8Array {
 }
 
 export class NativeDecoder {
-  private buf = new Uint8Array(0)
+  private chunks: Uint8Array[] = []
+  private size = 0
+  private need = -1
+  private fatal?: HandsError
+  private readonly max: number
+  private readonly onError?: (error: HandsError) => void
+
+  constructor(opts: DecoderOptions = {}) {
+    this.max = opts.max ?? MAX_NATIVE_FRAME
+    this.onError = opts.onError
+  }
 
   push(chunk: Uint8Array): object[] {
-    const joined = new Uint8Array(this.buf.length + chunk.length)
-    joined.set(this.buf, 0)
-    joined.set(chunk, this.buf.length)
-    this.buf = joined
+    if (this.fatal) throw this.fatal
     const out: object[] = []
-    let offset = 0
-    while (this.buf.length - offset >= 4) {
-      const len = new DataView(this.buf.buffer, this.buf.byteOffset + offset, 4).getUint32(0, true)
-      if (this.buf.length - offset - 4 < len) break
-      const body = this.buf.subarray(offset + 4, offset + 4 + len)
-      out.push(JSON.parse(decoder.decode(body)))
-      offset += 4 + len
+    if (chunk.length > 0) {
+      this.chunks.push(chunk)
+      this.size += chunk.length
     }
-    this.buf = this.buf.slice(offset)
+    while (true) {
+      if (this.need < 0) {
+        if (this.size < 4) break
+        const all = concat(this.chunks, this.size)
+        const len = new DataView(all.buffer, all.byteOffset, 4).getUint32(0, true)
+        this.chunks = [all]
+        if (len > this.max) {
+          this.fatal = tooBig("native frame", len, this.max)
+          this.chunks = []
+          this.size = 0
+          if (!this.onError) throw this.fatal
+          this.onError(this.fatal)
+          break
+        }
+        this.need = len
+      }
+      if (this.size < 4 + this.need) break
+      const all = concat(this.chunks, this.size)
+      const body = all.subarray(4, 4 + this.need)
+      // Advance past the frame before parsing so a bad frame never wedges the decoder.
+      const rest = all.slice(4 + this.need)
+      this.chunks = rest.length > 0 ? [rest] : []
+      this.size = rest.length
+      this.need = -1
+      try {
+        out.push(JSON.parse(decoder.decode(body)))
+      } catch {
+        const err = badJson("native frame")
+        if (!this.onError) throw err
+        this.onError(err)
+      }
+    }
     return out
   }
 }
@@ -92,10 +156,40 @@ export function encodeLine(msg: object): string {
 
 export class LineDecoder {
   private tail = ""
+  private fatal?: HandsError
+  private readonly max: number
+  private readonly onError?: (error: HandsError) => void
+
+  constructor(opts: DecoderOptions = {}) {
+    this.max = opts.max ?? MAX_LINE
+    this.onError = opts.onError
+  }
 
   push(chunk: string): object[] {
+    if (this.fatal) throw this.fatal
     const parts = (this.tail + chunk).split("\n")
     this.tail = parts.pop() ?? ""
-    return parts.filter((line) => line.trim().length > 0).map((line) => JSON.parse(line))
+    const out: object[] = []
+    for (const line of parts) {
+      if (line.trim().length === 0) continue
+      if (line.length > this.max) return this.die(out, line.length)
+      try {
+        out.push(JSON.parse(line))
+      } catch {
+        const err = badJson("line")
+        if (!this.onError) throw err
+        this.onError(err)
+      }
+    }
+    if (this.tail.length > this.max) return this.die(out, this.tail.length)
+    return out
+  }
+
+  private die(out: object[], size: number): object[] {
+    this.fatal = tooBig("line", size, this.max)
+    this.tail = ""
+    if (!this.onError) throw this.fatal
+    this.onError(this.fatal)
+    return out
   }
 }
