@@ -117,3 +117,62 @@ describe("Npm.add install scripts", () => {
     expect(await Bun.file(marker).exists()).toBe(false)
   })
 })
+
+// 6 Dec: Arborist audits every install by default. The vulnerability check tests each published version of each
+// dependency against advisory ranges, synchronously: on the desktop's server (Node) the first folder opened on a fresh
+// profile froze the whole server for 60 to 90 s while @opencode-ai/plugin installed (Remote Control and the window got
+// no answers). Praex never shows audit results, so an install must not audit. A local registry counts audit calls.
+describe("Npm.add audit", () => {
+  test("an install never calls the registry's audit endpoints", async () => {
+    await using tmp = await tmpdir()
+    const pkgDir = path.join(tmp.path, "reg-pkg")
+    await fs.mkdir(pkgDir)
+    await writePackage(pkgDir, { name: "reg-pkg", main: "index.js" })
+    await Bun.write(path.join(pkgDir, "index.js"), "module.exports = 1\n")
+    const tgz = path.join(tmp.path, "reg-pkg-1.0.0.tgz")
+    const pack = Bun.spawnSync(["tar", "-czf", tgz, "-C", tmp.path, "--transform", "s,^reg-pkg,package,", "reg-pkg"])
+    expect(pack.exitCode).toBe(0)
+    const audits: string[] = []
+    const server: ReturnType<typeof Bun.serve> = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req: Request): Promise<Response> {
+        const url = new URL(req.url)
+        if (url.pathname.includes("/-/npm/v1/security/")) {
+          audits.push(url.pathname)
+          return Response.json({})
+        }
+        if (url.pathname === "/reg-pkg")
+          return Response.json({
+            name: "reg-pkg",
+            "dist-tags": { latest: "1.0.0" },
+            versions: {
+              "1.0.0": {
+                name: "reg-pkg",
+                version: "1.0.0",
+                main: "index.js",
+                dist: { tarball: `http://127.0.0.1:${server.port}/reg-pkg/-/reg-pkg-1.0.0.tgz` },
+              },
+            },
+          })
+        if (url.pathname === "/reg-pkg/-/reg-pkg-1.0.0.tgz") return new Response(Bun.file(tgz))
+        return new Response("not found", { status: 404 })
+      },
+    })
+    const before = process.env.npm_config_registry
+    process.env.npm_config_registry = `http://127.0.0.1:${server.port}/`
+    try {
+      await Effect.gen(function* () {
+        const npm = yield* Npm.Service
+        return yield* npm.add("reg-pkg@1.0.0")
+      }).pipe(Effect.provide(npmLayer(path.join(tmp.path, "cache"))), Effect.runPromise)
+    } finally {
+      if (before === undefined) delete process.env.npm_config_registry
+      else process.env.npm_config_registry = before
+      server.stop(true)
+    }
+    const installed = path.join(tmp.path, "cache", "packages", "reg-pkg@1.0.0", "node_modules", "reg-pkg", "index.js")
+    expect(await Bun.file(installed).exists()).toBe(true)
+    expect(audits).toEqual([])
+  })
+})

@@ -83,6 +83,9 @@ export const layer = Layer.effect(
         const { Arborist } = yield* Effect.promise(() => import("@npmcli/arborist"))
         const add = input.add ?? []
         const npmOptions = yield* NpmConfig.load(input.dir)
+        // 6 Dec: audit off. Arborist's vulnerability check is synchronous and can take 60 to 90 s for one install,
+        // freezing the server (the desktop's runs on Node's main thread); Praex never shows its results. Set after
+        // the user's npm config so an npmrc cannot turn it back on. Reify reads it from these options only.
         const arborist = new Arborist({
           ...npmOptions,
           path: input.dir,
@@ -90,6 +93,7 @@ export const layer = Layer.effect(
           progress: false,
           savePrefix: "",
           ignoreScripts: true,
+          audit: false,
         })
         return yield* Effect.tryPromise({
           try: () =>
