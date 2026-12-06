@@ -1,7 +1,7 @@
 import { PROTOCOL_VERSION, type Method, type Request } from "../../opencode/src/hands/protocol"
 import * as control from "./control"
 import { loadState } from "./state"
-import { session, state } from "./state"
+import { saveTitle, session, state } from "./state"
 import * as input from "./input"
 import * as navigation from "./navigation"
 import * as tabs from "./tabs"
@@ -41,9 +41,12 @@ let busy = false
 /** The native host is not registered with this browser: `praex hands install` has not been run. */
 let notInstalled = false
 
-/** What the popup shows. The first three fields are the `state` method's answer to the praex side. */
+/** The praex processes connected to the host, as the host last reported. */
+let clients = 0
+
+/** The reply to the praex side's `state` call and what the popup draws: one snapshot serves both. */
 function snapshot() {
-  return { connected: port !== undefined && !busy, stopped: state.stopped, sessions: control.rows(), busy, notInstalled }
+  return { connected: port !== undefined && !busy && clients > 0, stopped: state.stopped, sessions: control.rows(), busy, notInstalled }
 }
 
 /** Sends an event to the host, which routes it to the praex process that owns the session. */
@@ -70,7 +73,7 @@ async function dispatch(req: Request, from: chrome.runtime.Port) {
     if (typeof req.session === "string" && req.method !== "hello" && req.method !== "state" && req.method !== "session.release") {
       const s = session(req.session)
       s.touched = Date.now()
-      if (typeof req.title === "string" && req.title) s.title = req.title
+      if (typeof req.title === "string" && req.title && req.title !== s.title) void saveTitle(req.session, req.title)
     }
     const result = await control.untilStopped(handler(req))
     reply({ result: result ?? null })
@@ -91,6 +94,7 @@ function connect() {
     notInstalled = false
     void chrome.alarms.clear(RECONNECT_ALARM)
     if (typeof msg.event === "string") {
+      if (msg.event === "clients") clients = Number((msg as { params?: { count?: unknown } }).params?.count) || 0
       if (msg.event === "busy_profile") {
         busy = true
         void chrome.alarms.clear(RECONNECT_ALARM)
@@ -103,7 +107,10 @@ function connect() {
   p.onDisconnect.addListener(() => {
     const reason = chrome.runtime.lastError?.message ?? "" // read it so Chrome does not log it as unchecked
     notInstalled = /not found|forbidden/i.test(reason)
-    if (port === p) port = undefined
+    if (port === p) {
+      port = undefined
+      clients = 0
+    }
     if (!busy) void chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 })
   })
   p.postMessage({ method: "hello", params: { version: PROTOCOL_VERSION, extension: extensionVersion() } })
@@ -113,15 +120,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   input.onTabGone(tabId)
   tabs.onTabRemoved(tabId, emit)
 })
-function onDetach(source: { tabId?: number }, reason: string) {
+chrome.debugger.onDetach.addListener((source, reason) => {
   if (source.tabId === undefined) return
   // The user's Cancel on Chrome's debugging bar is a stop. It goes first so in-flight calls end as stopped, not failed.
-  const stopping = control.onDebuggerDetach(reason)
+  void control.onDebuggerDetach(reason)
   input.onDetached(source.tabId, reason)
   tabs.onDebuggerDetached(source.tabId)
-  return stopping
-}
-chrome.debugger.onDetach.addListener((source, reason) => void onDetach(source, reason))
+})
 chrome.tabs.onCreated.addListener((tab) => void navigation.onTabCreated(tab))
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (source.tabId === undefined || source.sessionId !== undefined) return
@@ -132,13 +137,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 navigation.install(emit)
 control.install(emit)
 
-/** The user's controls. The popup reaches the same functions through runtime messages. `detached` is the debugger's onDetach handler. */
+/** The user's controls. The popup reaches the same functions through runtime messages. */
 const praexHands = {
   stop: control.stop,
   resume: control.resume,
   share: control.share,
   unshare: control.unshare,
-  detached: async (tabId: number, reason: string) => void (await onDetach({ tabId }, reason)),
 }
 ;(self as unknown as { praexHands: typeof praexHands }).praexHands = praexHands
 

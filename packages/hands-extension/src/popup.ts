@@ -49,38 +49,46 @@ function render() {
   // One action for the current tab: hand it over, or take it back.
   const owner = tab?.id === undefined ? undefined : v.sessions.find((row) => row.tabIds.includes(tab!.id!))
   const primary = $<HTMLButtonElement>("primary")
-  const picker = $<HTMLSelectElement>("session")
-  const chosen = picker.value
   if (owner) {
     primary.textContent = "Stop sharing this tab"
     primary.disabled = false
     $("pick").hidden = true
-    $("note").textContent = "Praex is using this tab."
+    $("note").textContent = "Praex asks before this tab opens a new site."
   } else {
     primary.textContent = "Let Praex use this tab"
-    picker.replaceChildren(
-      ...v.sessions.map((row) => {
-        const option = document.createElement("option")
-        option.value = row.session
-        option.textContent = row.title ?? "Praex session"
-        return option
-      }),
-    )
-    picker.value = v.sessions.some((row) => row.session === chosen) ? chosen : (v.sessions[0]?.session ?? "") // the list is most recent first
+    fillPicker(v.sessions)
     $("pick").hidden = v.sessions.length < 2
-    const ready = v.connected && !v.stopped && v.sessions.length > 0 && isWeb(tab)
-    primary.disabled = !ready
-    $("note").textContent = !isWeb(tab)
-      ? "Only web pages can be shared."
-      : v.sessions.length === 0
-        ? "Start a session in Praex first."
-        : "Praex asks before this tab opens a new site."
+    primary.disabled = !(v.connected && !v.stopped && v.sessions.length > 0 && isWeb(tab))
+    $("note").textContent = !isWeb(tab) ? "Only web pages can be shared." : v.sessions.length === 0 ? "Start a session in Praex first." : ""
   }
 
+  // Stop only means something while Praex is connected; Resume shows whenever control is off.
   const control = $<HTMLButtonElement>("control")
   control.textContent = v.stopped ? "Resume" : "Stop"
+  control.hidden = !(v.stopped || v.connected)
+  $("controls").hidden = control.hidden
 }
 
+/** The picker is rebuilt only when the list of sessions changes, so a dropdown the user has open stays open. */
+let pickerKey = ""
+function fillPicker(rows: Row[]) {
+  const key = JSON.stringify(rows.map((row) => [row.session, row.title ?? ""]).sort())
+  if (key === pickerKey) return
+  const picker = $<HTMLSelectElement>("session")
+  const chosen = picker.value
+  pickerKey = key
+  picker.replaceChildren(
+    ...rows.map((row) => {
+      const option = document.createElement("option")
+      option.value = row.session
+      option.textContent = row.title ?? "Praex session"
+      return option
+    }),
+  )
+  picker.value = rows.some((row) => row.session === chosen) ? chosen : (rows[0]?.session ?? "") // rows come most recent first
+}
+
+/** The answer to a button the user pressed: redraws, and shows that action's error (or clears the last one). */
 function show(reply: Reply | undefined) {
   if (reply?.state) view = reply.state
   const error = $("error")
@@ -89,9 +97,11 @@ function show(reply: Reply | undefined) {
   render()
 }
 
+/** The poll only redraws. An error stays until the user's next action. */
 async function refresh() {
   tab = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
-  show(await send({ type: "hands.state" }).catch(() => undefined))
+  view = (await send({ type: "hands.state" }).catch(() => undefined))?.state ?? view
+  render()
 }
 
 $("primary").addEventListener("click", async () => {

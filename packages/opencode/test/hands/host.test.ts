@@ -35,9 +35,16 @@ function chrome() {
   const stdin = new PassThrough()
   const stdout = new PassThrough()
   const seen: any[] = []
+  /** The praex client counts the host reports, in order. */
+  const counts: number[] = []
   const dec = new NativeDecoder({})
-  stdout.on("data", (c: Buffer) => seen.push(...dec.push(c)))
-  return { stdin, stdout, seen, send: (m: object) => stdin.write(encodeNative(m)) }
+  stdout.on("data", (c: Buffer) => {
+    for (const m of dec.push(c) as any[]) {
+      if (m.event === "clients") counts.push(m.params.count)
+      else seen.push(m)
+    }
+  })
+  return { stdin, stdout, seen, counts, send: (m: object) => stdin.write(encodeNative(m)) }
 }
 
 async function client(file: string) {
@@ -87,6 +94,29 @@ describe("runHost", () => {
     a.s.destroy()
     await until(() => host.seen.some((m) => m.method === "session.release"))
     expect(host.seen.find((m) => m.method === "session.release").session).toBe("ses_a")
+    host.stdin.end()
+    await host.done
+  })
+
+  test("tells the extension how many praex processes are connected: on hello, and when one joins or leaves", async () => {
+    const host = await start()
+    const early = await client(sock)
+    early.send({ id: 1, session: "ses_early", method: "tabs.list", params: {} })
+    await until(() => host.seen.length === 1)
+    expect(host.counts).toEqual([]) // the extension has not said hello yet
+    host.send({ id: 0, session: "", method: "hello", params: { version: 1 } })
+    await until(() => host.counts.length === 1)
+    expect(host.counts).toEqual([1]) // the count as the extension connects
+    const late = await client(sock)
+    expect(host.counts).toEqual([1]) // a bare connection (a probe) is not a praex process
+    late.send({ id: 1, session: "ses_late", method: "tabs.list", params: {} })
+    await until(() => host.counts.length === 2)
+    late.send({ id: 2, session: "ses_late", method: "tabs.list", params: {} })
+    early.s.destroy()
+    await until(() => host.counts.length === 3)
+    late.s.destroy()
+    await until(() => host.counts.length === 4)
+    expect(host.counts).toEqual([1, 2, 1, 0])
     host.stdin.end()
     await host.done
   })

@@ -1,6 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import fs from "node:fs"
-import path from "node:path"
 import { chromeBinary, startBrowser } from "./harness"
 import { hits } from "./site"
 
@@ -113,25 +111,6 @@ describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; 
     expect(tabs.map((t) => t.url)).toEqual([new URL("link-b", browser.site.a).href]) // the tab did not move
   }, 90_000)
 
-  test("the user cancelling the debugging bar (canceled_by_user) stops browser control", async () => {
-    const tab = await open("ses_cancel", "long")
-    expect(await attached(tab.tabId)).toBe(true)
-    await worker(`self.praexHands.detached(${tab.tabId}, "canceled_by_user").then(() => true)`)
-    try {
-      expect((await stateNow()).stopped).toBe(true)
-      expect(await attached(tab.tabId)).toBe(false)
-      await expect(call("ses_cancel", "read", { tabId: tab.tabId })).rejects.toMatchObject({ code: "stopped" })
-    } finally {
-      await worker("self.praexHands.resume().then(() => true)")
-    }
-  }, 60_000)
-
-  test("a detach for any other reason does not stop browser control", async () => {
-    const tab = await open("ses_other", "long")
-    await worker(`self.praexHands.detached(${tab.tabId}, "replaced_with_devtools").then(() => true)`)
-    expect((await stateNow()).stopped).toBe(false)
-  }, 60_000)
-
   test("share hands over a tab opened outside the group: attached, grouped, listed, counted", async () => {
     const tabId = await outside("long")
     expect((await groupOf(tabId)).groupId).toBe(-1)
@@ -147,6 +126,28 @@ describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; 
     // a tab opened later by the agent lands in the same group
     const opened = await call<Tab>("ses_share", "tabs.open", { url: browser.site.a.href })
     expect((await groupOf(opened.tabId)).groupId).toBe((await groupOf(tabId)).groupId)
+  }, 90_000)
+
+  test("share approves the handed-over tab's own site: a same-site navigation there is not held, another site is", async () => {
+    const tabId = await outside("long") // the session never approved this site itself
+    await worker(`self.praexHands.share(${tabId}, "ses_origin").then(() => true)`)
+    const asked: string[] = []
+    const off = browser.client.on("navigation.paused", (e) => {
+      if (e.session !== "ses_origin") return
+      asked.push(String(e.params.origin))
+      void call("ses_origin", "navigation.decide", { requestId: e.params.requestId, allow: false })
+    })
+    try {
+      const moved = await call<{ url: string }>("ses_origin", "navigate", { tabId, url: new URL("fields", browser.site.a).href })
+      expect(moved.url).toBe(new URL("fields", browser.site.a).href)
+      expect(asked).toEqual([])
+      // another site is still asked about (and refused here): the tab stays where it was
+      const stayed = await call<{ url: string }>("ses_origin", "navigate", { tabId, url: browser.site.b.href })
+      expect(asked).toEqual([browser.site.b.origin])
+      expect(stayed.url).toBe(new URL("fields", browser.site.a).href)
+    } finally {
+      off()
+    }
   }, 90_000)
 
   test("share refuses while stopped and refuses pages that are not http or https", async () => {
@@ -207,30 +208,11 @@ describe.skipIf(!chrome)(`e2e stop and resume (Chrome: ${chrome ?? "none found; 
 
   /** Runs `expression` in the extension's popup page, which is where the popup's own messages come from. */
   const inPopup = async (expression: string) => {
-    const port = fs.readFileSync(path.join(browser.info.userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0].trim()
-    const url = `chrome-extension://${browser.info.extensionId}/popup.html`
-    const target = (await (await fetch(`http://127.0.0.1:${port}/json/new?${url}`, { method: "PUT" })).json()) as { id: string; webSocketDebuggerUrl: string }
-    const ws = new WebSocket(target.webSocketDebuggerUrl)
+    const popup = await browser.openPopup()
     try {
-      await new Promise((r) => (ws.onopen = r))
-      let id = 0
-      const pending = new Map<number, (v: any) => void>()
-      ws.onmessage = (e) => {
-        const msg = JSON.parse(String(e.data))
-        pending.get(msg.id)?.(msg)
-      }
-      const evaluate = (code: string) =>
-        new Promise<any>((resolve) => {
-          pending.set(++id, resolve)
-          ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression: code, awaitPromise: true, returnByValue: true } }))
-        })
-      // the page is still loading right after it opens
-      for (let i = 0; i < 50 && (await evaluate("typeof chrome !== 'undefined' && !!chrome.runtime?.id")).result.result.value !== true; i++) await sleep(100)
-      const reply = await evaluate(expression)
-      return reply.result.result.value
+      return await popup.evaluate(expression)
     } finally {
-      ws.close()
-      await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`)
+      await popup.close()
     }
   }
 

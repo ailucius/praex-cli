@@ -28,6 +28,9 @@ const TEXT: Record<HandsErrorCode, string> = {
   failed: "The browser action failed.",
 }
 
+/** What a call that was running when the user stopped browser control is told (its code is still `stopped`). */
+export const STOPPED_WHILE_RUNNING = "The user stopped browser control."
+
 /** User-facing text for an error code. */
 export function message(code: HandsErrorCode): string {
   return TEXT[code]

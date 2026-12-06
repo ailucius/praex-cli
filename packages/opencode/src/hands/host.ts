@@ -12,7 +12,7 @@ export type HostIO = {
   socket?: string
 }
 
-type Client = { id: string; socket: net.Socket; sessions: Set<string> }
+type Client = { id: string; socket: net.Socket; sessions: Set<string>; counted: boolean }
 
 /** "live" when a host answers; "stale" only on ECONNREFUSED or ENOENT; any other error is "unknown" and is never unlinked. */
 function probe(file: string): Promise<"live" | "stale" | "unknown"> {
@@ -56,12 +56,18 @@ export async function runHost(io: HostIO): Promise<void> {
   const busy = () => send({ event: "busy_profile", params: {} } satisfies Event)
 
   const clients = new Map<string, Client>()
+  /** Tells the extension how many praex processes are connected, so its popup can say whether praex is running. */
+  let extensionKnown = false
+  const announce = () => {
+    if (!extensionKnown) return
+    send({ event: "clients", params: { count: [...clients.values()].filter((c) => c.counted).length } } satisfies Event)
+  }
   let next = 0
   let extensionVersion: number | undefined
 
   const server = net.createServer((socket) => {
     socket.setEncoding("utf8")
-    const client: Client = { id: `c${++next}`, socket, sessions: new Set() }
+    const client: Client = { id: `c${++next}`, socket, sessions: new Set(), counted: false }
     clients.set(client.id, client)
     const lines = new LineDecoder({
       onError: (error) => {
@@ -80,6 +86,11 @@ export async function runHost(io: HostIO): Promise<void> {
         const req = raw as Request
         if (typeof req?.id !== "number" || typeof req.method !== "string") continue
         if (typeof req.session === "string") client.sessions.add(req.session)
+        // A praex process counts from its first request, so a bare connection (a probe) does not.
+        if (!client.counted) {
+          client.counted = true
+          announce()
+        }
         if (req.method === "hello" && extensionVersion !== undefined && extensionVersion !== PROTOCOL_VERSION) {
           socket.write(
             encodeLine({ id: req.id, error: { code: "protocol_mismatch", message: message("protocol_mismatch") } }),
@@ -91,6 +102,7 @@ export async function runHost(io: HostIO): Promise<void> {
     })
     const drop = () => {
       if (!clients.delete(client.id)) return
+      if (client.counted) announce()
       for (const session of client.sessions) send({ id: 0, session, method: "session.release", params: {} })
     }
     socket.on("close", drop)
@@ -172,6 +184,8 @@ export async function runHost(io: HostIO): Promise<void> {
       for (const raw of msgs as any[]) {
         if (raw?.method === "hello" && typeof raw.params?.version === "number") {
           extensionVersion = raw.params.version
+          extensionKnown = true
+          announce()
           continue
         }
         if (raw && typeof raw === "object") toClients(raw)

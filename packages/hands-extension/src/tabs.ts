@@ -1,7 +1,7 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { format, type AXNode } from "./snapshot"
 import { message as errorText } from "../../opencode/src/hands/errors"
-import { session, sessions, state, type SessionState } from "./state"
+import { dropTitle, session, sessions, state, type SessionState } from "./state"
 import { checkStep, creatingOwnTab, dropSession, dropTab, endStep, holding, takeRefusal } from "./navigation"
 
 export const READ_CAP = 24_000
@@ -384,6 +384,7 @@ export const release = async (req: Request) => {
   const s = sessions.get(req.session)
   dropSession(req.session)
   sessions.delete(req.session)
+  void dropTitle(req.session)
   if (!s) return
   await Promise.all([...s.tabs].map(detach))
 }

@@ -47,6 +47,8 @@ export type Event = {
     | "resumed"
     | "extension.disconnected"
     | "busy_profile"
+    /** Sent to the extension: how many praex processes are connected to the host (`params.count`). */
+    | "clients"
   session?: string
   params: Record<string, unknown>
 }

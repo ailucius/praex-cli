@@ -52,10 +52,14 @@ async function until<T>(what: string, ms: number, fn: () => T | undefined | Prom
   }
 }
 
+export type Popup = { evaluate(expression: string): Promise<any>; close(): Promise<void> }
+
 export type Browser = {
   client: HandsClient
   site: { a: URL; b: URL }
   evalInWorker(expression: string): Promise<unknown>
+  /** Opens the extension's popup.html as a page. `init` runs before the page's own scripts. Close it when done. */
+  openPopup(init?: string): Promise<Popup>
   stop(): Promise<void>
   info: { pgid: number; socket: string; userDataDir: string; extensionId: string; socketGoneAfterStop?: boolean }
 }
@@ -203,5 +207,41 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
     }
   }
 
-  return { client: client!, site: { a: site.a, b: site.b }, evalInWorker, stop, info }
+  async function openPopup(init?: string): Promise<Popup> {
+    const port = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0].trim()
+    const target = (await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json()) as {
+      id: string
+      webSocketDebuggerUrl: string
+    }
+    const ws = new WebSocket(target.webSocketDebuggerUrl)
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error("Could not open the popup page's debugger socket."))
+    })
+    let id = 0
+    const pending = new Map<number, (v: any) => void>()
+    ws.onmessage = (e) => pending.get(JSON.parse(String(e.data)).id)?.(JSON.parse(String(e.data)))
+    const cdp = (method: string, params: object = {}) =>
+      new Promise<any>((resolve) => {
+        pending.set(++id, resolve)
+        ws.send(JSON.stringify({ id, method, params }))
+      })
+    const evaluate = async (expression: string) =>
+      (await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.result.value
+    await cdp("Page.enable")
+    if (init) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: init })
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 360, height: 700, deviceScaleFactor: 1, mobile: false })
+    await cdp("Page.navigate", { url: `chrome-extension://${extensionId}/popup.html` })
+    // The page is ready once its script has drawn the version.
+    for (let i = 0; i < 50 && (await evaluate("document.getElementById('version')?.textContent || ''")) === ""; i++) await sleep(100)
+    return {
+      evaluate,
+      async close() {
+        ws.close()
+        await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`).catch(() => {})
+      },
+    }
+  }
+
+  return { client: client!, site: { a: site.a, b: site.b }, evalInWorker, openPopup, stop, info }
 }

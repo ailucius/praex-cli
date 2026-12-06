@@ -1,10 +1,7 @@
-import { message as errorText } from "../../opencode/src/hands/errors"
-import { dropSession, dropTab } from "./navigation"
+import { message as errorText, STOPPED_WHILE_RUNNING } from "../../opencode/src/hands/errors"
+import { dropSession, dropTab, webOrigin } from "./navigation"
 import { session, sessions, setStopped, state, type SessionState } from "./state"
 import { adopt, detach, detachAll, fail, forget } from "./tabs"
-
-/** What a call that was running when the user stopped is told. */
-const STOPPED_WHILE_RUNNING = "The user stopped browser control."
 
 type Emit = (event: string, params: Record<string, unknown>, session?: string) => void
 let emit: Emit = () => {}
@@ -68,7 +65,8 @@ export async function share(tabId: number, sessionId: string): Promise<void> {
   if (state.stopped) throw stoppedError()
   const tab = await chrome.tabs.get(tabId).catch(() => undefined)
   if (!tab) throw fail("tab_closed", errorText("tab_closed"))
-  if (!/^https?:\/\//i.test(tab.url || tab.pendingUrl || "")) throw fail("failed", "Only web pages can be shared.")
+  const url = tab.url || tab.pendingUrl || ""
+  if (!/^https?:\/\//i.test(url)) throw fail("failed", "Only web pages can be shared.")
   const current = sessionOf(tabId)
   if (current?.id === sessionId) return
   if (current) await unshare(tabId)
@@ -80,6 +78,9 @@ export async function share(tabId: number, sessionId: string): Promise<void> {
     throw error instanceof Error && "code" in error ? error : fail("failed", `Could not share the tab: ${String(error)}`)
   }
   s.selected ??= tabId
+  // The user handed this page over: moving around its own site is not a new site.
+  const origin = webOrigin(url)
+  if (origin) s.origins.add(origin)
 }
 
 /** Takes a tab back from its session: detached, out of the group, out of the session; its held navigations are refused. */
