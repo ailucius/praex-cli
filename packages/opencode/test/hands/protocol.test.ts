@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { HandsError } from "../../src/hands/errors"
-import { LineDecoder, MAX_LINE, MAX_NATIVE_FRAME, NativeDecoder, PROTOCOL_VERSION, encodeLine, encodeNative } from "../../src/hands/protocol"
+import { LineDecoder, MAX_LINE, MAX_NATIVE_FRAME, NativeDecoder, PROTOCOL_VERSION, encodeLine, isFatal, encodeNative } from "../../src/hands/protocol"
 
 describe("hands protocol", () => {
   test("version is 1", () => {
@@ -86,6 +86,7 @@ describe("hands protocol", () => {
     new DataView(header.buffer).setUint32(0, 0xffffffff, true)
     expect(dec.push(cat(encodeNative({ a: 1 }), header))).toEqual([{ a: 1 }])
     expect(errors[0]?.code).toBe("protocol_mismatch")
+    expect(isFatal(errors[0])).toBe(true)
     expect(() => dec.push(encodeNative({ b: 2 }))).toThrow(HandsError)
   })
 
@@ -100,6 +101,7 @@ describe("hands protocol", () => {
     const dec = new LineDecoder({ onError: (e) => errors.push(e) })
     expect(dec.push('{"a":1}\nnot json\n{"b":2}\n')).toEqual([{ a: 1 }, { b: 2 }])
     expect(errors.length).toBe(1)
+    expect(isFatal(errors[0])).toBe(false)
     expect(dec.push('{"c":3}\n')).toEqual([{ c: 3 }])
   })
 

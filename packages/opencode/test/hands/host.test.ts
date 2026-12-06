@@ -151,6 +151,39 @@ describe("runHost", () => {
     await done
   })
 
+  test("concurrent start: exactly one host serves, the other reports busy_profile", async () => {
+    const a = chrome()
+    const b = chrome()
+    const doneA = runHost({ stdin: a.stdin, stdout: a.stdout, socket: sock })
+    const doneB = runHost({ stdin: b.stdin, stdout: b.stdout, socket: sock })
+    await until(() => a.seen.length + b.seen.length === 1)
+    const [busy, serving] = a.seen.length === 1 ? [a, b] : [b, a]
+    expect(busy.seen[0].event).toBe("busy_profile")
+    const c = await client(sock)
+    c.send({ id: 1, session: "s", method: "tabs.list", params: {} })
+    await until(() => serving.seen.length === 1)
+    expect(busy.seen.length).toBe(1)
+    serving.stdin.end()
+    await Promise.all([doneA, doneB])
+    expect(fs.existsSync(sock)).toBe(false)
+  })
+
+  test("an orphaned host does not delete another host's socket", async () => {
+    const a = await start()
+    await until(() => (fs.statSync(sock).mode & 0o777) === 0o600)
+    fs.rmSync(sock) // A loses its path, as after a racing start
+    const b = await start()
+    a.stdin.end()
+    await a.done
+    expect(fs.existsSync(sock)).toBe(true)
+    const c = await client(sock)
+    c.send({ id: 1, session: "s", method: "tabs.list", params: {} })
+    await until(() => b.seen.length === 1)
+    b.stdin.end()
+    await b.done
+    expect(fs.existsSync(sock)).toBe(false)
+  })
+
   test("ends when Chrome closes stdin", async () => {
     const host = await start()
     expect(fs.statSync(sock).mode & 0o777).toBe(0o600)

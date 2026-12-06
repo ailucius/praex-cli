@@ -1,8 +1,8 @@
 import fs from "node:fs"
 import net from "node:net"
-import { HandsError, message } from "./errors"
+import { message } from "./errors"
 import { ensureSocketDir, socketPath } from "./path"
-import { LineDecoder, NativeDecoder, PROTOCOL_VERSION, encodeLine, encodeNative, type Event, type Request } from "./protocol"
+import { LineDecoder, NativeDecoder, PROTOCOL_VERSION, isFatal, encodeLine, encodeNative, type Event, type Request } from "./protocol"
 
 // stdout belongs to Chrome. Only native frames may be written to it: no console output, no logging.
 
@@ -14,19 +14,30 @@ export type HostIO = {
 
 type Client = { id: string; socket: net.Socket; sessions: Set<string> }
 
-const isFatal = (error: HandsError) => error.message.includes("byte limit")
-
-/** True when a live host answers on the path. A refused connect or a missing path means stale. */
-function probe(file: string): Promise<boolean> {
+/** "live" when a host answers; "stale" only on ECONNREFUSED or ENOENT; any other error is "unknown" and is never unlinked. */
+function probe(file: string): Promise<"live" | "stale" | "unknown"> {
   return new Promise((resolve) => {
     const s = net.connect(file)
     s.once("connect", () => {
       s.destroy()
-      resolve(true)
+      resolve("live")
     })
-    s.once("error", () => resolve(false))
+    s.once("error", (e: NodeJS.ErrnoException) =>
+      resolve(e.code === "ECONNREFUSED" || e.code === "ENOENT" ? "stale" : "unknown"),
+    )
   })
 }
+
+const identity = (file: string) => {
+  try {
+    const st = fs.statSync(file)
+    return { ino: st.ino, dev: st.dev }
+  } catch {
+    return undefined
+  }
+}
+const same = (a?: { ino: number; dev: number }, b?: { ino: number; dev: number }) =>
+  !!a && !!b && a.ino === b.ino && a.dev === b.dev
 
 /**
  * Relay between Chrome (native messaging on stdin/stdout) and praex processes (line JSON on a local socket).
@@ -43,8 +54,6 @@ export async function runHost(io: HostIO): Promise<void> {
 
   ensureSocketDir(file)
   const busy = () => send({ event: "busy_profile", params: {} } satisfies Event)
-  if (await probe(file)) return busy()
-  if (process.platform !== "win32") fs.rmSync(file, { force: true })
 
   const clients = new Map<string, Client>()
   let next = 0
@@ -88,14 +97,34 @@ export async function runHost(io: HostIO): Promise<void> {
     socket.on("error", () => socket.destroy())
   })
 
-  const taken = await new Promise<boolean>((resolve, reject) => {
-    server.once("error", (error: NodeJS.ErrnoException) => (error.code === "EADDRINUSE" ? resolve(true) : reject(error)))
-    server.listen(file, () => resolve(false))
-  })
+  // Bind first. Only when the path is taken, probe it: a live host means busy; a dead socket file is
+  // removed only if it is still the same file after the probe, then we bind once more.
+  const bind = () =>
+    new Promise<boolean>((resolve, reject) => {
+      const onError = (error: NodeJS.ErrnoException) => (error.code === "EADDRINUSE" ? resolve(true) : reject(error))
+      server.once("error", onError)
+      server.listen(file, () => {
+        server.off("error", onError)
+        resolve(false)
+      })
+    })
+  let taken = await bind()
+  if (taken && process.platform !== "win32") {
+    const before = identity(file)
+    const state = await probe(file)
+    if (state === "stale" && same(before, identity(file))) {
+      fs.rmSync(file, { force: true })
+      taken = await bind()
+    }
+  }
   if (taken) return busy()
-  if (process.platform !== "win32") fs.chmodSync(file, 0o600)
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(file, 0o600)
+    } catch {} // the path can vanish under a racing start; identity below is then undefined and nothing is unlinked
+  }
+  const mine = process.platform === "win32" ? undefined : identity(file)
 
-  // A reply carries the client id and goes to that client only; an event goes to the clients that used its session, or all.
   const toClients = (msg: any) => {
     const { client, ...rest } = msg
     const line = encodeLine(rest)
@@ -115,10 +144,17 @@ export async function runHost(io: HostIO): Promise<void> {
       done = true
       toClients({ event: "extension.disconnected", params: {} } satisfies Event)
       for (const c of clients.values()) c.socket.destroy()
-      server.close(() => {
-        if (process.platform !== "win32") fs.rmSync(file, { force: true })
+      if (process.platform === "win32" || same(mine, identity(file))) {
+        server.close(() => {
+          fs.rmSync(file, { force: true })
+          resolve()
+        })
+      } else {
+        // The path now belongs to another host. server.close() would unlink it by name (libuv does this
+        // unconditionally), so leave the orphan listener open but unreferenced; the process is exiting anyway.
+        server.unref()
         resolve()
-      })
+      }
     }
     const decoder = new NativeDecoder({
       onError: (error) => {

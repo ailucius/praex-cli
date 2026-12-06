@@ -65,8 +65,13 @@ export const MAX_LINE = 64 * 1024 * 1024
  */
 export type DecoderOptions = { onError?: (error: HandsError) => void; max?: number }
 
+/** Errors that kill a decoder carry `fatal: true`; the connection must be closed. */
+export const isFatal = (error: unknown): boolean => (error as { fatal?: boolean } | undefined)?.fatal === true
+
 const tooBig = (what: string, size: number, max: number) =>
-  new HandsError("protocol_mismatch", `A ${what} of ${size} bytes is over the ${max} byte limit.`)
+  Object.assign(new HandsError("protocol_mismatch", `A ${what} of ${size} bytes is over the ${max} byte limit.`), {
+    fatal: true as const,
+  })
 
 const badJson = (what: string) => new HandsError("protocol_mismatch", `A ${what} was not valid JSON.`)
 
