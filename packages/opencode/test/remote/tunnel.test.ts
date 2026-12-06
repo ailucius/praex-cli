@@ -1130,7 +1130,7 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     // no mode option given: manual
     expect(applied[0].body).toEqual({ permission: PERMISSION_MODE_RULES.manual })
     expect(applied[0].body.permission).toEqual([
-      ...["edit", "bash", "task", "webfetch", "websearch"].map((permission) => ({ permission, pattern: "*", action: "ask" })),
+      ...["edit", "bash", "task", "webfetch", "websearch", "browser", "browser_act"].map((permission) => ({ permission, pattern: "*", action: "ask" })),
       { permission: "readonly", pattern: "*", action: "allow" },
       { permission: "destructive", pattern: "*", action: "ask" },
     ])

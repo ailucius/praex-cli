@@ -17,7 +17,7 @@
 export type PermissionMode = "manual" | "auto"
 
 // write.ts + apply_patch.ts ask as "edit"; shell.ts asks as "bash" (ShellID.ToolID)
-const SENSITIVE = ["edit", "bash", "task", "webfetch", "websearch"]
+const SENSITIVE = ["edit", "bash", "task", "webfetch", "websearch", "browser", "browser_act"]
 const GUARD = { permission: "destructive", pattern: "*", action: "ask" as const }
 // 10-22: read-only shell commands (ls, cat, git status, grep ...) run without asking in manual mode,
 // like Claude Code (packages/opencode/src/permission/readonly.ts); the guard still runs after it
