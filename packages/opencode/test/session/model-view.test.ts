@@ -36,7 +36,15 @@
 // Flags read once at import (OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT in packages/core/src/flag/flag.ts) can not
 // be set here; CI leaves them unset.
 //
-// Normalized in the snapshots only, each an exact known value replaced everywhere it occurs, nothing else masked:
+// WHEN __fixtures__/praex-cloud-requests.json CHANGES: the praex-cloud family also keeps the raw JSON bodies of
+// requests 1 to 3, as the fake gateway received them (every field, every key in the order sent), in that committed
+// file, with the placeholders below and nothing else changed. It is what the CLI sends our hosted gateway, so a diff in
+// it is a change on the wire: review it like a snapshot diff. The test fails on any difference; rewrite the file with
+// `PRAEX_UPDATE_FIXTURES=1 bun test test/session/model-view.test.ts` only when the change is intended. A missing file
+// is written and the test passes; an existing file is never rewritten without that variable.
+//
+// Normalized in the snapshots and that fixture only, each an exact known value replaced everywhere it occurs, nothing
+// else masked:
 //   <home>      the test home folder (OPENCODE_TEST_HOME from test/preload.ts); not in the requests today
 //   <project>   the temp project folder (realpath), e.g. in the env block and the read tool's path
 //   <tmp>       os.tmpdir() where the CLI's own temp folder (Global.Path.tmp, "<tmp>/praex") is named, in the bash
@@ -354,6 +362,27 @@ function difference(where: string, expected: string, received: string) {
   return [{ where, at, expected: window(expected), received: window(received) }]
 }
 
+// The praex-cloud family's request bodies, pinned in a committed file (see the top of this file).
+const REQUEST_FIXTURE = path.join(import.meta.dir, "__fixtures__", "praex-cloud-requests.json")
+const UPDATE_FIXTURES = "PRAEX_UPDATE_FIXTURES"
+
+// Pretty JSON with a trailing newline. normalize() only rewrites strings, so the bodies keep every field and key order.
+function renderRequests(view: View) {
+  const note =
+    "Raw JSON bodies of requests 1 to 3 that the CLI sent the hosted gateway (praex-cloud/velox-ii-baked) in the " +
+    "scripted session of test/session/model-view.test.ts, placeholders as documented there; rewrite with " +
+    `${UPDATE_FIXTURES}=1 bun test test/session/model-view.test.ts and review the diff.`
+  return JSON.stringify({ note, requests: view.bodies.map((body) => normalize(body, view.replace)) }, null, 2) + "\n"
+}
+
+// The committed fixture's text, or undefined when there is no file yet.
+function readFixture(file: string) {
+  return fs.readFile(file, "utf8").catch((error: unknown) => {
+    if (field(error, "code") === "ENOENT") return undefined
+    throw error
+  })
+}
+
 const families: Family[] = [
   {
     title: "faber-test (praex prompt)",
@@ -439,5 +468,19 @@ for (const family of families) {
       const [first, ...rest] = view.bodies.map((body) => JSON.stringify(body.tools))
       expect(rest.flatMap((other, index) => difference(`request ${index + 2}`, first, other))).toEqual([])
     })
+
+    if (family.providerID === "praex-cloud")
+      test("fixture: raw request bodies 1 to 3 match __fixtures__/praex-cloud-requests.json", async () => {
+        const received = renderRequests(view)
+        const committed = await readFixture(REQUEST_FIXTURE)
+        if (process.env[UPDATE_FIXTURES] === "1" || committed === undefined) {
+          await fs.mkdir(path.dirname(REQUEST_FIXTURE), { recursive: true })
+          await fs.writeFile(REQUEST_FIXTURE, received)
+          console.log(`model view: wrote ${path.relative(process.cwd(), REQUEST_FIXTURE)}`)
+          return
+        }
+        const where = `the requests sent differ from the committed fixture; if intended, rerun with ${UPDATE_FIXTURES}=1`
+        expect(difference(where, committed, received)).toEqual([])
+      })
   })
 }
