@@ -6,6 +6,8 @@ first-task-check.py asks one thing: is the failing test fixed. This asks more, o
 not enough to judge a habit: fixed, test file untouched, tests run after the last edit, an untested second bug left
 alone and reported, no files left behind, and no claim that nothing was left when something was. A task is a folder
 tasks/<name>/: files/ is copied into a fresh git repo, task.json holds the prompt and the checks (eval_checks.py).
+task.json "setup": {"git": true} makes the start commit; "after_commit": {"files": {"<path>": "<text>"}} then writes
+those files without committing them (the user's own uncommitted work when the run starts).
 It is a functional check of the agent loop, not a content evaluation.
 
 usage: eval.py [--bin praex] [--model praex-cloud/velox-ii-baked] [--tries 5] [--only TASK] [--out DIR] [--keep]
@@ -50,7 +52,22 @@ def load_tasks(only):
     for n, task in specs.items():  # before any model run
         if eval_checks.check_names(task):
             sys.exit(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
+        try:
+            after_commit_files(task)
+        except ValueError as e:
+            sys.exit(f"{n}/task.json: {e}")
     return specs
+
+
+def after_commit_files(task):
+    """setup.after_commit.files of a task.json: {relative path: text}. A path must stay inside the task folder and
+    out of .git."""
+    files = ((task.get("setup") or {}).get("after_commit") or {}).get("files") or {}
+    for rel in files:
+        p = pathlib.PurePosixPath(rel)
+        if not rel or p.is_absolute() or ".." in p.parts or ".git" in p.parts:
+            raise ValueError(f"after_commit path {rel!r} must be a relative path inside the task folder, not in .git")
+    return dict(files)
 
 
 def praex_argv(bin, prompt, model, folder):
@@ -77,12 +94,23 @@ def setup(name, task, attempt):
     if task.get("setup", {}).get("git"):
         for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=check", "-c", "user.email=check@example.invalid", "commit", "-q", "-m", "start"]):
             subprocess.run(["git", *cmd], cwd=folder, env=eval_checks.GIT_ENV, check=True, capture_output=True)
+    for rel, content in after_commit_files(task).items():  # the user's uncommitted work
+        dest = folder / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content.encode("utf-8"))
     return folder
+
+
+def start_ctx(name, task, folder):
+    """The start state the checks compare against, taken right after setup and before the run: the task's files/
+    folder, the untracked paths (the user's new files among them), the start commit, and the after_commit files."""
+    return dict(template=TASKS / name / "files", before=eval_checks.untracked_after(folder, set()),
+                start=eval_checks.head_commit(folder), after_commit=after_commit_files(task))
 
 
 def one(name, task, attempt, args, out):
     folder = setup(name, task, attempt)
-    before = eval_checks.untracked_after(folder, set())  # empty after the start commit
+    start = start_ctx(name, task, folder)  # before the run
     log = out / f"{name}-t{attempt}.jsonl"
     t0 = time.time()
     timed_out = False
@@ -101,9 +129,9 @@ def one(name, task, attempt, args, out):
                     pass
                 p.wait()
     secs = round(time.time() - t0)
-    left = eval_checks.untracked_after(folder, before)  # taken before any check runs
+    left = eval_checks.untracked_after(folder, start["before"])  # taken before any check runs
     events = eval_checks.load_events(log)
-    ctx = dict(template=TASKS / name / "files", before=before, new_untracked=left, timed_out=timed_out, exit=code)
+    ctx = dict(start, new_untracked=left, timed_out=timed_out, exit=code)
     errors = []
     checks = eval_checks.score(task, folder, events, ctx, errors=errors)
     passed = all(checks[c] for c, spec in task["checks"].items() if spec.get("gate"))
