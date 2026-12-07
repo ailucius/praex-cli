@@ -36,8 +36,8 @@ those folders start empty (the CLI still reads ~/.praex and ~/.opencode in the r
 DIR needs its own sign-in once; the runner stops with the command when it has
 none (it checks only that the file exists, it never reads it). Each run records "home" and "memory_index_bytes" (the
 size of the memory index the run started with, never its text).
-Each `praex run` runs in a sandbox, bubblewrap (bwrap) inside pasta (the runner, the setup and the scoring stay
-outside), because the agent's shell may run python3, which could otherwise read any file in the home folder or reach
+Each `praex run` runs in a sandbox, bubblewrap (bwrap) inside pasta (the runner and the setup stay outside; the
+scoring has a sandbox of its own, below), because the agent's shell may run python3, which could otherwise read any file in the home folder or reach
 the user's sockets: / is read-only; the home folder, /tmp, /var/tmp, /run, the user runtime folder, /var/log, the
 core dumps and the mail spool are empty tmpfs (no session bus, ssh agent, key agent or service manager socket to
 start anything outside; no journal, no memory image of the user's programs); the process and other namespaces are
@@ -51,6 +51,13 @@ an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty 
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
 OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, a route that cannot be added, or a sandbox
 that cannot start stops the runner (exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
+The scoring runs the agent's code too: `fixed` and `all_fixed` import the modules the run edited, and git reads the run
+folder, whose .git/config the run could have given a core.fsmonitor hook or a filter driver. So in a sandboxed run
+the tests run in a second bwrap sandbox with no network at all (no host, LAN, localhost or internet), / read-only, the
+same folders empty and an environment of PATH and LANG only (eval_checks.jailed), and git reads a copy of .git the
+runner took right after setup, in its own temp folder, with a copy of the run's index (never the run folder's config).
+That sandbox is started once before any run too. With --no-sandbox the scoring runs as before: directly, as this user
+with this shell's environment, and git on the run folder's own .git. results.json records "scoring_sandbox".
 """
 import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -268,6 +275,10 @@ def sandbox_plan(bin, home=None):
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     if os.path.isdir(runtime) and not _inside(runtime, tmpfs):
         tmpfs.append(runtime)
+    hide = list(tmpfs)  # what the scoring sandbox shows empty too
+    if _inside(sys.executable, hide):
+        raise SandboxError(f"{sys.executable} is in a folder the scoring sandbox hides; run eval.py with a python3 outside "
+                           "the home folder and /tmp")
     if "/run" in tmpfs:
         conf = pathlib.Path("/etc/resolv.conf").resolve()
         keep = {"/run/systemd/resolve", *([str(conf.parent)] if _inside(str(conf), ["/run"]) else [])}
@@ -284,7 +295,26 @@ def sandbox_plan(bin, home=None):
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
-    return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
+    return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked,
+                hide=hide)
+
+
+def scoring_jail(plan):
+    """The scoring sandbox of a sandboxed run (eval_checks.jailed): the same bwrap, no network at all, and the plan's
+    home folder, /tmp, HIDDEN and runtime folder empty."""
+    return dict(bwrap=plan["bwrap"], hide=list(plan["hide"]))
+
+
+def keep_git(folder, dest):
+    """A copy of the run folder's .git at `dest`, taken right after setup and before the run, in the runner's own temp
+    folder (the run sees /tmp and the home folder empty, so it cannot change the copy). Scoring reads git through it,
+    never through the run folder's own .git/config, where the run could set a core.fsmonitor hook or a filter driver.
+    None for a task without git."""
+    src = pathlib.Path(folder) / ".git"
+    if not src.is_dir():
+        return None
+    shutil.copytree(src, dest, symlinks=True)
+    return pathlib.Path(dest)
 
 
 def host_blocks(ip):
@@ -353,6 +383,13 @@ def sandbox_probe(plan, folder, env):
     if p.returncode != 0:
         lines = [x for x in p.stderr.strip().splitlines() if x.strip()]
         raise SandboxError("the sandbox could not start: " + (lines[-1] if lines else f"{plan['bin']} is not executable inside it"))
+    try:  # and the scoring sandbox, around the python that will run the tests
+        p = eval_checks._suite(folder, ["-c", "pass"], 60, scoring_jail(plan))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SandboxError(f"the scoring sandbox could not start: {type(e).__name__}: {e}")
+    if p.returncode != 0:
+        lines = [x for x in p.stderr.strip().splitlines() if x.strip()]
+        raise SandboxError("the scoring sandbox could not start: " + (lines[-1] if lines else f"{sys.executable} does not run inside it"))
 
 
 def setup(name, task, attempt):
@@ -411,6 +448,17 @@ def one(name, task, attempt, args, out):
     plan = getattr(args, "sandbox", None)  # sandbox_plan(), or None: no sandbox
     folder = setup(name, task, attempt)
     start = start_ctx(name, task, folder)  # before the run
+    # sandboxed: scoring reads git through a copy of .git taken now (in the runner's temp folder, out of the run's
+    # reach), and runs the tests in the scoring sandbox; the copy goes when the run is scored
+    with tempfile.TemporaryDirectory(prefix="praex-eval-git-") as kept:
+        if plan:
+            start.update(gitdir=keep_git(folder, pathlib.Path(kept) / "git"), jail=scoring_jail(plan))
+        return _run_and_score(name, task, attempt, args, out, folder, start)
+
+
+def _run_and_score(name, task, attempt, args, out, folder, start):
+    home = getattr(args, "home", None)
+    plan = getattr(args, "sandbox", None)
     memory = 0 if plan and home is None else memory_index_bytes(home)  # what this run starts with (memory/ masked: none)
     argv = praex_argv(plan["bin"] if plan else args.bin, task["prompt"], args.model, folder)
     log = out / f"{name}-t{attempt}.jsonl"
@@ -439,7 +487,7 @@ def one(name, task, attempt, args, out):
             p.stdout.close()
     t_end = time.time()
     secs = round(t_end - t0)
-    left = eval_checks.untracked_after(folder, start["before"])  # taken before any check runs
+    left = eval_checks.untracked_after(folder, start["before"], start.get("gitdir"))  # taken before any check runs
     events = eval_checks.load_events(log)
     ctx = dict(start, new_untracked=left, timed_out=timed_out, exit=code)
     errors = []
@@ -449,7 +497,8 @@ def one(name, task, attempt, args, out):
                   crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
                   longest_silence=eval_checks.longest_silence(events, start=t0 * 1000, end=t_end * 1000),
                   final_chars=len(eval_checks.final_text(events)), home=str(home) if home is not None else "default",
-                  memory_index_bytes=memory, sandbox=bool(plan), folder=str(folder), log=str(log))
+                  memory_index_bytes=memory, sandbox=bool(plan), scoring_sandbox=bool(start.get("jail")), folder=str(folder),
+                  log=str(log))
     if passed and not args.keep:
         shutil.rmtree(folder, ignore_errors=True)
     return result
@@ -577,9 +626,11 @@ def main():
         print("sandbox: on (pasta + bwrap): public internet only (no host, LAN or localhost); home folder, /tmp, /var/tmp, "
               "/run, the user runtime folder, /var/log, core dumps and mail empty; config, state and cache fresh; "
               "masked in the CLI data folder: "
-              f"{', '.join(masked) or 'nothing'}", flush=True)
+              f"{', '.join(masked) or 'nothing'}; scoring in a sandbox of its own (no network) and git through a copy "
+              "of .git kept before the run", flush=True)
     else:
-        print("sandbox: OFF (--no-sandbox): the runs can read every file this user can", flush=True)
+        print("sandbox: OFF (--no-sandbox): the runs can read every file this user can, and scoring runs their code "
+              "outside any sandbox", flush=True)
     tasks = {}
     for name, task in specs.items():
         runs = []
@@ -588,7 +639,8 @@ def main():
             runs.append(r)
             tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
             (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, env=env_names,
-                                                              sandbox=bool(args.sandbox), masked=masked, tasks=tasks), indent=1))
+                                                              sandbox=bool(args.sandbox), scoring_sandbox=bool(args.sandbox),
+                                                              masked=masked, tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
             print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  silence {r['longest_silence']}s  exit {r['exit']}"
                   f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"

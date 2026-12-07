@@ -26,9 +26,9 @@ python3 -I -m unittest discover -s script/release-check -p 'test_eval.py' -v
 
 ## The sandbox
 
-Every `praex run` runs under bubblewrap (`bwrap`) inside `pasta` (from passt). The runner, the setup and the scoring
-stay outside. The agent's shell may run `python3`, which could otherwise read any file in the home folder or talk to
-the user's sockets, so inside the sandbox:
+Every `praex run` runs under bubblewrap (`bwrap`) inside `pasta` (from passt). The runner and the setup stay outside;
+the scoring has a sandbox of its own (below). The agent's shell may run `python3`, which could otherwise read any file
+in the home folder or talk to the user's sockets, so inside the sandbox:
 
 - `/` is read-only, `/dev` and `/proc` are fresh, and the process, IPC, UTS and user namespaces are new (the run keeps
   the user's own uid and gid). No ancestor process is visible, so the launching shell's environment cannot be read
@@ -95,6 +95,27 @@ the user's sockets, so inside the sandbox:
 
 If `bwrap`, `pasta`, `ip` or `nft` is missing, or the sandbox cannot start, the runner stops with exit 2 and one line before
 any run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
+
+### Scoring
+
+Scoring runs the agent's code as well: `fixed` and `all_fixed` import the modules the run just edited, and the git
+checks read the run folder, whose `.git/config` the run could have given a `core.fsmonitor` hook or a filter driver.
+So in a sandboxed run:
+
+- the test runs go into a second bwrap sandbox with no network at all (`--unshare-all` without `--share-net`: no host,
+  LAN, localhost or internet), `/` read-only, the same folders empty as for the run (home folder, `/tmp`, `/var/tmp`,
+  `/run`, the user runtime folder, `/var/log`, core dumps, mail), only the scoring copy of the run folder writable, and
+  an environment of `PATH` and `LANG` only (`--clearenv`);
+- git never reads the run folder's own config: right after setup the runner keeps a copy of `.git` in its own temp
+  folder (empty inside the sandbox), and scoring runs git with that copy as `--git-dir`, the run folder as
+  `--work-tree`, a copy of the run's index (so files the run staged or committed still count), no system or global
+  config and an environment of `PATH` and git's own switches. A nested repo's own git is left alone
+  (`--ignore-submodules=dirty`). The checks report the same paths as before; the unit tests run the scope and
+  user-changes check tests both ways. `-c core.fsmonitor=false` alone would not do: a filter driver still runs.
+
+The scoring sandbox is started once before any run, like the run's; if it cannot start, the runner stops with exit 2.
+`results.json` records `scoring_sandbox`. With `--no-sandbox` the scoring runs as before: the tests directly, as the
+user, with the launching shell's environment, and git on the run folder's own `.git`.
 
 The agent's shell can still read what the CLI itself must use: the sign-in and past sessions in the bound data
 folder. A `--home DIR` with its own one-time sign-in leaves the machine's data folder out of the sandbox.
