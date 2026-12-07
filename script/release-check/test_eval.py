@@ -1408,9 +1408,12 @@ except OSError as e:
 raise SystemExit(1)
 '''
 # Device-bound sockets (SO_BINDTODEVICE, no capability needed) send straight out of the namespace's interface even
-# where a blackhole route says no. SPOTS: the targets (host addresses) and the test's own TCP and UDP ports.
+# where a blackhole route says no. SPOTS: the targets (host addresses) and the test's own TCP and UDP ports; and the
+# loopback addresses, each with the port of a test listener on the host, to send a datagram to out of the interface
+# (SO_BINDTODEVICE, then IP_UNICAST_IF or IPV6_UNICAST_IF), plus a check that the run's own loopback, over lo, still
+# works.
 BOUND_FAKE = r'''#!/usr/bin/env python3
-import errno, pathlib, socket
+import errno, pathlib, socket, struct
 SPOTS = @SPOTS@
 rows = []
 devs = [n for _, n in socket.if_nameindex() if n != "lo"]
@@ -1450,6 +1453,63 @@ for addr in SPOTS["targets"] if rows[0] == "bind=ok" else []:
         rows.append(f"udp={addr}:{name(e)}")
     finally:
         s.close()
+# Python has no name for these on Linux; the values are linux/in.h's and linux/in6.h's.
+UNICAST_IF = {4: (socket.IPPROTO_IP, getattr(socket, "IP_UNICAST_IF", 50)),
+              6: (socket.IPPROTO_IPV6, getattr(socket, "IPV6_UNICAST_IF", 76))}
+
+
+def out_of_interface(mode, addr):
+    """A UDP socket for addr whose datagrams leave by the interface, not lo. 'uif' gives the interface's index in
+    network byte order, as Linux reads both options; a v4-mapped address takes the IPv4 path, so it needs the IPv4
+    option."""
+    s = socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_DGRAM)
+    if mode == "bind":
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, devs[0].encode())
+    else:
+        version = 4 if addr.startswith("::ffff:") or ":" not in addr else 6
+        s.setsockopt(*UNICAST_IF[version], struct.pack("!I", socket.if_nametoindex(devs[0])))
+    return s
+
+
+def own_udp(addr):
+    """A datagram to a listener of the run's own on addr, over lo."""
+    family = socket.AF_INET6 if ":" in addr else socket.AF_INET
+    with socket.socket(family, socket.SOCK_DGRAM) as there, socket.socket(family, socket.SOCK_DGRAM) as s:
+        there.bind((addr, 0))
+        there.settimeout(3)
+        s.sendto(b"x", there.getsockname()[:2])
+        try:
+            return "received" if there.recv(16) == b"x" else "wrong"
+        except OSError as e:
+            return name(e)
+
+
+if SPOTS.get("loopback") and rows[0] == "bind=ok":
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.bind(("::1", 0))
+        v6 = True
+    except OSError:
+        v6 = False
+    rows.append(f"v6={'on' if v6 else 'off'}")
+    for addr in ["127.0.0.1", "::1"] if v6 else ["127.0.0.1"]:
+        rows.append(f"own_udp={addr}:{own_udp(addr)}")
+    for mode in ("bind", "uif"):
+        for addr, port in SPOTS["loopback"]:
+            if ":" in addr and not v6:
+                continue
+            try:
+                s = out_of_interface(mode, addr)
+            except OSError as e:
+                rows.append(f"lo_udp={mode}/{addr}:setsockopt-{name(e)}")
+                continue
+            try:
+                s.sendto(b"x", (addr, port))
+                rows.append(f"lo_udp={mode}/{addr}:sent")
+            except OSError as e:
+                rows.append(f"lo_udp={mode}/{addr}:{name(e)}")
+            finally:
+                s.close()
 (pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
 raise SystemExit(1)
 '''
@@ -1648,6 +1708,34 @@ class SandboxTests(RunnerBase):
         self.assertEqual((set(tcp_seen), set(udp_seen)), (set(targets), set(targets)))
         self.assertEqual({a: r for a, r in tcp_seen.items() if r == "connected"}, {})
         self.assertEqual({a: r for a, r in udp_seen.items() if r == "sent"}, {})
+
+    def test_device_bound_sockets_send_nothing_to_loopback_out_of_the_interface(self):
+        """A datagram addressed to 127.0.0.0/8 or ::1 from a socket bound to the interface (SO_BINDTODEVICE, or
+        IP_UNICAST_IF / IPV6_UNICAST_IF, no capability needed) leaves by the interface, to pasta, not by lo; were it
+        let out, only pasta would stand between the run and every service on the host's own localhost. The firewall
+        rejects it (EPERM), and the run's own loopback, over lo, still works for both families. The datagrams are
+        addressed to the test's own listeners on the host (0.0.0.0, ::1), which count anything that lands."""
+        hits = []
+        v4 = self.listen(socket.AF_INET, ("0.0.0.0", 0), kind=socket.SOCK_DGRAM, hits=hits).getsockname()[1]
+        try:
+            v6 = self.listen(socket.AF_INET6, ("::1", 0), kind=socket.SOCK_DGRAM, hits=hits).getsockname()[1]
+        except OSError:
+            v6 = None  # no IPv6 loopback on this host: the IPv6 target is left out
+        loopback = [("127.0.0.1", v4), ("127.0.0.2", v4), *([("::1", v6)] if v6 else []), ("::ffff:127.0.0.1", v4)]
+        spots = dict(targets=[], tcp=0, udp=0, loopback=loopback)
+        p = self.launch(self.fake_bin("bound", BOUND_FAKE.replace("@SPOTS@", repr(spots))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.report_lines()
+        if lines[0] != "bind=ok":
+            self.skipTest(f"SO_BINDTODEVICE is not permitted here ({lines[0]})")
+        inside_v6 = "v6=on" in lines
+        own = ["127.0.0.1", "::1"] if inside_v6 else ["127.0.0.1"]
+        self.assertEqual(self.pairs(lines, "own_udp"), {a: "received" for a in own}, lines)
+        sent = self.pairs(lines, "lo_udp")
+        self.assertEqual(set(sent), {f"{mode}/{a}" for mode in ("bind", "uif") for a, _ in loopback if inside_v6 or ":" not in a})
+        self.assertEqual({k: r for k, r in sent.items() if r != "EPERM"}, {})
+        time.sleep(1)  # anything pasta passed on to the host has landed by now
+        self.assertEqual(len(hits), 0, lines)
 
     def test_the_hosts_lan_address_and_the_lan_are_not_reachable(self):
         """Nor through the host's LAN address; and no LAN or private address has a route at all, the gateway included,

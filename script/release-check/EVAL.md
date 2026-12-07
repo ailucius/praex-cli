@@ -48,14 +48,15 @@ the user's sockets, so inside the sandbox:
     included.
 
   The firewall (table `inet praex_sandbox`, output hook) is the layer that holds. It rejects every packet the run
-  sends to those addresses, of any protocol and whatever the socket's options, and to multicast and broadcast
-  addresses; TCP gets a reset, so nothing waits. A socket bound to the interface (`SO_BINDTODEVICE` or
-  `IP_UNICAST_IF`, which need no privilege) skips the routing table but not the firewall. It lets through only the
-  run's own loopback (`127.0.0.0/8`, `::1`) and IPv6 neighbour discovery for the next hop. The gateway is only the
-  next hop of the default route (ARP or neighbour discovery), so rejecting packets addressed to it does not stop
-  outbound traffic (measured: outbound HTTPS works with it rejected). The routes are a second layer: an ordinary
-  socket gets no route to those addresses at all. The router's public address, like any public address, stays
-  reachable.
+  sends to those addresses, of any protocol and whatever the socket's options, to multicast and broadcast addresses,
+  and to loopback addresses (`127.0.0.0/8`, `::1`) on any interface but `lo`; TCP gets a reset, so nothing waits. A
+  socket bound to the interface (`SO_BINDTODEVICE` or `IP_UNICAST_IF`, which need no privilege) skips the routing
+  table but not the firewall; it would send even a loopback address out of the interface, to pasta. It lets through
+  only the run's own loopback (`127.0.0.0/8`, `::1`, over `lo`) and IPv6 neighbour discovery for the next hop. The
+  gateway is only the next hop of the default route (ARP or neighbour discovery), so rejecting packets addressed to
+  it does not stop outbound traffic (measured: outbound HTTPS works with it rejected). The routes are a second layer:
+  an ordinary socket gets no route to those addresses at all. The router's public address, like any public address,
+  stays reachable.
 
   The default route stays, so the CLI reaches the hosted gateway. This needs `ip` (iproute2) and `nft` (nftables);
   pasta's namespace must allow nftables (measured on Fedora; elsewhere a refusal stops the runner with exit 2 and

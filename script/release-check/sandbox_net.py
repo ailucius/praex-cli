@@ -9,11 +9,13 @@ private, shared and link-local ranges.
 
 1. Firewall (nftables, table inet praex_sandbox, output hook): every packet the namespace sends, of any protocol and
    whatever its socket's options, is rejected when its destination is a PREFIX, a subnet the namespace is connected to
-   (the host's LAN, which pasta copied, the gateway included), or a multicast or broadcast address. TCP gets a reset,
-   so nothing waits. Allowed: the namespace's own loopback (127.0.0.0/8 and ::1; the namespace's copy of the host's
-   LAN address is refused like the host's), and IPv6 neighbour discovery to link-local and link-scope multicast
-   addresses (the gateway's next hop). This is the layer that holds: a socket bound to the
-   interface (SO_BINDTODEVICE or IP_UNICAST_IF, no capability needed) skips the routing table, never the firewall.
+   (the host's LAN, which pasta copied, the gateway included), a multicast or broadcast address, or a loopback address
+   (127.0.0.0/8, ::1) on any interface but lo. TCP gets a reset, so nothing waits. Allowed: the namespace's own
+   loopback (127.0.0.0/8 and ::1, over lo only; the namespace's copy of the host's LAN address is refused like the
+   host's), and IPv6 neighbour discovery to link-local and link-scope multicast addresses (the gateway's next hop).
+   This is the layer that holds: a socket bound to the interface (SO_BINDTODEVICE or IP_UNICAST_IF, no capability
+   needed) skips the routing table, never the firewall; it would send even a loopback address out of the interface,
+   to pasta.
 2. Routes: each PREFIX and both halves of each connected route become blackhole routes, more specific than the
    default route and the connected route, so an ordinary socket gets no route to them at all.
 
@@ -25,6 +27,9 @@ import ipaddress, json, os, subprocess, sys
 
 TABLE = "praex_sandbox"
 EVERYONE = ["224.0.0.0/4", "255.255.255.255/32", "ff00::/8"]  # multicast and broadcast
+# Loopback: accepted over lo only (the ruleset's first two rules: the run's own), so rejected on any other interface.
+# A socket bound to the interface sends even these out of it, to pasta, toward the host's own localhost.
+LOOPBACK = ["127.0.0.0/8", "::1/128"]
 
 
 def fail(line):
@@ -94,7 +99,7 @@ def main(argv):
             fail(f"could not block {prefix} in the sandbox network: not an address or prefix")
     subnets = connected(binary)
     try:
-        p = subprocess.run([nft, "-f", "-"], input=ruleset([*blocks, *map(str, subnets), *EVERYONE]), capture_output=True, text=True)
+        p = subprocess.run([nft, "-f", "-"], input=ruleset([*blocks, *map(str, subnets), *EVERYONE, *LOOPBACK]), capture_output=True, text=True)
     except OSError as e:
         fail(f"could not load the sandbox firewall: {e.strerror}")
     if p.returncode:
