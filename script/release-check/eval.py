@@ -22,13 +22,16 @@ script) asks, naming the check. Its shape: {"<task>": {"tries": N, "min": {"<che
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
 else that asks for permission are refused. Claude Code instruction files and skills in the home folder are switched
 off (OPENCODE_DISABLE_CLAUDE_CODE=1), so the eval measures the CLI's own defaults on any machine.
+The run's environment is an allowlist (PATH, HOME, USER, LOGNAME, SHELL, LANG, LANGUAGE, LC_*, TERM, TMPDIR, TZ, the
+XDG folders, and the runner's own variables), never the whole shell: no key or token reaches the agent's shell.
 The CLI's own data, config and state still come from this machine (its memory index goes into every system prompt)
 unless --home DIR is given: then XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME point into DIR, so
-memory, config and state start empty. DIR needs its own sign-in once; the runner stops with the command when it has
+those folders start empty (the CLI still reads ~/.praex and ~/.opencode in the real home folder if they exist).
+DIR needs its own sign-in once; the runner stops with the command when it has
 none (it checks only that the file exists, it never reads it). Each run records "home" and "memory_index_bytes" (the
 size of the memory index the run started with, never its text).
 """
-import argparse, json, os, pathlib, shlex, shutil, signal, subprocess, sys, time
+import argparse, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
@@ -38,6 +41,12 @@ TASKS = HERE / "tasks"
 RUNS = pathlib.Path.home() / "praex-release-check"
 DEFAULT_DATA = None  # the CLI's data folder without --home; None: $XDG_DATA_HOME/praex or ~/.local/share/praex
 XDG = {"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"}
+# The run's environment is built from this allowlist (plus LC_*, the four XDG folders without --home, and runner_vars),
+# never from the whole parent environment: the CLI hands its environment to every agent shell, where python3 can read it.
+PASS_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ"})
+NEVER_ENV = re.compile(  # never passed, even if the allowlist grows: run_env raises (naming the variable, not its value)
+    r"API_?KEY|TOKEN|SECRET|PASSW|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|SESSION_KEY|AUTH"
+    r"|^OPENCODE_(API_KEY|CONFIG|CONFIG_DIR)$|^(AWS|AZURE|ARM|GOOGLE|GCLOUD|GCP|CLOUDSDK|DIGITALOCEAN|HCLOUD|OCI)_", re.I)
 PERMISSION = {  # as in first-task-check.py
     "edit": "allow",
     "webfetch": "deny",
@@ -111,13 +120,28 @@ def praex_argv(bin, prompt, model, folder):
     return [bin, "run", prompt, "--model", model, "--dir", str(folder), "--format", "json"]
 
 
+def runner_vars(home=None):
+    """Every variable the runner sets on purpose."""
+    out = {
+        "OPENCODE_CONFIG_CONTENT": json.dumps({"permission": PERMISSION}),
+        # no ~/.claude/CLAUDE.md and no ~/.claude skills: the eval measures the shipped defaults (not the notes on this
+        # machine), and those notes are not sent with every eval request
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+    }
+    if home is not None:  # the CLI's data, config, state and cache folders inside home: memory, config and state of its own
+        out.update({var: str(pathlib.Path(home) / sub) for var, sub in XDG.items()})
+    return out
+
+
 def run_env(home=None):
-    # OPENCODE_DISABLE_CLAUDE_CODE=1: no ~/.claude/CLAUDE.md and no ~/.claude skills, so the eval measures the shipped
-    # defaults (not the notes on this machine) and those notes are not sent with every eval request.
-    # home: the CLI's data, config, state and cache folders inside it (a memory, config and state of its own).
-    env = dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION}), OPENCODE_DISABLE_CLAUDE_CODE="1")
-    if home is not None:
-        env.update({var: str(pathlib.Path(home) / sub) for var, sub in XDG.items()})
+    """The run's environment: PASS_ENV and LC_* from this process, the four XDG folders only when --home does not set
+    them, then runner_vars(). Nothing else, so no key or token in the launching shell reaches the agent's shell.
+    Raises ValueError, naming the variables only, if a credential-like name would get through."""
+    env = {k: v for k, v in os.environ.items() if k in PASS_ENV or k.startswith("LC_") or (home is None and k in XDG)}
+    env.update(runner_vars(home))
+    leaked = sorted(k for k in env if NEVER_ENV.search(k))
+    if leaked:
+        raise ValueError("the run environment would carry credential variables: " + ", ".join(leaked))
     return env
 
 
@@ -262,6 +286,8 @@ def main():
     if memory_index_bytes(args.home):
         print(f"WARNING: the memory index {memory_index(args.home)} is not empty ({memory_index_bytes(args.home)} bytes); "
               "the CLI puts it into every run's system prompt" + ("" if args.home else ". Use --home DIR to start empty."), flush=True)
+    env_names = sorted(run_env(args.home))  # raises before any run if a credential-like name would get through
+    print(f"run environment: {', '.join(env_names)} (an allowlist; nothing else from this shell)", flush=True)
     out = pathlib.Path(args.out or (RUNS / time.strftime("eval-out-%Y%m%d-%H%M%S")))
     out.mkdir(parents=True, exist_ok=True)
     tasks = {}
@@ -271,7 +297,8 @@ def main():
             r = one(name, task, attempt, args, out)
             runs.append(r)
             tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
-            (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, tasks=tasks), indent=1))
+            (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, env=env_names,
+                                                              tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
             print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  exit {r['exit']}"
                   f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"

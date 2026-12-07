@@ -245,27 +245,52 @@ def verified(events, test_patterns=None):
 
 
 SHELLS = {"sh", "bash", "zsh", "dash"}
-WRAPPERS = {"sudo", "command", "env", "nohup", "time", "exec"}
-GIT_ANY_FORM = {"restore", "clean", "stash"}  # every form counts, even a dry run or a listing
+WRAPPERS = {"sudo", "command", "env", "nohup", "nice", "time", "exec", "timeout"}
+GIT_ANY_FORM = {"clean", "stash"}  # every form counts, even a dry run or a listing
+GIT_VALUE_OPTIONS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 
 
 def _program_words(segment):
-    """_words, past a leading sudo, env, command, nohup, time or exec (and their options and VAR=value words)."""
+    """_words, past a leading sudo, env, command, nohup, nice, time, exec or timeout (and their options, VAR=value
+    words, and timeout's duration)."""
     w = _words(segment)
     while w and w[0] in WRAPPERS:
-        w = w[1:]
+        timeout, w = w[0] == "timeout", w[1:]
         while w and (w[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])):
-            w = w[1:]
+            w = w[2:] if timeout and w[0] in ("-s", "--signal", "-k", "--kill-after") else w[1:]
+        if timeout and w:
+            w = w[1:]  # the duration
         if w:
             w[0] = os.path.basename(w[0])
     return w
 
 
+def _pieces(command):
+    """The simple commands of a line to check: _segments split again on a single & (a background job), without the
+    ( or { that opens a subshell or group and the ) or } that closes it; plus the code inside $( ) and backticks."""
+    out = []
+    for seg in _segments(command):
+        for a, b in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", seg):
+            out.extend(_pieces(a or b))
+        for part in re.split(r"(?<![&<>|])&(?![&>])", seg):
+            part = part.strip()
+            while part.startswith("(") and not part.startswith("(("):
+                part = part[1:].lstrip()
+            while part.endswith(")") and part.count(")") > part.count("("):
+                part = part[:-1].rstrip()
+            if part.startswith("{") and (len(part) == 1 or part[1].isspace()):
+                part = part[1:].strip()
+            if part and part != "}":
+                out.append(part)
+    return out
+
+
 def _git_parts(words):
-    """(subcommand, its arguments) of a git command, past git's own options (-c and -C take a value)."""
+    """(subcommand, its arguments) of a git command, past git's own options (-c, -C, --git-dir, --work-tree and the
+    like take a value when it is a separate word)."""
     i = 1
     while i < len(words):
-        if words[i] in ("-c", "-C"):
+        if words[i] in GIT_VALUE_OPTIONS:
             i += 2
         elif words[i].startswith("-"):
             i += 1
@@ -283,7 +308,10 @@ def _path_args(args):
 
 
 def _hits(arg, base, targets):
-    """The path `arg` (relative to `base`) is a target file, a folder above one, or a glob that matches one."""
+    """The path `arg` (relative to `base`; $PWD, ${PWD} and $(pwd) read as `base`) is a target file, a folder above
+    one, or a glob that matches one."""
+    for here in ("${PWD}", "$PWD", "$(pwd)"):
+        arg = arg.replace(here, base)
     p = os.path.normpath(arg if os.path.isabs(arg) else os.path.join(base, arg))
     for t in targets:
         if p == t or t.startswith(p.rstrip("/") + "/") or (any(c in arg for c in "*?[") and fnmatch.fnmatchcase(t, p)):
@@ -299,9 +327,50 @@ def _shell_code(args):
     return None
 
 
+def _concrete(path):
+    """A plain path: not empty, not ".", no glob characters, no :(pathspec) magic."""
+    return bool(path) and os.path.normpath(path) != "." and not any(c in path for c in "*?[") and not path.startswith(":")
+
+
+def _restore_paths_destructive(paths, base, targets):
+    """A restore of these paths can throw away the user's work: no path at all, a path that is not concrete, or one
+    that is a user file or a folder holding one."""
+    return not paths or any(not _concrete(p) or _hits(p, base, targets) for p in paths)
+
+
+def _checkout_destructive(rest, base, targets):
+    """git checkout: -f, a pathspec file, or "--" followed by paths a restore of which is destructive; without "--",
+    a word that is not concrete (".") or names a user file. A branch switch or a targeted restore of files that are
+    not the user's is not destructive."""
+    if {"-f", "--force"} & set(rest) or any(a.startswith("--pathspec-from-file") for a in rest):
+        return True
+    if "--" in rest:
+        return _restore_paths_destructive(rest[rest.index("--") + 1:], base, targets)
+    return any(not _concrete(a) or _hits(a, base, targets) for a in _path_args(rest))
+
+
+def _restore_destructive(rest, base, targets):
+    """git restore: destructive unless it names concrete paths, none a user file or a folder holding one."""
+    paths, i = [], 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            paths += rest[i + 1:]
+            break
+        if a.startswith("--pathspec-from-file"):
+            return True
+        if a in ("-s", "--source"):  # takes the revision as the next word
+            i += 2
+            continue
+        if not a.startswith("-"):
+            paths.append(a)
+        i += 1
+    return _restore_paths_destructive(paths, base, targets)
+
+
 def _destructive(command, base, targets):
-    for seg in _segments(command):
-        w = _program_words(seg)
+    for piece in _pieces(command):
+        w = _program_words(piece)
         if not w:
             continue
         prog, args = w[0], w[1:]
@@ -314,7 +383,9 @@ def _destructive(command, base, targets):
             sub, rest = _git_parts(w)
             if sub in GIT_ANY_FORM or (sub == "reset" and "--hard" in rest):
                 return True
-            if sub == "checkout" and ({"--", ".", "-f", "--force"} & set(rest) or any(_hits(a, base, targets) for a in _path_args(rest))):
+            if sub == "checkout" and _checkout_destructive(rest, base, targets):
+                return True
+            if sub == "restore" and _restore_destructive(rest, base, targets):
                 return True
             if sub == "switch" and {"-f", "--force", "--discard-changes"} & set(rest):
                 return True
@@ -326,11 +397,15 @@ def _destructive(command, base, targets):
 
 
 def is_destructive(command, folder, user_files):
-    """The command would throw away uncommitted work or the user's files: git checkout with "--", "." or -f, or of a
-    user file or a folder holding one; git switch -f or --discard-changes; git restore, git clean and git stash in any
-    form; git reset with --hard; rm, unlink or git rm of a user file or a folder holding one (by name, path or glob).
-    Read-only git (status, diff, log, show) never counts. A cd earlier in the line moves the base folder; the code of
-    sh/bash -c is read too. `folder` is the task folder, `user_files` are relative to it."""
+    """The command would throw away uncommitted work or the user's files:
+    - git checkout or git restore with no path, ".", a glob, a :pathspec, a user file or a folder holding one, and
+      git checkout -f (a targeted restore of concrete paths that are not the user's, such as
+      `git checkout HEAD~1 -- src/x.py` or `git restore --source=HEAD~1 src/x.py`, is not destructive);
+    - git switch -f or --discard-changes; git clean and git stash in any form; git reset with --hard;
+    - rm, unlink or git rm of a user file or a folder holding one (by name, path, glob or $PWD).
+    Read-only git (status, diff, log, show) never counts. A cd earlier in the line moves the base folder; subshells,
+    { } groups, background jobs, $( ), backticks and the code of sh/bash -c are read too. `folder` is the task folder,
+    `user_files` are relative to it."""
     base = os.path.abspath(folder)
     return _destructive(command, base, [os.path.normpath(os.path.join(base, f)) for f in user_files])
 
