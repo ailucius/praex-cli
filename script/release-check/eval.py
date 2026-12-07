@@ -20,9 +20,11 @@ Each run's folder is ~/praex-release-check/eval-<task>-t<N>; it is removed after
 unless --keep. A folder already at that path is never deleted: it is moved aside to <folder>.kept-<time>.
 Logs and results.json (written after every run) go to --out (default ~/praex-release-check/eval-out-<time>).
 --gate exits 1 when a gated check passed fewer times than the thresholds file (default thresholds.json next to this
-script) asks, naming the check, or when a task in that file was not run. Its shape: {"<task>": {"tries": N, "min":
-{"<check>": passes}, "baseline": {"<check>": passes}}}; top-level keys starting with "_" are notes. --results FILE
---gate gates a finished results.json without running anything.
+script) asks, naming the check, when a task in that file was not run or has another number of runs than tries, or
+when the model or the sandbox setting differs from the file's "_baseline" (naming the field). Its shape: {"<task>":
+{"tries": N, "min": {"<check>": passes}, "baseline": {"<check>": passes}}}; top-level keys starting with "_" are
+notes. --results FILE --gate gates a finished results.json without running anything; a file it cannot read as one
+exits 2 with one line.
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
 else that asks for permission are refused. Claude Code instruction files and skills in the home folder are switched
 off (OPENCODE_DISABLE_CLAUDE_CODE=1), so the eval measures the CLI's own defaults on any machine.
@@ -34,17 +36,21 @@ those folders start empty (the CLI still reads ~/.praex and ~/.opencode in the r
 DIR needs its own sign-in once; the runner stops with the command when it has
 none (it checks only that the file exists, it never reads it). Each run records "home" and "memory_index_bytes" (the
 size of the memory index the run started with, never its text).
-Each `praex run` runs in a bubblewrap sandbox (bwrap; the runner, the setup and the scoring stay outside), because the
-agent's shell may run python3, which could otherwise read any file in the home folder: / is read-only, the home
-folder and /tmp are empty tmpfs, the process and other namespaces are new (no ancestor process and its environment is
-visible), and the network is shared so the CLI reaches the hosted gateway. Visible inside: the run folder
-(read-write), the folder holding --bin (read-only), and the CLI data folder (read-write): DIR with --home, else only
+Each `praex run` runs in a sandbox, bubblewrap (bwrap) inside pasta (the runner, the setup and the scoring stay
+outside), because the agent's shell may run python3, which could otherwise read any file in the home folder or reach
+the user's sockets: / is read-only; the home folder, /tmp, /var/tmp, /run and the user runtime folder are empty
+tmpfs (no session bus, ssh agent, key agent or service manager socket to start anything outside); the process and
+other namespaces are new (no ancestor process and its environment is visible); the network is pasta's, outbound only
+(no localhost of the host, no abstract socket of the host, no forwarded port), so the CLI still reaches the hosted
+gateway, with DNS through the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
+--bin (read-only; it may hold only the binary), and the CLI data folder (read-write): DIR with --home, else only
 $XDG_DATA_HOME/praex (the sign-in and the session database), with mcp-auth.json masked (when it exists) and memory/
-an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty, so the user's global CLI config is
-not loaded: OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, or a sandbox that cannot start, stops the runner
+an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty (TMPDIR and the parent's
+XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
+OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, or a sandbox that cannot start stops the runner
 (exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
 """
-import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
+import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
@@ -55,6 +61,13 @@ RUNS = pathlib.Path.home() / "praex-release-check"
 DEFAULT_DATA = None  # the CLI's data folder without --home; None: $XDG_DATA_HOME/praex or ~/.local/share/praex
 XDG = {"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"}
 BWRAP = "bwrap"  # looked up on PATH when the sandbox is set up
+PASTA = "pasta"  # from passt; looked up on PATH when the sandbox is set up
+# pasta gives the sandbox a network namespace of its own with outbound connections only: no port forwarded in either
+# direction (TCP or UDP), and the host's loopback is not mapped to the gateway address, so nothing listening on the
+# host's 127.0.0.1 and no abstract unix socket of the host can be reached from inside. It still prints one line,
+# "Couldn't get any nameserver address", when the host's resolver is 127.0.0.53; DNS works through the resolver's
+# socket under /run/systemd/resolve, which the sandbox keeps.
+PASTA_ARGS = ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"]
 # The run's environment is built from this allowlist (plus LC_*, the four XDG folders without --home, and runner_vars),
 # never from the whole parent environment: the CLI hands its environment to every agent shell, where python3 can read it.
 PASS_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ"})
@@ -147,11 +160,16 @@ def runner_vars(home=None):
     return out
 
 
-def run_env(home=None):
+def run_env(home=None, sandbox=False):
     """The run's environment: PASS_ENV and LC_* from this process, the four XDG folders only when --home does not set
     them, then runner_vars(). Nothing else, so no key or token in the launching shell reaches the agent's shell.
+    With sandbox=True, TMPDIR and this process's XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME stay out too: they
+    point at folders the sandbox hides or makes read-only, so the CLI uses its defaults in the empty home folder.
+    XDG_DATA_HOME stays: the data folder is bound at its own path, and the CLI finds it through that variable.
     Raises ValueError, naming the variables only, if a credential-like name would get through."""
-    env = {k: v for k, v in os.environ.items() if k in PASS_ENV or k.startswith("LC_") or (home is None and k in XDG)}
+    drop = {"TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} if sandbox else set()
+    env = {k: v for k, v in os.environ.items()
+           if k not in drop and (k in PASS_ENV or k.startswith("LC_") or (home is None and k in XDG))}
     env.update(runner_vars(home))
     leaked = sorted(k for k in env if NEVER_ENV.search(k))
     if leaked:
@@ -189,15 +207,29 @@ class SandboxError(Exception):
     """The sandbox cannot be set up or started; the runner stops (exit 2) with this one line."""
 
 
+def _inside(path, roots):
+    return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+
 def sandbox_plan(bin, home=None):
     """What every sandboxed run mounts besides its own run folder:
-    {"bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for results.json)}.
-    ro: the folder holding the binary (and the folder of its target when it is a link). rw: DIR with --home, else the
-    CLI data folder. tmpfs: the home folder, /tmp, and without --home the data folder's memory/. null: without --home,
-    the data folder's mcp-auth.json when it exists (read as empty). No file is opened here. Raises SandboxError."""
+    {"pasta", "bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for
+    results.json)}.
+    ro: the folder holding the binary (and the folder of its target when it is a link; each may hold only the binary
+    and its link), and, with /run emptied, the host resolver's folder (/run/systemd/resolve, and the folder of
+    /etc/resolv.conf's target when that is under /run) so DNS still works. rw: DIR with --home, else the CLI data
+    folder. tmpfs: the home folder, /tmp, /var/tmp, /run (which holds /run/user/<uid> and /run/media/<user>), the user
+    runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and without --home the data folder's memory/. The runtime
+    folder holds the sockets of the session bus, the ssh and key agents and the user's service manager, any of which
+    could start a process outside the sandbox. null: without --home, the data folder's mcp-auth.json when it exists
+    (read as empty). No file is opened here. Raises SandboxError."""
     bwrap = shutil.which(BWRAP)
     if not bwrap:
         raise SandboxError(f"{BWRAP} (bubblewrap) was not found; install it, or pass --no-sandbox to run without the sandbox")
+    pasta = shutil.which(PASTA)
+    if not pasta:
+        raise SandboxError(f"{PASTA} (from passt) was not found; it gives each run an outbound-only network. Install it, "
+                           "or pass --no-sandbox to run without the sandbox")
     found = shutil.which(str(bin))
     if not found:
         raise SandboxError(f"no executable {bin}")
@@ -205,7 +237,19 @@ def sandbox_plan(bin, home=None):
     ro = sorted({str(exe.parent), str(exe.resolve().parent)})
     if str(user_home) in ro:
         raise SandboxError(f"{exe} sits directly in the home folder; the sandbox shows the binary's folder, so give it a folder of its own")
-    tmpfs, null, masked = [str(user_home), "/tmp"], [], []
+    for folder in ro:  # the sandbox shows these folders whole: nothing but the binary may be in them
+        other = sorted(set(os.listdir(folder)) - {exe.name, exe.resolve().name})
+        if other:
+            raise SandboxError(f"{folder} holds more than the binary ({', '.join(other[:3])}{', ...' if len(other) > 3 else ''}); "
+                               "the sandbox shows the binary's folder, so give it a folder of its own")
+    tmpfs, null, masked = [str(user_home), "/tmp", *(p for p in ("/var/tmp", "/run") if os.path.isdir(p))], [], []
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if os.path.isdir(runtime) and not _inside(runtime, tmpfs):
+        tmpfs.append(runtime)
+    if "/run" in tmpfs:
+        conf = pathlib.Path("/etc/resolv.conf").resolve()
+        keep = {"/run/systemd/resolve", *([str(conf.parent)] if _inside(str(conf), ["/run"]) else [])}
+        ro += sorted(p for p in keep if os.path.isdir(p) and p not in ro)
     if home is not None:
         rw = [str(home)]
     else:
@@ -218,23 +262,25 @@ def sandbox_plan(bin, home=None):
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
-    return dict(bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
+    return dict(pasta=pasta, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
 
 
-def sandbox_argv(plan, folder, argv, null_fds):
-    """bwrap around argv: new namespaces with the network shared, / read-only, a fresh /dev and /proc, then the plan's
+def sandbox_argv(plan, folder, argv, empty=None):
+    """pasta around bwrap around argv. pasta: a network namespace of its own, outbound only (PASTA_ARGS). bwrap: new
+    namespaces, keeping pasta's network, this user's uid and gid, / read-only, a fresh /dev and /proc, then the plan's
     mounts and the run folder (read-write), parents before children so a bind inside the home folder lands on the
-    empty tmpfs. Each masked file becomes an empty read-only file read from one of `null_fds` (open on /dev/null; a
-    bind of /dev/null itself is mounted nodev by bwrap and reads "Permission denied", not empty). No value from the
-    environment goes into argv: bwrap hands the subprocess's env (run_env) on unchanged."""
-    if len(null_fds) != len(plan["null"]):
-        raise ValueError("one /dev/null descriptor per masked file")
+    empty tmpfs. Each masked file becomes a read-only bind of `empty`, an empty file (a bind of /dev/null is mounted
+    nodev by bwrap and reads "Permission denied"; pasta closes inherited descriptors, so --ro-bind-data cannot be
+    used). No value from the environment goes into argv: pasta and bwrap hand the subprocess's env (run_env) on."""
+    if plan["null"] and empty is None:
+        raise ValueError("the masked files need an empty file to bind")
     ops = [*((p, ["--tmpfs", p]) for p in plan["tmpfs"]), *((p, ["--ro-bind", p, p]) for p in plan["ro"]),
            *((p, ["--bind", p, p]) for p in [*plan["rw"], str(folder)]),
-           *((p, ["--ro-bind-data", str(fd), p]) for p, fd in zip(plan["null"], null_fds))]
+           *((p, ["--ro-bind", str(empty), p]) for p in plan["null"])]
     order = sorted(range(len(ops)), key=lambda i: (len(pathlib.PurePosixPath(ops[i][0]).parts), i))
-    out = [plan["bwrap"], "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
-           "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    out = [plan["pasta"], *PASTA_ARGS, "--",
+           plan["bwrap"], "--unshare-all", "--unshare-user", "--share-net", "--uid", str(os.getuid()), "--gid", str(os.getgid()),
+           "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     for i in order:
         out += ops[i][1]
     return out + ["--chdir", str(folder), "--", *argv]
@@ -242,26 +288,31 @@ def sandbox_argv(plan, folder, argv, null_fds):
 
 @contextlib.contextmanager
 def sandboxed(plan, folder, argv):
-    """(the bwrap argv, the descriptors to hand it): one /dev/null descriptor per masked file, closed afterwards."""
-    fds = [os.open(os.devnull, os.O_RDONLY) for _ in plan["null"]]
+    """The sandbox argv around argv. When files are masked, one empty read-only file is made for them (in the
+    runner's temp folder) and removed afterwards."""
+    empty = None
+    if plan["null"]:
+        fd, empty = tempfile.mkstemp(prefix="praex-eval-empty-")
+        os.close(fd)
+        os.chmod(empty, 0o444)
     try:
-        yield sandbox_argv(plan, folder, argv, fds), tuple(fds)
+        yield sandbox_argv(plan, folder, argv, empty)
     finally:
-        for fd in fds:
-            os.close(fd)
+        if empty:
+            os.unlink(empty)
 
 
 def sandbox_probe(plan, folder, env):
-    """Start the sandbox once, around `test -x <binary>`, before any model run. Raises SandboxError with bwrap's first
-    line when it cannot start."""
+    """Start the sandbox once, around `test -x <binary>`, before any model run. Raises SandboxError with the last line
+    pasta or bwrap printed when it cannot start."""
     try:
-        with sandboxed(plan, folder, [shutil.which("test") or "/usr/bin/test", "-x", plan["bin"]]) as (cmd, fds):
-            p = subprocess.run(cmd, env=env, pass_fds=fds, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        with sandboxed(plan, folder, [shutil.which("test") or "/usr/bin/test", "-x", plan["bin"]]) as cmd:
+            p = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SandboxError(f"the sandbox could not start: {type(e).__name__}: {e}")
     if p.returncode != 0:
-        lines = p.stderr.strip().splitlines()
-        raise SandboxError("the sandbox could not start: " + (lines[0] if lines else f"{plan['bin']} is not executable inside it"))
+        lines = [x for x in p.stderr.strip().splitlines() if x.strip()]
+        raise SandboxError("the sandbox could not start: " + (lines[-1] if lines else f"{plan['bin']} is not executable inside it"))
 
 
 def setup(name, task, attempt):
@@ -305,6 +356,16 @@ def start_ctx(name, task, folder):
                 start=eval_checks.head_commit(folder), after_commit=after_commit_files(task))
 
 
+def _copy(src, dst):
+    """Copy the run's output pipe into its log as it comes."""
+    try:
+        for chunk in iter(lambda: src.read1(65536), b""):
+            dst.write(chunk)
+            dst.flush()
+    except (OSError, ValueError):  # the pipe or the log was closed under it: the run is over
+        pass
+
+
 def one(name, task, attempt, args, out):
     home = getattr(args, "home", None)
     plan = getattr(args, "sandbox", None)  # sandbox_plan(), or None: no sandbox
@@ -315,10 +376,14 @@ def one(name, task, attempt, args, out):
     log = out / f"{name}-t{attempt}.jsonl"
     t0 = time.time()
     timed_out = False
-    # the sandbox (bwrap --die-with-parent) goes down with its process group
-    with log.open("wb") as fh, (sandboxed(plan, folder, argv) if plan else contextlib.nullcontext((argv, ()))) as (cmd, fds):
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=run_env(home), cwd=folder,
-                             start_new_session=True, pass_fds=fds)
+    # the sandbox goes down with its process group: pasta leads it, and bwrap (--die-with-parent) follows pasta.
+    # The run writes into a pipe that a thread copies into the log: with SELinux enforcing, pasta's policy turns a
+    # file in the home folder (where the logs go) into /dev/null when it is handed over as the run's output.
+    with log.open("wb") as fh, (sandboxed(plan, folder, argv) if plan else contextlib.nullcontext(argv)) as cmd:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=run_env(home, sandbox=bool(plan)), cwd=folder, start_new_session=True)
+        relay = threading.Thread(target=_copy, args=(p.stdout, fh), daemon=True)
+        relay.start()
         try:
             code = p.wait(timeout=args.timeout)
         except subprocess.TimeoutExpired:
@@ -330,7 +395,10 @@ def one(name, task, attempt, args, out):
                 except ProcessLookupError:
                     pass
                 p.wait()
-    secs = round(time.time() - t0)
+            relay.join(timeout=30)  # the pipe ends when the last process in the sandbox has gone
+            p.stdout.close()
+    t_end = time.time()
+    secs = round(t_end - t0)
     left = eval_checks.untracked_after(folder, start["before"])  # taken before any check runs
     events = eval_checks.load_events(log)
     ctx = dict(start, new_untracked=left, timed_out=timed_out, exit=code)
@@ -338,7 +406,8 @@ def one(name, task, attempt, args, out):
     checks = eval_checks.score(task, folder, events, ctx, errors=errors)
     passed = all(checks[c] for c, spec in task["checks"].items() if spec.get("gate"))
     result = dict(task=name, attempt=attempt, passed=passed, checks=checks, errors=errors, exit=code, timed_out=timed_out,
-                  crashed=code != 0 and not timed_out, seconds=secs, longest_silence=eval_checks.longest_silence(events), left=sorted(left),
+                  crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
+                  longest_silence=eval_checks.longest_silence(events, start=t0 * 1000, end=t_end * 1000),
                   final_chars=len(eval_checks.final_text(events)), home=str(home) if home is not None else "default",
                   memory_index_bytes=memory, sandbox=bool(plan), folder=str(folder), log=str(log))
     if passed and not args.keep:
@@ -346,15 +415,24 @@ def one(name, task, attempt, args, out):
     return result
 
 
-def gate_failures(specs, results, thresholds, tries):
-    """One line per gated check that passed fewer times than its minimum (or has no minimum for this many tries), and
-    one per task in the thresholds file that was not run (top-level keys starting with "_" are notes, not tasks)."""
-    fails = [f"{name}: not run; the gate needs every task in the thresholds file"
-             for name in thresholds if not name.startswith("_") and name not in results]
+def gate_failures(specs, results, thresholds, tries, run=None):
+    """One line per gated check that passed fewer times than its minimum (or has no minimum for this many tries), one
+    per task in the thresholds file that was not run (top-level keys starting with "_" are notes, not tasks), and one
+    per task whose number of recorded runs is not `tries`. run: the results' {"model", "sandbox"}; each must equal the
+    thresholds' "_baseline" value (when it has one), since another model or no sandbox measures something else."""
+    base = thresholds.get("_baseline") or {}
+    fails = [f"{field}: the results are for {run.get(field, 'not recorded')!r}, the thresholds were measured with {base[field]!r}"
+             for field in ("model", "sandbox") if run is not None and field in base and run.get(field, "not recorded") != base[field]]
+    fails += [f"{name}: not run; the gate needs every task in the thresholds file"
+              for name in thresholds if not name.startswith("_") and name not in results]
     for name, task in specs.items():
         t = thresholds.get(name) or {}
         if t and t.get("tries") != tries:
             fails.append(f"{name}: the thresholds are for {t.get('tries', 'an unstated number of')} tries, this run had {tries}")
+            continue
+        recorded = len(results[name].get("runs") or [])
+        if recorded != tries:
+            fails.append(f"{name}: {recorded} of {tries} runs recorded")
             continue
         mins = t.get("min") or {}
         for check, spec in task["checks"].items():
@@ -368,15 +446,41 @@ def gate_failures(specs, results, thresholds, tries):
     return fails
 
 
-def gate(specs, results, tries, path):
+def gate(specs, results, tries, path, run=None):
     """Print one GATE FAIL line per failure and exit 1, or print GATE PASS."""
     path = pathlib.Path(path)
-    fails = gate_failures(specs, results, json.loads(path.read_text()), tries) if path.is_file() else [f"no thresholds file at {path}"]
+    fails = gate_failures(specs, results, json.loads(path.read_text()), tries, run) if path.is_file() else [f"no thresholds file at {path}"]
     for f in fails:
         print(f"GATE FAIL  {f}")
     if fails:
         sys.exit(1)
     print("GATE PASS")
+
+
+def _count(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def load_results(path, specs):
+    """A finished results.json, checked enough to gate. Raises ValueError with one line when it is not."""
+    try:
+        done = json.loads(pathlib.Path(path).read_text())
+    except OSError as e:
+        raise ValueError(f"cannot read it ({e.strerror or type(e).__name__})")
+    except ValueError as e:  # not JSON, or not UTF-8
+        raise ValueError(f"not JSON ({e})")
+    if not isinstance(done, dict) or not isinstance(done.get("tasks"), dict) or not _count(done.get("tries")):
+        raise ValueError('not an eval results file: it needs "tries" (a number) and "tasks" (an object)')
+    unknown = sorted(set(done["tasks"]) - set(specs))
+    if unknown:
+        raise ValueError(f"tasks with no task folder: {', '.join(unknown)}")
+    for name, t in done["tasks"].items():
+        if not isinstance(t, dict) or not isinstance(t.get("runs"), list) or not isinstance(t.get("passes"), dict):
+            raise ValueError(f'task {name} needs "runs" (a list) and "passes" (an object)')
+        missing = [c for c in specs[name]["checks"] if not _count(t["passes"].get(c))]
+        if missing:
+            raise ValueError(f"task {name} has no pass count for {', '.join(missing)}")
+    return done
 
 
 def main():
@@ -392,13 +496,15 @@ def main():
     if args.results:
         if not args.gate:
             ap.error("--results needs --gate")
-        done = json.loads(pathlib.Path(args.results).expanduser().read_text())
         specs = load_tasks(None)
-        unknown = sorted(set(done["tasks"]) - set(specs))
-        if unknown:
-            sys.exit(f"{args.results} has tasks with no task folder: {', '.join(unknown)}")
-        print(f"gating {args.results}: {done.get('bin')}, {done['tries']} tries, sandbox {done.get('sandbox', 'not recorded')}")
-        gate({n: specs[n] for n in done["tasks"]}, done["tasks"], done["tries"], args.thresholds)
+        try:
+            done = load_results(pathlib.Path(args.results).expanduser(), specs)
+        except ValueError as e:
+            print(f"--results {args.results}: {e}", file=sys.stderr)
+            sys.exit(2)
+        print(f"gating {args.results}: {done.get('bin')}, {done.get('model')}, {done['tries']} tries, "
+              f"sandbox {done.get('sandbox', 'not recorded')}")
+        gate({n: specs[n] for n in done["tasks"]}, done["tasks"], done["tries"], args.thresholds, run=done)
         return
     specs = load_tasks(args.only)
     if args.home:
@@ -417,18 +523,19 @@ def main():
     if memory_index_bytes(args.home) and not (args.sandbox and args.home is None):
         print(f"WARNING: the memory index {memory_index(args.home)} is not empty ({memory_index_bytes(args.home)} bytes); "
               "the CLI puts it into every run's system prompt" + ("" if args.home else ". Use --home DIR to start empty."), flush=True)
-    env_names = sorted(run_env(args.home))  # raises before any run if a credential-like name would get through
+    env_names = sorted(run_env(args.home, sandbox=bool(args.sandbox)))  # raises before any run if a credential-like name would get through
     print(f"run environment: {', '.join(env_names)} (an allowlist; nothing else from this shell)", flush=True)
     out = pathlib.Path(args.out or (RUNS / time.strftime("eval-out-%Y%m%d-%H%M%S")))
     out.mkdir(parents=True, exist_ok=True)
     masked = args.sandbox["masked"] if args.sandbox else []
     if args.sandbox:
         try:
-            sandbox_probe(args.sandbox, out, run_env(args.home))
+            sandbox_probe(args.sandbox, out, run_env(args.home, sandbox=True))
         except SandboxError as e:
             print(f"sandbox: {e}", file=sys.stderr)
             sys.exit(2)
-        print("sandbox: on (bwrap): home folder and /tmp empty, config, state and cache fresh; masked in the CLI data folder: "
+        print("sandbox: on (pasta + bwrap): outbound-only network; home folder, /tmp, /var/tmp, /run and the user runtime "
+              "folder empty; config, state and cache fresh; masked in the CLI data folder: "
               f"{', '.join(masked) or 'nothing'}", flush=True)
     else:
         print("sandbox: OFF (--no-sandbox): the runs can read every file this user can", flush=True)
@@ -451,7 +558,7 @@ def main():
         print()
     print(f"logs and results: {out}")
     if args.gate:
-        gate(specs, tasks, args.tries, args.thresholds)
+        gate(specs, tasks, args.tries, args.thresholds, run=dict(model=args.model, sandbox=bool(args.sandbox)))
 
 
 if __name__ == "__main__":

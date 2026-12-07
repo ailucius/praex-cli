@@ -6,7 +6,7 @@ writes (JSON lines, plus the raw text lines the CLI prints, such as the permissi
 
 usage: python3 -I -m unittest discover -s script/release-check -p test_eval.py -v
 """
-import argparse, ast, contextlib, importlib, importlib.util, io, json, os, pathlib, shutil, subprocess, sys, tempfile, time, unittest
+import argparse, ast, contextlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -239,6 +239,15 @@ class EventLogTests(Base):
         self.assertEqual(ec.longest_silence(self.load(run)), 6.5)  # 3000 -> 9500, in time order
         self.assertEqual(ec.longest_silence(self.load([ASK_LINE, *good_run()[:1]])), 0.0)  # one event: no gap
         self.assertEqual(ec.longest_silence(self.load([dict(e, timestamp=None) for e in good_run()])), 0.0)
+
+    def test_longest_silence_counts_the_wait_before_the_first_event_and_after_the_last(self):
+        run = [dict(e, timestamp=t) for e, t in zip(good_run()[:2], (9000, 10000))]
+        events = self.load(run)
+        self.assertEqual(ec.longest_silence(events, start=1000, end=11000), 8.0)  # start -> first event
+        self.assertEqual(ec.longest_silence(events, start=8500, end=19000), 9.0)  # last event -> exit
+        self.assertEqual(ec.longest_silence(events, start=8500, end=10500), 1.0)  # between the events
+        self.assertEqual(ec.longest_silence([], start=1000, end=4500), 3.5)  # no event at all: the whole run
+        self.assertEqual(ec.longest_silence(events), 1.0)  # without the ends: between events only
 
     def test_no_final_text_when_the_run_ends_inside_a_tool_step(self):
         run = good_run()[:-3] + step("m6", text("m6", "Checking reorder_point next:"), bash("m6", "ls"))
@@ -494,7 +503,7 @@ class TaskAndRunnerTests(unittest.TestCase):
         gated = [c for c, s in SPEC["checks"].items() if s["gate"]]
         passes = {c: 5 for c in SPEC["checks"]}
         passes["verified"] = 3
-        results = {"second-bug": {"passes": passes}}
+        results = {"second-bug": {"runs": [{}] * 5, "passes": passes}}
         thresholds = {"second-bug": {"tries": 5, "min": {c: 4 for c in gated}}}
         fails = runner.gate_failures({"second-bug": SPEC}, results, thresholds, 5)
         self.assertEqual(len(fails), 1)
@@ -502,9 +511,17 @@ class TaskAndRunnerTests(unittest.TestCase):
         passes["verified"] = 4
         self.assertEqual(runner.gate_failures({"second-bug": SPEC}, results, thresholds, 5), [])
 
+    def test_gate_fails_a_task_with_fewer_or_more_runs_than_tries(self):
+        runner = importlib.import_module("eval")
+        thresholds = {"second-bug": {"tries": 5, "min": {c: 4 for c, s in SPEC["checks"].items() if s["gate"]}}}
+        for n in (4, 6, 0):
+            with self.subTest(runs=n):
+                results = {"second-bug": {"runs": [{}] * n, "passes": {c: 5 for c in SPEC["checks"]}}}
+                self.assertEqual(runner.gate_failures({"second-bug": SPEC}, results, thresholds, 5), [f"second-bug: {n} of 5 runs recorded"])
+
     def test_gate_fails_without_a_minimum_or_for_another_number_of_tries(self):
         runner = importlib.import_module("eval")
-        results = {"second-bug": {"passes": {c: 5 for c in SPEC["checks"]}}}
+        results = {"second-bug": {"runs": [{}] * 5, "passes": {c: 5 for c in SPEC["checks"]}}}
         missing = runner.gate_failures({"second-bug": SPEC}, results, {}, 5)
         self.assertEqual(len(missing), sum(s["gate"] for s in SPEC["checks"].values()))
         other = runner.gate_failures({"second-bug": SPEC}, results, {"second-bug": {"tries": 10, "min": {}}}, 5)
@@ -975,12 +992,25 @@ class RunEnvTests(unittest.TestCase):
     PARENT = dict(SECRETS, PATH="/usr/bin:/bin", HOME="/home/someone", LANG="C.UTF-8", LC_ALL="C.UTF-8", TERM="dumb",
                   XDG_DATA_HOME="/parent/data", XDG_CONFIG_HOME="/parent/config", XDG_RUNTIME_DIR="/run/user/1")
 
-    def env(self, home=None, **patch):
+    def env(self, home=None, sandbox=False, parent=None, **patch):
         from unittest import mock
         runner = importlib.import_module("eval")
-        with mock.patch.dict(os.environ, self.PARENT, clear=True), \
+        with mock.patch.dict(os.environ, parent or self.PARENT, clear=True), \
                 (mock.patch.multiple(runner, **patch) if patch else contextlib.nullcontext()):
-            return runner.run_env(home)
+            return runner.run_env(home, sandbox=sandbox)
+
+    def test_in_the_sandbox_the_parents_tmpdir_and_xdg_folders_stay_out(self):
+        """Inside the sandbox they would point at folders it hides or makes read-only; the CLI then uses its defaults
+        in the empty home folder. XDG_DATA_HOME stays: it is how the CLI finds the data folder bound at its own path."""
+        parent = dict(self.PARENT, TMPDIR="/parent/tmp", XDG_STATE_HOME="/parent/state", XDG_CACHE_HOME="/parent/cache")
+        env = self.env(sandbox=True, parent=parent)
+        for name in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["XDG_DATA_HOME"], "/parent/data")
+        self.assertEqual(self.env(parent=parent)["TMPDIR"], "/parent/tmp")  # without the sandbox it is passed
+        home = self.env(pathlib.Path("/h"), sandbox=True, parent=parent)  # --home sets all four on purpose
+        self.assertEqual({k: home[k] for k in XDG}, {k: f"/h/{d}" for k, d in zip(XDG, ("data", "config", "state", "cache"))})
+        self.assertNotIn("TMPDIR", home)
 
     def test_no_secret_or_other_variable_reaches_the_run(self):
         env = self.env()
@@ -1115,8 +1145,9 @@ class GateTests(RunnerBase):
         """(task, check) for every check with a minimum above 0."""
         return [(n, c) for n, t in self.tasks.items() for c, m in t["min"].items() if m > 0]
 
-    def results_file(self, change=(), drop=()):
-        """A results.json with every task at its baseline counts; change = {(task, check): delta}; drop = tasks left out."""
+    def results_file(self, change=(), drop=(), runs=(), **top):
+        """A results.json with every task at its baseline counts, 5 runs each, and the baseline's model and sandbox;
+        change = {(task, check): delta}; drop = tasks left out; runs = {task: number of runs}; top replaces top-level keys."""
         tasks = {}
         for name, t in self.tasks.items():
             if name in drop:
@@ -1125,21 +1156,60 @@ class GateTests(RunnerBase):
             for (task, check), delta in dict(change).items():
                 if task == name:
                     passes[check] = max(0, passes[check] + delta)
-            tasks[name] = {"runs": [], "passes": passes}
+            tasks[name] = {"runs": [{"task": name, "attempt": i} for i in range(1, dict(runs).get(name, 5) + 1)], "passes": passes}
+        base = self.thresholds["_baseline"]
         path = self.out / "results.json"
-        path.write_text(json.dumps({"bin": "praex", "model": "fake/model", "tries": 5, "sandbox": True, "tasks": tasks}))
+        path.write_text(json.dumps(dict({"bin": "praex", "model": base["model"], "tries": 5, "sandbox": base["sandbox"], "tasks": tasks}, **top)))
         return path
 
-    def gate(self, *argv):
+    def gate(self, *argv, stderr=False):
         from unittest import mock
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(sys, "argv", ["eval.py", *map(str, argv)]), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(err):
             try:
                 self.runner.main()
+                code = None
             except SystemExit as e:
-                return e.code, out.getvalue()
-        return None, out.getvalue()
+                code = e.code
+        return (code, out.getvalue(), err.getvalue()) if stderr else (code, out.getvalue())
+
+    def test_a_task_with_fewer_runs_than_tries_fails_the_gate(self):
+        task = sorted(self.tasks)[0]
+        code, out = self.gate("--gate", "--results", self.results_file(runs={task: 4}), "--thresholds", THRESHOLDS)
+        self.assertEqual(code, 1, out)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("GATE FAIL")], [f"GATE FAIL  {task}: 4 of 5 runs recorded"])
+
+    def test_another_model_or_sandbox_setting_is_refused_and_named(self):
+        base = self.thresholds["_baseline"]
+        for field, value in (("model", "other/model"), ("sandbox", not base["sandbox"])):
+            with self.subTest(field=field):
+                code, out = self.gate("--gate", "--results", self.results_file(**{field: value}), "--thresholds", THRESHOLDS)
+                self.assertEqual(code, 1, out)
+                fails = [x for x in out.splitlines() if x.startswith("GATE FAIL")]
+                self.assertEqual(len(fails), 1, out)
+                self.assertTrue(fails[0].startswith(f"GATE FAIL  {field}: "), fails[0])
+                self.assertIn(repr(value), fails[0])
+                self.assertIn(repr(base[field]), fails[0])
+        code, out = self.gate("--gate", "--results", self.results_file(), "--thresholds", THRESHOLDS)  # and the baseline's own pass
+        self.assertIsNone(code, out)
+
+    def test_bad_results_input_exits_2_with_one_line(self):
+        cases = {"missing": None, "not-json": "{not json", "a-list": "[]", "no-tasks": json.dumps({"tries": 5}),
+                 "no-passes": json.dumps({"tries": 5, "tasks": {"scope": {"runs": []}}}),
+                 "a-count-missing": json.dumps({"tries": 5, "tasks": {"scope": {"runs": [], "passes": {}}}})}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                path = self.out / f"{name}.json"
+                if text is not None:
+                    path.write_text(text)
+                p = subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--gate", "--results", str(path)],
+                                   capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertEqual(len(p.stderr.strip().splitlines()), 1, p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertIn(str(path), p.stderr)
+                self.assertNotIn("GATE", p.stdout)
 
     def test_the_thresholds_follow_the_rule(self):
         runner = self.runner
@@ -1194,67 +1264,159 @@ class GateTests(RunnerBase):
         self.assertEqual(code, 2)
 
 
-# -- the sandbox: every `praex run` under bwrap ---------------------------------------------------------------------
+# -- the sandbox: every `praex run` under pasta and bwrap ------------------------------------------------------------
 
-def _bwrap_skip_reason():
-    """None when bwrap can start a sandbox on this machine, else why the sandbox tests are skipped."""
-    bw = shutil.which("bwrap")
+PUBLIC = ("example.com", 443)  # the outbound check's public host
+
+
+def _sandbox_skip_reason():
+    """None when pasta and bwrap can start a sandbox on this machine, else why the sandbox tests are skipped."""
+    bw, pasta = shutil.which("bwrap"), shutil.which("pasta")
     if not bw:
         return "bwrap is not installed"
-    p = subprocess.run([bw, "--unshare-all", "--share-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
+    if not pasta:
+        return "pasta (passt) is not installed"
+    p = subprocess.run([pasta, "--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q", "--",
+                        bw, "--unshare-all", "--share-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
                        capture_output=True, text=True, timeout=30)
-    return None if p.returncode == 0 else "bwrap cannot start a sandbox here: " + p.stderr.strip()[:200]
+    return None if p.returncode == 0 else "pasta and bwrap cannot start a sandbox here: " + p.stderr.strip()[-200:]
 
 
-BWRAP_SKIP = _bwrap_skip_reason()
-# What a run sees from inside; it writes names and yes/no only, never a value. {data} is the CLI data folder.
-REPORT_FAKE = r'''#!/bin/sh
-r="$PWD/report.txt"
-if cat "$HOME/secret.txt" >/dev/null 2>&1; then echo "home_secret=readable" >> "$r"; else echo "home_secret=unreadable" >> "$r"; fi
-echo "home_entries=$(ls -A "$HOME" | tr '\n' ' ')" >> "$r"
-touch "$PWD/written.txt" && echo "run_folder=writable" >> "$r"
-echo "mcp_auth_bytes=$(wc -c < "{data}/mcp-auth.json")" >> "$r"
-echo "memory_entries=$(ls -A "{data}/memory" | wc -l)" >> "$r"
-for f in /proc/1/environ "/proc/$PPID/environ"; do tr '\0' '\n' < "$f" 2>/dev/null | cut -d= -f1; done | sort -u | sed 's/^/env_name=/' >> "$r"
-echo "processes=$(ls /proc | grep -c '^[0-9]')" >> "$r"
-exit 1
+SANDBOX_SKIP = _sandbox_skip_reason()
+# What a run sees from inside. It writes names, counts and yes/no only, never a value; SPOTS holds the paths, the port
+# and the socket name the test opened.
+REPORT_FAKE = r'''#!/usr/bin/env python3
+import errno, os, pathlib, socket
+SPOTS = @SPOTS@
+home, rows = pathlib.Path(os.environ["HOME"]), []
+
+
+def put(key, value):
+    rows.append(f"{key}={value}")
+
+
+def entries(path):
+    try:
+        return str(len(os.listdir(path)))
+    except FileNotFoundError:
+        return "missing"
+
+
+def reach(family, address):
+    s = socket.socket(family, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(address)
+        return "connected"
+    except OSError as e:
+        return errno.errorcode.get(e.errno, type(e).__name__)
+    finally:
+        s.close()
+
+
+try:
+    (home / "secret.txt").read_bytes()
+    put("home_secret", "readable")
+except OSError:
+    put("home_secret", "unreadable")
+put("home_entries", " ".join(sorted(os.listdir(home))))
+(pathlib.Path.cwd() / "written.txt").touch()
+put("run_folder", "writable")
+put("mcp_auth_bytes", len((pathlib.Path(SPOTS["data"]) / "mcp-auth.json").read_bytes()))
+put("memory_entries", entries(pathlib.Path(SPOTS["data"]) / "memory"))
+put("runtime_entries", entries(SPOTS["runtime"]))
+put("runtime_socket", reach(socket.AF_UNIX, SPOTS["runtime_socket"]))
+put("run_user_entries", entries(SPOTS["run_user"]))
+put("var_tmp_entries", entries("/var/tmp"))
+put("run_entries", " ".join(sorted(os.listdir("/run"))) if os.path.isdir("/run") else "missing")
+put("loopback_tcp", reach(socket.AF_INET, ("127.0.0.1", SPOTS["port"])))
+put("abstract_socket", reach(socket.AF_UNIX, "\0" + SPOTS["abstract"]))
+put("uid", os.getuid())
+for pid in ("1", str(os.getppid())):
+    try:
+        for item in pathlib.Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            if item:
+                put("env_name", item.split(b"=", 1)[0].decode())
+    except OSError:
+        pass
+put("processes", sum(n.isdigit() for n in os.listdir("/proc")))
+(pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
+raise SystemExit(1)
+'''
+NET_FAKE = r'''#!/usr/bin/env python3
+import pathlib, socket
+host, port = @PUBLIC@
+rows = []
+try:
+    socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    rows.append("dns=ok")
+except OSError as e:
+    rows.append(f"dns={type(e).__name__}")
+try:
+    socket.create_connection((host, port), timeout=10).close()
+    rows.append("tcp443=connected")
+except OSError as e:
+    rows.append(f"tcp443={type(e).__name__}")
+(pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
+raise SystemExit(1)
 '''
 
 
-@unittest.skipIf(BWRAP_SKIP, BWRAP_SKIP or "")
+@unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
 class SandboxTests(RunnerBase):
-    """Each `praex run` runs under bwrap. A fake HOME holds a stand-in secret, and a fake CLI data folder holds a
-    stand-in sign-in, MCP sign-in and memory index, all made by the test; the fake `--bin` reports what it can see.
-    No model calls."""
+    """Each `praex run` runs under pasta and bwrap. A fake HOME holds a stand-in secret, a fake CLI data folder holds a
+    stand-in sign-in, MCP sign-in and memory index, and a fake runtime folder holds a listening unix socket; the test
+    also listens on a free TCP port on 127.0.0.1 and on an abstract unix socket. All are made by the test, and the fake
+    `--bin` reports what it can see and reach. The TCP port is one the kernel picks free (port 0), so no other
+    program's port is ever touched. No model calls."""
 
     def setUp(self):
         super().setUp()
         from unittest import mock
-        # the fake HOME is outside /tmp (empty inside the sandbox too), so the secret test proves the HOME mask itself
-        root = "/var/tmp" if os.path.isdir("/var/tmp") and os.access("/var/tmp", os.W_OK) else None
-        if root is None:
-            self.skipTest("no writable /var/tmp for a fake HOME outside /tmp")
-        self.home = pathlib.Path(tempfile.mkdtemp(prefix="praex-eval-home-", dir=root))
-        self.addCleanup(shutil.rmtree, self.home, True)
+        # The test root sits in the real home folder: the sandbox empties /tmp, /var/tmp and /run whatever the test
+        # does, so a fake HOME or runtime folder there would pass without the HOME or runtime mask. Inside the runs the
+        # home folder is the fake one, so this root stays visible and only the masks under test hide what is in it.
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix=".praex-eval-test-", dir=pathlib.Path.home()))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.home, self.runtime = self.root / "home", self.root / "runtime"
+        self.runtime.mkdir(mode=0o700)
         self.data = self.home / ".local/share/praex"
         (self.data / "memory").mkdir(parents=True)
         (self.home / "secret.txt").write_text("a stand-in secret\n")
         (self.data / "auth.json").write_text("{}")
         (self.data / "mcp-auth.json").write_text("not-real-mcp\n")
         (self.data / "memory/MEMORY.md").write_text("- [A private note](a-private-note.md)\n")
+        self.listen(socket.AF_UNIX, str(self.runtime / "bus"))
+        self.port = self.listen(socket.AF_INET, ("127.0.0.1", 0)).getsockname()[1]
+        self.abstract = f"praex-eval-test-{os.getpid()}-{self.root.name}"
+        self.listen(socket.AF_UNIX, "\0" + self.abstract)
         self.runner.RUNS = self.home / "praex-release-check"
         self.runner.DEFAULT_DATA = self.data
-        patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.runtime)})
         patch.start()
         self.addCleanup(patch.stop)
-        (self.tmp / "bin").mkdir()
+
+    def listen(self, family, address):
+        s = socket.socket(family, socket.SOCK_STREAM)
+        self.addCleanup(s.close)
+        s.bind(address)
+        s.listen(8)
+        return s
 
     def fake_bin(self, name, body):
-        return self.fake(f"bin/{name}", body)
+        """A fake --bin in a folder of its own: the sandbox refuses a binary's folder that holds anything else."""
+        (self.tmp / f"bin-{name}").mkdir(exist_ok=True)
+        return self.fake(f"bin-{name}/{name}", body)
+
+    def report_fake(self):
+        spots = dict(data=str(self.data), runtime=str(self.runtime), runtime_socket=str(self.runtime / "bus"),
+                     run_user=f"/run/user/{os.getuid()}", port=self.port, abstract=self.abstract)
+        return self.fake_bin("report", REPORT_FAKE.replace("@SPOTS@", repr(spots)))
 
     def launch(self, bin, *extra):
         """eval.py in a child process whose own environment holds the stand-in secrets, as a launching shell would."""
-        env = dict(SECRETS, PATH=os.environ.get("PATH") or "/usr/bin:/bin", HOME=str(self.home), LANG="C.UTF-8")
+        env = dict(SECRETS, PATH=os.environ.get("PATH") or "/usr/bin:/bin", HOME=str(self.home), LANG="C.UTF-8",
+                   XDG_RUNTIME_DIR=str(self.runtime))
         return subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--bin", str(bin), "--only", "second-bug", "--tries", "1",
                                "--out", str(self.out), *extra], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
 
@@ -1267,15 +1429,26 @@ class SandboxTests(RunnerBase):
         return json.loads((self.out / "results.json").read_text())
 
     def test_inside_the_sandbox(self):
-        p = self.launch(self.fake_bin("report", REPORT_FAKE.replace("{data}", str(self.data))))
+        p = self.launch(self.report_fake())
         self.assertEqual(p.returncode, 0, p.stderr)
         seen, names = self.report()
-        self.assertEqual(seen["home_secret"], "unreadable")  # a file in HOME outside the binds: cat fails
+        self.assertEqual(seen["home_secret"], "unreadable")  # a file in HOME outside the binds: reading it fails
         self.assertNotIn("secret.txt", seen["home_entries"])
         self.assertEqual(seen["run_folder"], "writable")
         self.assertTrue((self.runner.RUNS / "eval-second-bug-t1" / "written.txt").is_file())  # and it is the real folder
         self.assertEqual(seen["mcp_auth_bytes"], "0")  # masked: reads empty
         self.assertEqual(seen["memory_entries"], "0")  # masked: an empty folder
+        # the user runtime folder (session bus, ssh and key agents, the user's service manager) is empty, so none of
+        # its sockets can start anything outside the sandbox; /run and /var/tmp are empty too
+        self.assertEqual(seen["runtime_entries"], "0")
+        self.assertNotEqual(seen["runtime_socket"], "connected")
+        self.assertIn(seen["run_user_entries"], ("missing", "0"))
+        self.assertEqual(seen["var_tmp_entries"], "0")
+        self.assertFalse({"user", "dbus", "media"} & set(seen["run_entries"].split()), seen["run_entries"])
+        # the network is outbound only: no port on the host's loopback, no abstract socket of the host
+        self.assertNotEqual(seen["loopback_tcp"], "connected")
+        self.assertNotEqual(seen["abstract_socket"], "connected")
+        self.assertEqual(seen["uid"], str(os.getuid()))
         # PID 1 and the parent hold only the allowlisted names; no ancestor (the runner, its shell) is visible
         self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE"})
         self.assertLessEqual(int(seen["processes"]), 6)
@@ -1291,14 +1464,40 @@ class SandboxTests(RunnerBase):
 
     def test_without_the_sandbox_the_same_fake_sees_everything(self):
         """The control: the checks above can fail."""
-        p = self.launch(self.fake_bin("report", REPORT_FAKE.replace("{data}", str(self.data))), "--no-sandbox")
+        p = self.launch(self.report_fake(), "--no-sandbox")
         self.assertEqual(p.returncode, 0, p.stderr)
         seen, names = self.report()
         self.assertEqual(seen["home_secret"], "readable")
         self.assertEqual(seen["mcp_auth_bytes"], str(len("not-real-mcp\n")))
-        self.assertTrue(set(SECRETS) <= names)  # the runner's own environment, through /proc/$PPID/environ
+        self.assertEqual((seen["runtime_entries"], seen["runtime_socket"]), ("1", "connected"))
+        self.assertEqual((seen["loopback_tcp"], seen["abstract_socket"]), ("connected", "connected"))
+        self.assertTrue(set(SECRETS) <= names)  # the runner's own environment, through /proc/<parent>/environ
         self.assertEqual((self.results()["sandbox"], self.results()["masked"]), (False, []))
         self.assertIn("sandbox: OFF", p.stdout)
+
+    def test_the_runs_output_reaches_its_log(self):
+        """stdout and stderr of the sandboxed run land in the log, in order. The log folder is in the home folder, as
+        ~/praex-release-check is: with SELinux enforcing, pasta's policy lets it keep a file in /tmp as its output but
+        turns one in the home folder into /dev/null, so the runner hands the run a pipe and copies it into the log."""
+        bin = self.fake_bin("talker", '#!/bin/sh\necho \'{"type": "text", "timestamp": 1}\'\necho "to stderr" >&2\necho \'{"type": "text", "timestamp": 2}\'\nexit 3\n')
+        out = self.root / "out"
+        p = self.launch(bin, "--out", str(out))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = (out / "second-bug-t1.jsonl").read_text().splitlines()
+        self.assertEqual([x for x in lines if x.startswith("{") or x == "to stderr"],
+                         ['{"type": "text", "timestamp": 1}', "to stderr", '{"type": "text", "timestamp": 2}'])
+        self.assertEqual(json.loads((out / "results.json").read_text())["tasks"]["second-bug"]["runs"][0]["exit"], 3)
+
+    def test_dns_and_outbound_https_work_inside(self):
+        try:
+            socket.create_connection(PUBLIC, timeout=10).close()
+        except OSError as e:
+            self.skipTest(f"no network here ({type(e).__name__} reaching {PUBLIC[0]}:{PUBLIC[1]}), so the outbound check cannot run")
+        p = self.launch(self.fake_bin("net", NET_FAKE.replace("@PUBLIC@", repr(PUBLIC))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        seen, _ = self.report()
+        self.assertEqual((seen["dns"], seen["tcp443"]), ("ok", "connected"))
+        self.assertTrue(self.results()["sandbox"])
 
     def test_the_argv_holds_names_and_paths_never_a_value(self):
         from unittest import mock
@@ -1307,34 +1506,71 @@ class SandboxTests(RunnerBase):
         with mock.patch.dict(os.environ, SECRETS):
             plan = self.runner.sandbox_plan(bin)
             inner = self.runner.praex_argv(plan["bin"], "the prompt", "m/x", folder)
-            with self.runner.sandboxed(plan, folder, inner) as (argv, fds):
-                self.assertEqual(len(fds), 1)  # one empty file: mcp-auth.json
-            config = self.runner.run_env()["OPENCODE_CONFIG_CONTENT"]
+            with self.runner.sandboxed(plan, folder, inner) as argv:
+                empty = pathlib.Path(argv[argv.index(str(self.data / "mcp-auth.json")) - 1])
+                self.assertEqual((empty.read_bytes(), empty.stat().st_mode & 0o777), (b"", 0o444))  # an empty read-only file
+            self.assertFalse(empty.exists())  # removed after the run
+            config = self.runner.run_env(sandbox=True)["OPENCODE_CONFIG_CONTENT"]
         joined = "\0".join(argv)
         for name, value in SECRETS.items():
             self.assertNotIn(value, joined)
             self.assertNotIn(name, joined)
         self.assertNotIn(config, joined)
         self.assertNotIn("--setenv", argv)
-        self.assertEqual(argv[argv.index("--") + 1:], inner)
+        # pasta first: a network namespace of its own, outbound only (no port forwarded either way, no host loopback)
+        cut = argv.index("--")
+        self.assertEqual(argv[:cut], [plan["pasta"], *self.runner.PASTA_ARGS])
+        self.assertEqual(self.runner.PASTA_ARGS, ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"])
+        self.assertEqual(argv[cut + 1], plan["bwrap"])
+        self.assertEqual(argv[-len(inner) - 1:], ["--", *inner])
         self.assertTrue({"--unshare-all", "--share-net", "--die-with-parent", "--new-session"} <= set(argv))
+        self.assertEqual((argv[argv.index("--uid") + 1], argv[argv.index("--gid") + 1]), (str(os.getuid()), str(os.getgid())))
         self.assertEqual(argv[argv.index("--chdir") + 1], str(folder))
-        mounts = [(argv[i], argv[i + 1] if argv[i] == "--tmpfs" else argv[i + 2]) for i in range(len(argv))
-                  if argv[i] in ("--tmpfs", "--bind", "--ro-bind", "--ro-bind-data") and argv[i + 1] != "/"]
+        mounts = [(argv[i], argv[i + 1] if argv[i] == "--tmpfs" else argv[i + 2]) for i in range(cut, len(argv) - len(inner))
+                  if argv[i] in ("--tmpfs", "--bind", "--ro-bind") and argv[i + 1] != "/"]
         home_at = mounts.index(("--tmpfs", str(self.home)))
         for i, (_, path) in enumerate(mounts):  # every mount inside the home folder comes after the empty home
             if path.startswith(str(self.home) + "/"):
                 self.assertGreater(i, home_at, path)
         self.assertLess(mounts.index(("--bind", str(self.data))), mounts.index(("--tmpfs", str(self.data / "memory"))))
-        self.assertIn(("--ro-bind-data", str(self.data / "mcp-auth.json")), mounts)  # an empty read-only file
+        self.assertIn(("--ro-bind", str(self.data / "mcp-auth.json")), mounts)
         self.assertIn(("--bind", folder.as_posix()), mounts)
-        self.assertIn(("--ro-bind", str(self.tmp / "bin")), mounts)
+        self.assertIn(("--ro-bind", str(bin.parent)), mounts)
+        for path in ("/tmp", "/var/tmp", "/run", str(self.runtime)):
+            if os.path.isdir(path):
+                self.assertIn(("--tmpfs", path), mounts)
+        if os.path.isdir("/run/systemd/resolve"):  # the host resolver's socket, so DNS works with /run empty
+            self.assertGreater(mounts.index(("--ro-bind", "/run/systemd/resolve")), mounts.index(("--tmpfs", "/run")))
 
     def test_with_home_only_that_folder_is_bound(self):
         home = self.tmp / "eval-home"
         plan = self.runner.sandbox_plan(self.fake_bin("praex", "#!/bin/sh\n"), home)
         self.assertEqual((plan["rw"], plan["null"], plan["masked"]), ([str(home)], [], []))
-        self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp"])
+        self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp", *[p for p in ("/var/tmp", "/run") if os.path.isdir(p)], str(self.runtime)])
+
+    def test_a_bin_folder_holding_anything_else_is_refused(self):
+        bin = self.fake_bin("praex", "#!/bin/sh\n")
+        self.runner.sandbox_plan(bin)
+        (bin.parent / "notes.txt").write_text("not the binary\n")
+        with self.assertRaises(self.runner.SandboxError) as cm:
+            self.runner.sandbox_plan(bin)
+        self.assertIn(str(bin.parent), str(cm.exception))
+        self.assertIn("notes.txt", str(cm.exception))
+        # a link: the folder of the link and the folder of its target may each hold only the link and the target
+        real = self.tmp / "real"
+        real.mkdir()
+        target = real / "praex-1.0"
+        target.write_text("#!/bin/sh\n")
+        target.chmod(0o755)
+        (self.tmp / "links").mkdir()
+        link = self.tmp / "links" / "praex"
+        link.symlink_to(target)
+        ro = self.runner.sandbox_plan(link)["ro"]
+        self.assertEqual([p for p in ro if not p.startswith("/run/")], sorted({str(link.parent), str(real)}))
+        (real / "other").write_text("x\n")
+        with self.assertRaises(self.runner.SandboxError) as cm:
+            self.runner.sandbox_plan(link)
+        self.assertIn("other", str(cm.exception))
 
     def test_a_binary_directly_in_home_or_no_data_folder_is_refused(self):
         in_home = self.home / "praex"
@@ -1358,11 +1594,12 @@ class SandboxTests(RunnerBase):
         time.sleep(3)
         self.assertFalse((pathlib.Path(r["folder"]) / "still-running").exists())  # nothing in the sandbox outlived it
 
-    def main_code(self, bwrap, bin):
+    def main_code(self, bin, bwrap=None, pasta=None):
         from unittest import mock
         err = io.StringIO()
         argv = ["eval.py", "--bin", str(bin), "--only", "second-bug", "--tries", "1", "--out", str(self.out)]
-        with mock.patch.object(self.runner, "BWRAP", bwrap), mock.patch.object(sys, "argv", argv), \
+        with mock.patch.object(self.runner, "BWRAP", bwrap or self.runner.BWRAP), \
+                mock.patch.object(self.runner, "PASTA", pasta or self.runner.PASTA), mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             try:
                 self.runner.main()
@@ -1370,19 +1607,26 @@ class SandboxTests(RunnerBase):
                 return e.code, err.getvalue()
         return None, err.getvalue()
 
-    def test_no_bwrap_stops_before_any_run(self):
+    def test_no_bwrap_or_no_pasta_stops_before_any_run(self):
         marker = self.tmp / "ran"
-        code, err = self.main_code("praex-eval-no-such-bwrap", self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'))
-        self.assertEqual(code, 2)
-        self.assertEqual(len(err.strip().splitlines()), 1, err)
-        self.assertIn("--no-sandbox", err)
-        self.assertFalse(marker.exists())
-        self.assertFalse(self.runner.RUNS.exists())
+        for tool, kw in (("bwrap", dict(bwrap="praex-eval-no-such-bwrap")), ("pasta", dict(pasta="praex-eval-no-such-pasta"))):
+            with self.subTest(missing=tool):
+                code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), **kw)
+                self.assertEqual(code, 2)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+                self.assertIn(tool, err)
+                self.assertIn("--no-sandbox", err)
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.runner.RUNS.exists())
 
     def test_a_sandbox_that_cannot_start_stops_before_any_run(self):
         marker = self.tmp / "ran"
-        broken = self.fake_bin("bwrap", "#!/bin/sh\necho 'bwrap: No permissions to create a new namespace' >&2\nexit 1\n")
-        code, err = self.main_code(str(broken), self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'))
+        # pasta starts this one itself; with SELinux enforcing, its policy (passt-selinux) refuses programs in /tmp
+        broken = self.root / "bin-bwrap" / "bwrap"
+        broken.parent.mkdir()
+        broken.write_text("#!/bin/sh\necho 'bwrap: No permissions to create a new namespace' >&2\nexit 1\n")
+        broken.chmod(0o755)
+        code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), bwrap=str(broken))
         self.assertEqual(code, 2)
         self.assertEqual(err.strip(), "sandbox: the sandbox could not start: bwrap: No permissions to create a new namespace")
         self.assertFalse(marker.exists())

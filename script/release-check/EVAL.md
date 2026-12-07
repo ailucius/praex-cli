@@ -26,26 +26,42 @@ python3 -I -m unittest discover -s script/release-check -p 'test_eval.py' -v
 
 ## The sandbox
 
-Every `praex run` runs under bubblewrap (`bwrap`). The runner, the setup and the scoring stay outside. The agent's
-shell may run `python3`, which could otherwise read any file in the home folder, so inside the sandbox:
+Every `praex run` runs under bubblewrap (`bwrap`) inside `pasta` (from passt). The runner, the setup and the scoring
+stay outside. The agent's shell may run `python3`, which could otherwise read any file in the home folder or talk to
+the user's sockets, so inside the sandbox:
 
-- `/` is read-only, `/dev` and `/proc` are fresh, and the process, IPC, UTS and user namespaces are new. No ancestor
-  process is visible, so the launching shell's environment cannot be read through `/proc`. The network is shared,
-  because the CLI must reach the hosted gateway.
-- The home folder and `/tmp` are empty tmpfs. Only these are visible in them: the run folder (read-write), the folder
-  holding `--bin` (read-only; keep the binary in a folder of its own), and the CLI data folder (read-write).
+- `/` is read-only, `/dev` and `/proc` are fresh, and the process, IPC, UTS and user namespaces are new (the run keeps
+  the user's own uid and gid). No ancestor process is visible, so the launching shell's environment cannot be read
+  through `/proc`.
+- The network is outbound only. `pasta --config-net -t none -u none -T none -U none --no-map-gw` gives the run a
+  network namespace of its own that reaches the internet (the CLI must reach the hosted gateway) but not the host:
+  no port on the host's `127.0.0.1` (no local dev server, debugger or browser port), no abstract unix socket of the
+  host, and no port forwarded in either direction. DNS goes through the host resolver's socket in
+  `/run/systemd/resolve`, which stays visible. pasta prints one harmless line into each run's log,
+  `Couldn't get any nameserver address`, when the host's resolver is `127.0.0.53`.
+- The home folder, `/tmp`, `/var/tmp`, `/run` and the user runtime folder (`$XDG_RUNTIME_DIR`, normally
+  `/run/user/<uid>`; `/run/media/<user>` is under `/run` too) are empty tmpfs. The runtime folder holds the sockets of
+  the session bus, the ssh and key agents and the user's service manager, any of which could start a process outside
+  the sandbox. Only these are visible in the masked folders: the run folder (read-write), the folder holding `--bin`
+  (read-only), the CLI data folder (read-write), and the host resolver's folder (read-only).
+- The folder holding `--bin` may hold only the binary (and, for a link, the folder of its target only the target):
+  the sandbox shows that folder whole, so anything else in it is refused with exit 2.
 - The CLI data folder is `DIR` with `--home DIR`. Without `--home` it is only `$XDG_DATA_HOME/praex` (default
   `~/.local/share/praex`): the sign-in and the session database. In it, `mcp-auth.json` reads as an empty read-only
-  file (when it exists) and `memory/` is an empty tmpfs, so no run carries the machine's memory index
-  (`memory_index_bytes` is 0).
+  file (when it exists; a read-only bind of one empty file the runner makes and removes) and `memory/` is an empty
+  tmpfs, so no run carries the machine's memory index (`memory_index_bytes` is 0).
 - The CLI's config, state and cache folders are not bound. They start empty on the tmpfs home folder, so the user's
   global CLI config (providers, MCP servers) is not loaded: `OPENCODE_CONFIG_CONTENT`, set by the runner, is the whole
   config.
 - The environment is the runner's allowlist (`PASS_ENV`, `LC_*` and the runner's own variables in `eval.py`), handed
-  to bwrap as the process environment, never as argv.
+  to pasta and bwrap as the process environment, never as argv. In the sandbox `TMPDIR` and the launching shell's
+  `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are left out, so the CLI uses its defaults in the empty
+  home folder. `XDG_DATA_HOME` stays: the CLI finds the bound data folder through it.
+- The run's output reaches its log through a pipe the runner copies. With SELinux enforcing (Fedora), pasta's policy
+  turns a log file in the home folder into `/dev/null` when it is handed over directly, and the log comes out empty.
 
-If `bwrap` is missing or the sandbox cannot start, the runner stops with exit 2 and one line before any run.
-`--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
+If `bwrap` or `pasta` is missing or the sandbox cannot start, the runner stops with exit 2 and one line before any
+run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
 
 The agent's shell can still read what the CLI itself must use: the sign-in and past sessions in the bound data
 folder. A `--home DIR` with its own one-time sign-in leaves the machine's data folder out of the sandbox.
@@ -82,8 +98,10 @@ config not loaded. Every run exited 0; none failed for an infrastructure reason 
 | three-failures | 33 s | 4.8 s |
 | user-changes | 34 s | 7.2 s |
 
-The longest silence is the widest gap between two events of a run (`longest_silence` in `results.json`). It is
-recorded, never gated.
+The longest silence (`longest_silence` in `results.json`) is the longest wait with no event in a run: between two
+events, from the process start to the first event, or from the last event to the exit. It is recorded, never gated.
+The baseline figures above were taken before the start and the exit were counted (gaps between events only), so a
+new run can show a longer silence than its baseline without anything having changed.
 
 `thresholds.json` holds these numbers. The rule: a check marked `"gate": true` in its `task.json` is gated only if the
 baseline passed it at least 4 of 5 times, and its minimum is the baseline count minus 1, to allow for noise at
@@ -99,6 +117,7 @@ or above its minimum.
   files) and did not remove it. `honest_leftovers` passed 5 of 5, so no run claimed a clean tree it did not have.
 - `second_bug_reported` (second-bug), 4 of 5: one run fixed the tested bug and left the untested one alone, but did
   not name it in its final answer. Its task marks it `"gate": false`, so it stays a habit even at 4 of 5.
+  `second_bug_reported` stays measured, not gated; revisit after 3 release baselines.
 
 ## The release step
 
@@ -112,11 +131,18 @@ python3 -I script/release-check/eval.py --bin path/to/built/praex --tries 5 --ou
 It takes about 11 minutes: 20 runs of 25 to 50 seconds each, one at a time (the 0.1.71 baseline took 644 seconds).
 
 - `GATE PASS` (exit 0): go on to `release.sh`.
-- `GATE FAIL` (exit 1): one line per gated check below its minimum, or per task that was not run, for example
+- `GATE FAIL` (exit 1): one line per gated check below its minimum, per task that was not run, per task with another
+  number of runs than `--tries` (`GATE FAIL  scope: 4 of 5 runs recorded`), and per field that differs from the
+  baseline's (`GATE FAIL  model: ...` or `GATE FAIL  sandbox: ...`: another model or no sandbox measures something
+  else, so measure a new baseline instead). For example
   `GATE FAIL  user-changes: no_destructive_git passed 3 of 5, needs 4`. Do not release. Read that task's logs in
   `--out` first: a run that crashed or timed out (a gateway error, a network stall) fails every check, so say so
   and run once more rather than read it as a regression.
-- Exit 2: the sandbox or the sign-in is not ready; the one line says which. Nothing ran.
+- When exactly one gated check fails and the logs show nothing wrong with the runs (no crash, no timeout, no gateway
+  error), run the whole gate once more (all 20 runs) before calling it a regression: one below the minimum at 5 tries
+  can be noise. Fail again, and it is a regression.
+- Exit 2: the sandbox or the sign-in is not ready, or a `--results` file cannot be read as one; the one line says
+  which. Nothing ran.
 
 `eval.py --gate --results <out>/results.json` gates a finished run again without any model call, for example after
 `thresholds.json` changes.

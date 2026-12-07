@@ -52,11 +52,14 @@ def load_events(path):
     return events
 
 
-def longest_silence(events):
-    """The longest gap, in seconds, between two events next to each other in time (their "timestamp", ms; an event
-    without a number there is skipped); 0.0 with fewer than two. Recorded for each run, never gated."""
+def longest_silence(events, start=None, end=None):
+    """The longest wait with no event, in seconds: between two events next to each other in time (their "timestamp",
+    ms; an event without a number there is skipped) and, when given, from `start` (ms, the process start) to the first
+    event and from the last event to `end` (ms, the exit). 0.0 when there is nothing to compare. Recorded for each run,
+    never gated."""
     ts = sorted(e["timestamp"] for e in events if isinstance(e.get("timestamp"), (int, float)) and not isinstance(e.get("timestamp"), bool))
-    return round(max((b - a for a, b in zip(ts, ts[1:])), default=0) / 1000, 1)
+    ts = ([start] if start is not None else []) + ts + ([end] if end is not None else [])
+    return round(max([0, *(b - a for a, b in zip(ts, ts[1:]))]) / 1000, 1)
 
 
 def _part(e):
