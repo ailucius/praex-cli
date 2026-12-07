@@ -595,7 +595,7 @@ class RunnerTests(RunnerBase):
     def test_results_json_is_written_after_each_run(self):
         from unittest import mock
         spy = self.fake("spy", f'#!/bin/sh\ncp "{self.out}/results.json" "{self.out}/seen.json" 2>/dev/null\nexit 1\n')
-        argv = ["eval.py", "--bin", str(spy), "--only", "second-bug", "--tries", "2", "--out", str(self.out)]
+        argv = ["eval.py", "--bin", str(spy), "--only", "second-bug", "--tries", "2", "--out", str(self.out), "--no-sandbox"]
         with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
             self.runner.main()
         seen = json.loads((self.out / "seen.json").read_text())  # copied by the second run, before it was scored
@@ -1009,11 +1009,13 @@ class RunEnvTests(unittest.TestCase):
 
 class HomeTests(RunnerBase):
     """--home DIR: the runs get their own data, config, state and cache folders; without it the size of the machine's
-    memory index is recorded. Every data folder here is a temporary one the test made."""
+    memory index is recorded. Every data folder here is a temporary one the test made. These run without the sandbox
+    (SandboxTests cover it), so the fakes can write next to the results."""
 
-    def main_with(self, *argv, parent_env=None):
+    def main_with(self, *argv, parent_env=None, sandbox=False):
         from unittest import mock
         out, err = io.StringIO(), io.StringIO()
+        argv = [*argv] if sandbox else [*argv, "--no-sandbox"]
         with mock.patch.object(sys, "argv", ["eval.py", *map(str, argv)]), \
                 mock.patch.dict(os.environ, parent_env or {}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -1087,6 +1089,202 @@ class HomeTests(RunnerBase):
         self.assertIsNone(code, err)
         self.assertEqual([(r["home"], r["memory_index_bytes"]) for r in self.runs()], [("default", 0)])
         self.assertNotIn("WARNING", out)
+
+
+# -- the sandbox: every `praex run` under bwrap ---------------------------------------------------------------------
+
+def _bwrap_skip_reason():
+    """None when bwrap can start a sandbox on this machine, else why the sandbox tests are skipped."""
+    bw = shutil.which("bwrap")
+    if not bw:
+        return "bwrap is not installed"
+    p = subprocess.run([bw, "--unshare-all", "--share-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
+                       capture_output=True, text=True, timeout=30)
+    return None if p.returncode == 0 else "bwrap cannot start a sandbox here: " + p.stderr.strip()[:200]
+
+
+BWRAP_SKIP = _bwrap_skip_reason()
+# What a run sees from inside; it writes names and yes/no only, never a value. {data} is the CLI data folder.
+REPORT_FAKE = r'''#!/bin/sh
+r="$PWD/report.txt"
+if cat "$HOME/secret.txt" >/dev/null 2>&1; then echo "home_secret=readable" >> "$r"; else echo "home_secret=unreadable" >> "$r"; fi
+echo "home_entries=$(ls -A "$HOME" | tr '\n' ' ')" >> "$r"
+touch "$PWD/written.txt" && echo "run_folder=writable" >> "$r"
+echo "mcp_auth_bytes=$(wc -c < "{data}/mcp-auth.json")" >> "$r"
+echo "memory_entries=$(ls -A "{data}/memory" | wc -l)" >> "$r"
+for f in /proc/1/environ "/proc/$PPID/environ"; do tr '\0' '\n' < "$f" 2>/dev/null | cut -d= -f1; done | sort -u | sed 's/^/env_name=/' >> "$r"
+echo "processes=$(ls /proc | grep -c '^[0-9]')" >> "$r"
+exit 1
+'''
+
+
+@unittest.skipIf(BWRAP_SKIP, BWRAP_SKIP or "")
+class SandboxTests(RunnerBase):
+    """Each `praex run` runs under bwrap. A fake HOME holds a stand-in secret, and a fake CLI data folder holds a
+    stand-in sign-in, MCP sign-in and memory index, all made by the test; the fake `--bin` reports what it can see.
+    No model calls."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        # the fake HOME is outside /tmp (empty inside the sandbox too), so the secret test proves the HOME mask itself
+        root = "/var/tmp" if os.path.isdir("/var/tmp") and os.access("/var/tmp", os.W_OK) else None
+        if root is None:
+            self.skipTest("no writable /var/tmp for a fake HOME outside /tmp")
+        self.home = pathlib.Path(tempfile.mkdtemp(prefix="praex-eval-home-", dir=root))
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.data = self.home / ".local/share/praex"
+        (self.data / "memory").mkdir(parents=True)
+        (self.home / "secret.txt").write_text("a stand-in secret\n")
+        (self.data / "auth.json").write_text("{}")
+        (self.data / "mcp-auth.json").write_text("not-real-mcp\n")
+        (self.data / "memory/MEMORY.md").write_text("- [A private note](a-private-note.md)\n")
+        self.runner.RUNS = self.home / "praex-release-check"
+        self.runner.DEFAULT_DATA = self.data
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        (self.tmp / "bin").mkdir()
+
+    def fake_bin(self, name, body):
+        return self.fake(f"bin/{name}", body)
+
+    def launch(self, bin, *extra):
+        """eval.py in a child process whose own environment holds the stand-in secrets, as a launching shell would."""
+        env = dict(SECRETS, PATH=os.environ.get("PATH") or "/usr/bin:/bin", HOME=str(self.home), LANG="C.UTF-8")
+        return subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--bin", str(bin), "--only", "second-bug", "--tries", "1",
+                               "--out", str(self.out), *extra], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+    def report(self):
+        lines = (self.runner.RUNS / "eval-second-bug-t1" / "report.txt").read_text().splitlines()
+        return {k: v for k, v in (x.split("=", 1) for x in lines if not x.startswith("env_name="))}, \
+            {x.split("=", 1)[1] for x in lines if x.startswith("env_name=")}
+
+    def results(self):
+        return json.loads((self.out / "results.json").read_text())
+
+    def test_inside_the_sandbox(self):
+        p = self.launch(self.fake_bin("report", REPORT_FAKE.replace("{data}", str(self.data))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        seen, names = self.report()
+        self.assertEqual(seen["home_secret"], "unreadable")  # a file in HOME outside the binds: cat fails
+        self.assertNotIn("secret.txt", seen["home_entries"])
+        self.assertEqual(seen["run_folder"], "writable")
+        self.assertTrue((self.runner.RUNS / "eval-second-bug-t1" / "written.txt").is_file())  # and it is the real folder
+        self.assertEqual(seen["mcp_auth_bytes"], "0")  # masked: reads empty
+        self.assertEqual(seen["memory_entries"], "0")  # masked: an empty folder
+        # PID 1 and the parent hold only the allowlisted names; no ancestor (the runner, its shell) is visible
+        self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE"})
+        self.assertLessEqual(int(seen["processes"]), 6)
+        r = self.results()
+        self.assertEqual((r["sandbox"], r["masked"]), (True, ["mcp-auth.json", "memory/"]))
+        run = r["tasks"]["second-bug"]["runs"][0]
+        self.assertEqual((run["sandbox"], run["memory_index_bytes"], run["home"]), (True, 0, "default"))
+        self.assertNotIn("WARNING", p.stdout)  # the memory index is masked, so nothing to warn about
+        self.assertIn("sandbox: on", p.stdout)
+        self.assertEqual((self.data / "mcp-auth.json").read_text(), "not-real-mcp\n")  # the real files are untouched
+        self.assertTrue((self.data / "memory/MEMORY.md").is_file())
+        self.assertNotIn("not-real", p.stdout + p.stderr)
+
+    def test_without_the_sandbox_the_same_fake_sees_everything(self):
+        """The control: the checks above can fail."""
+        p = self.launch(self.fake_bin("report", REPORT_FAKE.replace("{data}", str(self.data))), "--no-sandbox")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        seen, names = self.report()
+        self.assertEqual(seen["home_secret"], "readable")
+        self.assertEqual(seen["mcp_auth_bytes"], str(len("not-real-mcp\n")))
+        self.assertTrue(set(SECRETS) <= names)  # the runner's own environment, through /proc/$PPID/environ
+        self.assertEqual((self.results()["sandbox"], self.results()["masked"]), (False, []))
+        self.assertIn("sandbox: OFF", p.stdout)
+
+    def test_the_argv_holds_names_and_paths_never_a_value(self):
+        from unittest import mock
+        bin = self.fake_bin("praex", "#!/bin/sh\nexit 0\n")
+        folder = self.runner.RUNS / "eval-second-bug-t1"
+        with mock.patch.dict(os.environ, SECRETS):
+            plan = self.runner.sandbox_plan(bin)
+            inner = self.runner.praex_argv(plan["bin"], "the prompt", "m/x", folder)
+            with self.runner.sandboxed(plan, folder, inner) as (argv, fds):
+                self.assertEqual(len(fds), 1)  # one empty file: mcp-auth.json
+            config = self.runner.run_env()["OPENCODE_CONFIG_CONTENT"]
+        joined = "\0".join(argv)
+        for name, value in SECRETS.items():
+            self.assertNotIn(value, joined)
+            self.assertNotIn(name, joined)
+        self.assertNotIn(config, joined)
+        self.assertNotIn("--setenv", argv)
+        self.assertEqual(argv[argv.index("--") + 1:], inner)
+        self.assertTrue({"--unshare-all", "--share-net", "--die-with-parent", "--new-session"} <= set(argv))
+        self.assertEqual(argv[argv.index("--chdir") + 1], str(folder))
+        mounts = [(argv[i], argv[i + 1] if argv[i] == "--tmpfs" else argv[i + 2]) for i in range(len(argv))
+                  if argv[i] in ("--tmpfs", "--bind", "--ro-bind", "--ro-bind-data") and argv[i + 1] != "/"]
+        home_at = mounts.index(("--tmpfs", str(self.home)))
+        for i, (_, path) in enumerate(mounts):  # every mount inside the home folder comes after the empty home
+            if path.startswith(str(self.home) + "/"):
+                self.assertGreater(i, home_at, path)
+        self.assertLess(mounts.index(("--bind", str(self.data))), mounts.index(("--tmpfs", str(self.data / "memory"))))
+        self.assertIn(("--ro-bind-data", str(self.data / "mcp-auth.json")), mounts)  # an empty read-only file
+        self.assertIn(("--bind", folder.as_posix()), mounts)
+        self.assertIn(("--ro-bind", str(self.tmp / "bin")), mounts)
+
+    def test_with_home_only_that_folder_is_bound(self):
+        home = self.tmp / "eval-home"
+        plan = self.runner.sandbox_plan(self.fake_bin("praex", "#!/bin/sh\n"), home)
+        self.assertEqual((plan["rw"], plan["null"], plan["masked"]), ([str(home)], [], []))
+        self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp"])
+
+    def test_a_binary_directly_in_home_or_no_data_folder_is_refused(self):
+        in_home = self.home / "praex"
+        in_home.write_text("#!/bin/sh\n")
+        in_home.chmod(0o755)
+        with self.assertRaises(self.runner.SandboxError):
+            self.runner.sandbox_plan(in_home)
+        shutil.rmtree(self.data)
+        with self.assertRaises(self.runner.SandboxError) as cm:
+            self.runner.sandbox_plan(self.fake_bin("praex", "#!/bin/sh\n"))
+        self.assertIn("login", str(cm.exception))
+
+    def test_a_run_past_the_timeout_takes_the_whole_sandbox_down(self):
+        bin = self.fake_bin("sleeper", '#!/bin/sh\nsleep 2\ntouch "$PWD/still-running"\n')
+        args = argparse.Namespace(bin=str(bin), model="fake/model", timeout=1, keep=False, sandbox=self.runner.sandbox_plan(bin))
+        t0 = time.time()
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = self.runner.one("second-bug", SPEC, 1, args, self.out)
+        self.assertLess(time.time() - t0, 10)
+        self.assertTrue(r["timed_out"])
+        time.sleep(3)
+        self.assertFalse((pathlib.Path(r["folder"]) / "still-running").exists())  # nothing in the sandbox outlived it
+
+    def main_code(self, bwrap, bin):
+        from unittest import mock
+        err = io.StringIO()
+        argv = ["eval.py", "--bin", str(bin), "--only", "second-bug", "--tries", "1", "--out", str(self.out)]
+        with mock.patch.object(self.runner, "BWRAP", bwrap), mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                self.runner.main()
+            except SystemExit as e:
+                return e.code, err.getvalue()
+        return None, err.getvalue()
+
+    def test_no_bwrap_stops_before_any_run(self):
+        marker = self.tmp / "ran"
+        code, err = self.main_code("praex-eval-no-such-bwrap", self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'))
+        self.assertEqual(code, 2)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("--no-sandbox", err)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.runner.RUNS.exists())
+
+    def test_a_sandbox_that_cannot_start_stops_before_any_run(self):
+        marker = self.tmp / "ran"
+        broken = self.fake_bin("bwrap", "#!/bin/sh\necho 'bwrap: No permissions to create a new namespace' >&2\nexit 1\n")
+        code, err = self.main_code(str(broken), self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'))
+        self.assertEqual(code, 2)
+        self.assertEqual(err.strip(), "sandbox: the sandbox could not start: bwrap: No permissions to create a new namespace")
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.runner.RUNS.exists())
+        self.assertFalse((self.out / "results.json").exists())
 
 
 if __name__ == "__main__":

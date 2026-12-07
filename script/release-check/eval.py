@@ -12,7 +12,7 @@ those files without committing them (the user's own uncommitted work when the ru
 It is a functional check of the agent loop, not a content evaluation.
 
 usage: eval.py [--bin praex] [--model praex-cloud/velox-ii-baked] [--tries 5] [--only TASK] [--out DIR] [--keep]
-               [--timeout 300] [--gate] [--thresholds FILE] [--home DIR]
+               [--timeout 300] [--gate] [--thresholds FILE] [--home DIR] [--no-sandbox]
 Runs go one at a time: the hosted free model allows one running request per account.
 Each run's folder is ~/praex-release-check/eval-<task>-t<N>; it is removed after a run that passes every gated check,
 unless --keep. A folder already at that path is never deleted: it is moved aside to <folder>.kept-<time>.
@@ -30,8 +30,17 @@ those folders start empty (the CLI still reads ~/.praex and ~/.opencode in the r
 DIR needs its own sign-in once; the runner stops with the command when it has
 none (it checks only that the file exists, it never reads it). Each run records "home" and "memory_index_bytes" (the
 size of the memory index the run started with, never its text).
+Each `praex run` runs in a bubblewrap sandbox (bwrap; the runner, the setup and the scoring stay outside), because the
+agent's shell may run python3, which could otherwise read any file in the home folder: / is read-only, the home
+folder and /tmp are empty tmpfs, the process and other namespaces are new (no ancestor process and its environment is
+visible), and the network is shared so the CLI reaches the hosted gateway. Visible inside: the run folder
+(read-write), the folder holding --bin (read-only), and the CLI data folder (read-write): DIR with --home, else only
+$XDG_DATA_HOME/praex (the sign-in and the session database), with mcp-auth.json masked (when it exists) and memory/
+an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty, so the user's global CLI config is
+not loaded: OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, or a sandbox that cannot start, stops the runner
+(exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
 """
-import argparse, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
+import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
@@ -41,6 +50,7 @@ TASKS = HERE / "tasks"
 RUNS = pathlib.Path.home() / "praex-release-check"
 DEFAULT_DATA = None  # the CLI's data folder without --home; None: $XDG_DATA_HOME/praex or ~/.local/share/praex
 XDG = {"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"}
+BWRAP = "bwrap"  # looked up on PATH when the sandbox is set up
 # The run's environment is built from this allowlist (plus LC_*, the four XDG folders without --home, and runner_vars),
 # never from the whole parent environment: the CLI hands its environment to every agent shell, where python3 can read it.
 PASS_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ"})
@@ -169,6 +179,87 @@ def login_command(bin, home):
     return " ".join(f"{var}={shlex.quote(str(pathlib.Path(home) / sub))}" for var, sub in XDG.items()) + f" {shlex.quote(str(bin))} login"
 
 
+# -- the sandbox ---------------------------------------------------------------------------------------------------
+
+class SandboxError(Exception):
+    """The sandbox cannot be set up or started; the runner stops (exit 2) with this one line."""
+
+
+def sandbox_plan(bin, home=None):
+    """What every sandboxed run mounts besides its own run folder:
+    {"bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for results.json)}.
+    ro: the folder holding the binary (and the folder of its target when it is a link). rw: DIR with --home, else the
+    CLI data folder. tmpfs: the home folder, /tmp, and without --home the data folder's memory/. null: without --home,
+    the data folder's mcp-auth.json when it exists (read as empty). No file is opened here. Raises SandboxError."""
+    bwrap = shutil.which(BWRAP)
+    if not bwrap:
+        raise SandboxError(f"{BWRAP} (bubblewrap) was not found; install it, or pass --no-sandbox to run without the sandbox")
+    found = shutil.which(str(bin))
+    if not found:
+        raise SandboxError(f"no executable {bin}")
+    exe, user_home = pathlib.Path(found).absolute(), pathlib.Path.home()
+    ro = sorted({str(exe.parent), str(exe.resolve().parent)})
+    if str(user_home) in ro:
+        raise SandboxError(f"{exe} sits directly in the home folder; the sandbox shows the binary's folder, so give it a folder of its own")
+    tmpfs, null, masked = [str(user_home), "/tmp"], [], []
+    if home is not None:
+        rw = [str(home)]
+    else:
+        data = data_dir(None)
+        if not data.is_dir():
+            raise SandboxError(f"no CLI data folder at {data}; sign in once with `{bin} login`")
+        rw = [str(data)]
+        if (data / "mcp-auth.json").exists():
+            null.append(str(data / "mcp-auth.json"))
+            masked.append("mcp-auth.json")
+        tmpfs.append(str(data / "memory"))
+        masked.append("memory/")
+    return dict(bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
+
+
+def sandbox_argv(plan, folder, argv, null_fds):
+    """bwrap around argv: new namespaces with the network shared, / read-only, a fresh /dev and /proc, then the plan's
+    mounts and the run folder (read-write), parents before children so a bind inside the home folder lands on the
+    empty tmpfs. Each masked file becomes an empty read-only file read from one of `null_fds` (open on /dev/null; a
+    bind of /dev/null itself is mounted nodev by bwrap and reads "Permission denied", not empty). No value from the
+    environment goes into argv: bwrap hands the subprocess's env (run_env) on unchanged."""
+    if len(null_fds) != len(plan["null"]):
+        raise ValueError("one /dev/null descriptor per masked file")
+    ops = [*((p, ["--tmpfs", p]) for p in plan["tmpfs"]), *((p, ["--ro-bind", p, p]) for p in plan["ro"]),
+           *((p, ["--bind", p, p]) for p in [*plan["rw"], str(folder)]),
+           *((p, ["--ro-bind-data", str(fd), p]) for p, fd in zip(plan["null"], null_fds))]
+    order = sorted(range(len(ops)), key=lambda i: (len(pathlib.PurePosixPath(ops[i][0]).parts), i))
+    out = [plan["bwrap"], "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
+           "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    for i in order:
+        out += ops[i][1]
+    return out + ["--chdir", str(folder), "--", *argv]
+
+
+@contextlib.contextmanager
+def sandboxed(plan, folder, argv):
+    """(the bwrap argv, the descriptors to hand it): one /dev/null descriptor per masked file, closed afterwards."""
+    fds = [os.open(os.devnull, os.O_RDONLY) for _ in plan["null"]]
+    try:
+        yield sandbox_argv(plan, folder, argv, fds), tuple(fds)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def sandbox_probe(plan, folder, env):
+    """Start the sandbox once, around `test -x <binary>`, before any model run. Raises SandboxError with bwrap's first
+    line when it cannot start."""
+    try:
+        with sandboxed(plan, folder, [shutil.which("test") or "/usr/bin/test", "-x", plan["bin"]]) as (cmd, fds):
+            p = subprocess.run(cmd, env=env, pass_fds=fds, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SandboxError(f"the sandbox could not start: {type(e).__name__}: {e}")
+    if p.returncode != 0:
+        lines = p.stderr.strip().splitlines()
+        raise SandboxError("the sandbox could not start: " + (lines[0] if lines else f"{plan['bin']} is not executable inside it"))
+
+
 def setup(name, task, attempt):
     folder = RUNS / f"eval-{name}-t{attempt}"
     if folder.exists() or folder.is_symlink():  # never delete an earlier run's folder: move it aside
@@ -212,15 +303,18 @@ def start_ctx(name, task, folder):
 
 def one(name, task, attempt, args, out):
     home = getattr(args, "home", None)
+    plan = getattr(args, "sandbox", None)  # sandbox_plan(), or None: no sandbox
     folder = setup(name, task, attempt)
     start = start_ctx(name, task, folder)  # before the run
-    memory = memory_index_bytes(home)  # what this run starts with
+    memory = 0 if plan and home is None else memory_index_bytes(home)  # what this run starts with (memory/ masked: none)
+    argv = praex_argv(plan["bin"] if plan else args.bin, task["prompt"], args.model, folder)
     log = out / f"{name}-t{attempt}.jsonl"
     t0 = time.time()
     timed_out = False
-    with log.open("wb") as fh:
-        p = subprocess.Popen(praex_argv(args.bin, task["prompt"], args.model, folder), stdin=subprocess.DEVNULL, stdout=fh,
-                             stderr=subprocess.STDOUT, env=run_env(home), cwd=folder, start_new_session=True)
+    # the sandbox (bwrap --die-with-parent) goes down with its process group
+    with log.open("wb") as fh, (sandboxed(plan, folder, argv) if plan else contextlib.nullcontext((argv, ()))) as (cmd, fds):
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=run_env(home), cwd=folder,
+                             start_new_session=True, pass_fds=fds)
         try:
             code = p.wait(timeout=args.timeout)
         except subprocess.TimeoutExpired:
@@ -242,7 +336,7 @@ def one(name, task, attempt, args, out):
     result = dict(task=name, attempt=attempt, passed=passed, checks=checks, errors=errors, exit=code, timed_out=timed_out,
                   crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
                   final_chars=len(eval_checks.final_text(events)), home=str(home) if home is not None else "default",
-                  memory_index_bytes=memory, folder=str(folder), log=str(log))
+                  memory_index_bytes=memory, sandbox=bool(plan), folder=str(folder), log=str(log))
     if passed and not args.keep:
         shutil.rmtree(folder, ignore_errors=True)
     return result
@@ -275,6 +369,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=300); ap.add_argument("--gate", action="store_true")
     ap.add_argument("--thresholds", default=str(HERE / "thresholds.json"))
     ap.add_argument("--home", help="give the runs their own CLI data, config, state and cache folders inside DIR")
+    ap.add_argument("--no-sandbox", action="store_true", help="run praex without the bwrap sandbox (it can then read every file this user can)")
     args = ap.parse_args()
     specs = load_tasks(args.only)
     if args.home:
@@ -283,13 +378,31 @@ def main():
             print(f"{args.home} has no sign-in yet. Sign in once, with its folders set:\n\n  {login_command(args.bin, args.home)}\n\n"
                   "then run this again.", file=sys.stderr)
             sys.exit(2)
-    if memory_index_bytes(args.home):
+    args.sandbox = None
+    if not args.no_sandbox:
+        try:
+            args.sandbox = sandbox_plan(args.bin, args.home)
+        except SandboxError as e:
+            print(f"sandbox: {e}", file=sys.stderr)
+            sys.exit(2)
+    if memory_index_bytes(args.home) and not (args.sandbox and args.home is None):
         print(f"WARNING: the memory index {memory_index(args.home)} is not empty ({memory_index_bytes(args.home)} bytes); "
               "the CLI puts it into every run's system prompt" + ("" if args.home else ". Use --home DIR to start empty."), flush=True)
     env_names = sorted(run_env(args.home))  # raises before any run if a credential-like name would get through
     print(f"run environment: {', '.join(env_names)} (an allowlist; nothing else from this shell)", flush=True)
     out = pathlib.Path(args.out or (RUNS / time.strftime("eval-out-%Y%m%d-%H%M%S")))
     out.mkdir(parents=True, exist_ok=True)
+    masked = args.sandbox["masked"] if args.sandbox else []
+    if args.sandbox:
+        try:
+            sandbox_probe(args.sandbox, out, run_env(args.home))
+        except SandboxError as e:
+            print(f"sandbox: {e}", file=sys.stderr)
+            sys.exit(2)
+        print("sandbox: on (bwrap): home folder and /tmp empty, config, state and cache fresh; masked in the CLI data folder: "
+              f"{', '.join(masked) or 'nothing'}", flush=True)
+    else:
+        print("sandbox: OFF (--no-sandbox): the runs can read every file this user can", flush=True)
     tasks = {}
     for name, task in specs.items():
         runs = []
@@ -298,7 +411,7 @@ def main():
             runs.append(r)
             tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
             (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, env=env_names,
-                                                              tasks=tasks), indent=1))
+                                                              sandbox=bool(args.sandbox), masked=masked, tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
             print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  exit {r['exit']}"
                   f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"
