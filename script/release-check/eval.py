@@ -50,8 +50,9 @@ $XDG_DATA_HOME/praex, with mcp-auth.json masked (when it exists) and memory/ and
 (DATA_MASKS: snapshot/ and the rest) an empty tmpfs, so memory_index_bytes is 0 and only its top-level files (the
 sign-in, which the CLI rewrites on a token refresh, and the session databases) are the real ones. Config, state and cache start empty (TMPDIR and the parent's
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
-OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, a route that cannot be added, or a sandbox
-that cannot start stops the runner (exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
+OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, no nft, a firewall that cannot load, a route
+that cannot be added, or a sandbox (the run's or the scoring one) that cannot start stops the runner (exit 2) before
+any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
 The scoring runs the agent's code too: `fixed` and `all_fixed` import the modules the run edited, and git reads the run
 folder, whose .git/config the run could have given a core.fsmonitor hook or a filter driver. So in a sandboxed run
 the tests run in a second bwrap sandbox with no network at all (no host, LAN, localhost or internet), / read-only, the

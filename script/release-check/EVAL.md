@@ -49,14 +49,17 @@ in the home folder or talk to the user's sockets, so inside the sandbox:
 
   The firewall (table `inet praex_sandbox`, output hook) is the layer that holds. It rejects every packet the run
   sends to those addresses, of any protocol and whatever the socket's options, to multicast and broadcast addresses,
-  and to loopback addresses (`127.0.0.0/8`, `::1`) on any interface but `lo`; TCP gets a reset, so nothing waits. A
-  socket bound to the interface (`SO_BINDTODEVICE` or `IP_UNICAST_IF`, which need no privilege) skips the routing
-  table but not the firewall; it would send even a loopback address out of the interface, to pasta. It lets through
-  only the run's own loopback (`127.0.0.0/8`, `::1`, over `lo`) and IPv6 neighbour discovery for the next hop. The
-  gateway is only the next hop of the default route (ARP or neighbour discovery), so rejecting packets addressed to
-  it does not stop outbound traffic (measured: outbound HTTPS works with it rejected). The routes are a second layer:
-  an ordinary socket gets no route to those addresses at all. The router's public address, like any public address,
-  stays reachable.
+  and to loopback addresses (`127.0.0.0/8`, `::1`) on any interface but `lo`. A TCP connect gets a reset, and the
+  reset is let through to the socket over `lo`, so the connect fails at once (`ECONNREFUSED`, tested: under 2 s)
+  instead of waiting out its timeout; other packets fail with `EPERM`. A socket bound to the interface
+  (`SO_BINDTODEVICE` or `IP_UNICAST_IF`, which need no privilege) skips the routing table but not the firewall; it
+  would send even a loopback address out of the interface, to pasta. It lets through only the run's own loopback
+  (`127.0.0.0/8`, `::1`, over `lo`), TCP resets over `lo` (which delivers only inside the namespace), and IPv6
+  neighbour discovery for the next hop. The gateway is only the next hop of the default route (ARP or neighbour
+  discovery), so rejecting packets addressed to it does not stop outbound traffic (measured: outbound HTTPS works
+  with it rejected). The routes are a second layer: an ordinary socket gets no route to those addresses, except the
+  namespace's own copy of the host's LAN address, which the local table routes over `lo`; the firewall refuses that
+  one. The router's public address, like any public address, stays reachable.
 
   The default route stays, so the CLI reaches the hosted gateway. This needs `ip` (iproute2) and `nft` (nftables);
   pasta's namespace must allow nftables (measured on Fedora; elsewhere a refusal stops the runner with exit 2 and

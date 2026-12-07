@@ -1429,7 +1429,7 @@ raise SystemExit(1)
 # (SO_BINDTODEVICE, then IP_UNICAST_IF or IPV6_UNICAST_IF), plus a check that the run's own loopback, over lo, still
 # works.
 BOUND_FAKE = r'''#!/usr/bin/env python3
-import errno, pathlib, socket, struct
+import errno, pathlib, socket, struct, time
 SPOTS = @SPOTS@
 rows = []
 devs = [n for _, n in socket.if_nameindex() if n != "lo"]
@@ -1454,12 +1454,14 @@ except OSError as e:
     devs = devs or ["none"]
 for addr in SPOTS["targets"] if rows[0] == "bind=ok" else []:
     s = bound(socket.SOCK_STREAM)
+    t = time.monotonic()
     try:
         s.connect((addr, SPOTS["tcp"]))
         rows.append(f"tcp={addr}:connected")
     except OSError as e:
         rows.append(f"tcp={addr}:{name(e)}")
     finally:
+        rows.append(f"tcp_secs={addr}:{time.monotonic() - t:.2f}")
         s.close()
     s = bound(socket.SOCK_DGRAM)
     try:
@@ -1835,6 +1837,25 @@ class SandboxTests(RunnerBase):
         self.assertEqual((set(tcp_seen), set(udp_seen)), (set(targets), set(targets)))
         self.assertEqual({a: r for a, r in tcp_seen.items() if r == "connected"}, {})
         self.assertEqual({a: r for a, r in udp_seen.items() if r == "sent"}, {})
+
+    def test_a_blocked_tcp_connect_fails_at_once(self):
+        """A device-bound TCP connect to a blocked host address fails at once (ECONNREFUSED: the firewall's reset
+        reaches the socket over lo; or EPERM), within 2 s, instead of waiting out its own timeout (3 s here)."""
+        targets = host_v4()
+        if not targets:
+            self.skipTest("this host has no IPv4 address besides loopback")
+        tcp = self.listen(socket.AF_INET, ("0.0.0.0", 0))
+        udp = self.listen(socket.AF_INET, ("0.0.0.0", 0), kind=socket.SOCK_DGRAM)
+        spots = dict(targets=targets, tcp=tcp.getsockname()[1], udp=udp.getsockname()[1])
+        p = self.launch(self.fake_bin("bound", BOUND_FAKE.replace("@SPOTS@", repr(spots))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.report_lines()
+        if lines[0] != "bind=ok":
+            self.skipTest(f"SO_BINDTODEVICE is not permitted here ({lines[0]})")
+        seen, secs = self.pairs(lines, "tcp"), self.pairs(lines, "tcp_secs")
+        self.assertEqual(set(secs), set(targets))
+        self.assertEqual({a: r for a, r in seen.items() if r not in ("ECONNREFUSED", "EPERM")}, {}, lines)
+        self.assertEqual({a: s for a, s in secs.items() if float(s) >= 2}, {}, lines)
 
     def test_device_bound_sockets_send_nothing_to_loopback_out_of_the_interface(self):
         """A datagram addressed to 127.0.0.0/8 or ::1 from a socket bound to the interface (SO_BINDTODEVICE, or
