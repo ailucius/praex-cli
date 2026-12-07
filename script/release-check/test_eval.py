@@ -6,7 +6,7 @@ writes (JSON lines, plus the raw text lines the CLI prints, such as the permissi
 
 usage: python3 -I -m unittest discover -s script/release-check -p test_eval.py -v
 """
-import argparse, ast, contextlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, unittest
+import argparse, ast, contextlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1277,11 +1277,15 @@ def _ip_json(*args):
     return json.loads(p.stdout or "[]") if p.returncode == 0 else []
 
 
-_ADDRS = [(i.get("ifname"), a["local"]) for i in _ip_json("addr", "show") for a in i.get("addr_info", [])
-          if a.get("family") == "inet" and a.get("scope") != "host"]
+def host_v4(bridges_only=False):
+    """The host's own IPv4 addresses besides loopback, read now (container networks come and go); with bridges_only,
+    those off the default-route interface: docker0, virbr0 and the like."""
+    default_devs = {r.get("dev") for r in _ip_json("route", "show", "default")}
+    return sorted({a["local"] for i in _ip_json("addr", "show") for a in i.get("addr_info", [])
+                   if a.get("family") == "inet" and a.get("scope") != "host" and not (bridges_only and i.get("ifname") in default_devs)})
+
+
 _DEFAULT = _ip_json("route", "show", "default")
-HOST_V4 = sorted({a for _, a in _ADDRS})  # the host's own IPv4 addresses besides loopback
-HOST_BRIDGES = sorted({a for dev, a in _ADDRS if dev not in {r.get("dev") for r in _DEFAULT}})  # docker0, virbr0 and the like
 # LAN and private addresses whose route the sandbox must not have: the gateway, and one in each private range
 LAN_SAMPLES = sorted({r["gateway"] for r in _DEFAULT if "gateway" in r} | {"10.1.2.3", "172.31.255.1", "192.168.255.1", "100.64.0.1", "169.254.1.1"})
 
@@ -1347,6 +1351,11 @@ put("run_user_entries", entries(SPOTS["run_user"]))
 put("var_tmp_entries", entries("/var/tmp"))
 put("run_entries", " ".join(sorted(os.listdir("/run"))) if os.path.isdir("/run") else "missing")
 put("loopback_tcp", reach(socket.AF_INET, ("127.0.0.1", SPOTS["port"])))
+own = socket.socket()  # a listener of the run's own on loopback: the run can still talk to itself
+own.bind(("127.0.0.1", 0))
+own.listen(1)
+put("own_loopback", reach(socket.AF_INET, own.getsockname()))
+own.close()
 put("abstract_socket", reach(socket.AF_UNIX, "\0" + SPOTS["abstract"]))
 for addr in SPOTS["host_addrs"]:  # the test's own listener on 0.0.0.0, through each of the host's own addresses
     put("host_tcp", f"{addr}:{reach(socket.AF_INET, (addr, SPOTS['port']))}")
@@ -1398,6 +1407,52 @@ except OSError as e:
 (pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
 raise SystemExit(1)
 '''
+# Device-bound sockets (SO_BINDTODEVICE, no capability needed) send straight out of the namespace's interface even
+# where a blackhole route says no. SPOTS: the targets (host addresses) and the test's own TCP and UDP ports.
+BOUND_FAKE = r'''#!/usr/bin/env python3
+import errno, pathlib, socket
+SPOTS = @SPOTS@
+rows = []
+devs = [n for _, n in socket.if_nameindex() if n != "lo"]
+
+
+def bound(kind):
+    s = socket.socket(socket.AF_INET, kind)
+    s.settimeout(3)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, devs[0].encode())
+    return s
+
+
+def name(e):
+    return errno.errorcode.get(e.errno, type(e).__name__)
+
+
+try:
+    bound(socket.SOCK_DGRAM).close()
+    rows.append("bind=ok")
+except OSError as e:
+    rows.append(f"bind={name(e)}")
+    devs = devs or ["none"]
+for addr in SPOTS["targets"] if rows[0] == "bind=ok" else []:
+    s = bound(socket.SOCK_STREAM)
+    try:
+        s.connect((addr, SPOTS["tcp"]))
+        rows.append(f"tcp={addr}:connected")
+    except OSError as e:
+        rows.append(f"tcp={addr}:{name(e)}")
+    finally:
+        s.close()
+    s = bound(socket.SOCK_DGRAM)
+    try:
+        s.sendto(b"x", (addr, SPOTS["udp"]))
+        rows.append(f"udp={addr}:sent")
+    except OSError as e:
+        rows.append(f"udp={addr}:{name(e)}")
+    finally:
+        s.close()
+(pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
+raise SystemExit(1)
+'''
 
 
 @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
@@ -1434,11 +1489,33 @@ class SandboxTests(RunnerBase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def listen(self, family, address):
-        s = socket.socket(family, socket.SOCK_STREAM)
-        self.addCleanup(s.close)
+    def listen(self, family, address, kind=socket.SOCK_STREAM, hits=None):
+        """A listener of the test's own that takes every connection (or datagram) as it comes, so its backlog never
+        fills however many addresses are tried; each one taken is appended to `hits` when given."""
+        s = socket.socket(family, kind)
         s.bind(address)
-        s.listen(8)
+        if kind == socket.SOCK_STREAM:
+            s.listen(128)
+
+        def take():
+            while True:
+                try:
+                    if kind == socket.SOCK_STREAM:
+                        s.accept()[0].close()
+                    else:
+                        s.recvfrom(65536)
+                except OSError:
+                    return
+                if hits is not None:
+                    hits.append(1)
+
+        def stop():
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+        threading.Thread(target=take, daemon=True).start()
+        self.addCleanup(stop)
         return s
 
     def fake_bin(self, name, body):
@@ -1447,9 +1524,11 @@ class SandboxTests(RunnerBase):
         return self.fake(f"bin-{name}/{name}", body)
 
     def report_fake(self):
+        """The report fake; self.targets is the host's IPv4 addresses it will try, read now."""
+        self.targets = host_v4()
         spots = dict(data=str(self.data), runtime=str(self.runtime), runtime_socket=str(self.runtime / "bus"),
                      run_user=f"/run/user/{os.getuid()}", port=self.port, abstract=self.abstract,
-                     host_addrs=HOST_V4, lan=LAN_SAMPLES, public="203.0.113.1")
+                     host_addrs=self.targets, lan=LAN_SAMPLES, public="203.0.113.1")
         return self.fake_bin("report", REPORT_FAKE.replace("@SPOTS@", repr(spots)))
 
     def pairs(self, lines, key):
@@ -1493,6 +1572,7 @@ class SandboxTests(RunnerBase):
         # the network is outbound only: no port on the host's loopback, no abstract socket of the host
         self.assertNotEqual(seen["loopback_tcp"], "connected")
         self.assertNotEqual(seen["abstract_socket"], "connected")
+        self.assertEqual(seen["own_loopback"], "connected")  # the sandbox's own loopback works
         self.assertEqual(seen["uid"], str(os.getuid()))
         # the system logs (the user's journal among them) and the core dumps (memory images of the user's programs)
         self.assertEqual(seen["var_log_entries"], "0" if os.path.isdir("/var/log") else "missing")
@@ -1519,7 +1599,9 @@ class SandboxTests(RunnerBase):
         self.assertEqual(seen["mcp_auth_bytes"], str(len("not-real-mcp\n")))
         self.assertEqual((seen["runtime_entries"], seen["runtime_socket"]), ("1", "connected"))
         self.assertEqual((seen["loopback_tcp"], seen["abstract_socket"]), ("connected", "connected"))
-        self.assertEqual(set(self.pairs(self.report_lines(), "host_tcp").values()), {"connected"} if HOST_V4 else set())
+        still = set(self.targets) & set(host_v4())  # a container network can go away during the run
+        reached = self.pairs(self.report_lines(), "host_tcp")
+        self.assertEqual({a: r for a, r in reached.items() if a in still and r != "connected"}, {})
         if os.path.isdir("/var/log"):
             self.assertNotEqual(seen["var_log_entries"], "0")
         self.assertTrue(set(SECRETS) <= names)  # the runner's own environment, through /proc/<parent>/environ
@@ -1531,21 +1613,46 @@ class SandboxTests(RunnerBase):
         self.assertEqual(p.returncode, 0, p.stderr)
         lines = self.report_lines()
         reached = self.pairs(lines, "host_tcp")
-        self.assertEqual(set(reached), set(HOST_V4))
+        self.assertEqual(set(reached), set(self.targets))
         return reached, lines
 
     def test_no_host_bridge_address_is_reachable(self):
         """The test's own listener on 0.0.0.0 cannot be reached through the host's bridge addresses (docker0, virbr0
         or similar), behind which containers and VMs sit; pasta would otherwise connect to them from the host."""
-        if not HOST_BRIDGES:
+        bridges = host_v4(bridges_only=True)
+        if not bridges:
             self.skipTest("this host has no bridge address (an IPv4 address off the default-route interface) to try")
         reached, _ = self.host_reach()
-        self.assertEqual({a: r for a, r in reached.items() if a in HOST_BRIDGES and r == "connected"}, {})
+        self.assertEqual({a: r for a, r in reached.items() if a in bridges and r == "connected"}, {})
+
+    def test_device_bound_sockets_reach_no_host_address(self):
+        """SO_BINDTODEVICE needs no capability and makes the kernel skip the blackhole routes, so the sandbox's
+        firewall must stop a TCP connect and a UDP datagram to each of the host's own addresses (bridges and LAN).
+        Counted where they would land: the test's own listeners on 0.0.0.0. The sandbox's copy of the host's LAN
+        address is refused inside as well (only 127.0.0.0/8 and ::1 pass on loopback), so no send succeeds at all."""
+        targets = host_v4()
+        if not targets:
+            self.skipTest("this host has no IPv4 address besides loopback")
+        tcp_hits, udp_hits = [], []
+        tcp = self.listen(socket.AF_INET, ("0.0.0.0", 0), hits=tcp_hits)
+        udp = self.listen(socket.AF_INET, ("0.0.0.0", 0), kind=socket.SOCK_DGRAM, hits=udp_hits)
+        spots = dict(targets=targets, tcp=tcp.getsockname()[1], udp=udp.getsockname()[1])
+        p = self.launch(self.fake_bin("bound", BOUND_FAKE.replace("@SPOTS@", repr(spots))))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.report_lines()
+        if lines[0] != "bind=ok":
+            self.skipTest(f"SO_BINDTODEVICE is not permitted here ({lines[0]})")
+        time.sleep(1)  # anything pasta passed on to the host has landed by now
+        self.assertEqual((len(tcp_hits), len(udp_hits)), (0, 0), lines)
+        tcp_seen, udp_seen = self.pairs(lines, "tcp"), self.pairs(lines, "udp")
+        self.assertEqual((set(tcp_seen), set(udp_seen)), (set(targets), set(targets)))
+        self.assertEqual({a: r for a, r in tcp_seen.items() if r == "connected"}, {})
+        self.assertEqual({a: r for a, r in udp_seen.items() if r == "sent"}, {})
 
     def test_the_hosts_lan_address_and_the_lan_are_not_reachable(self):
         """Nor through the host's LAN address; and no LAN or private address has a route at all, the gateway included,
         while a public address does (route lookups only: no packet goes to the LAN)."""
-        if not HOST_V4:
+        if not host_v4():
             self.skipTest("this host has no IPv4 address besides loopback")
         reached, lines = self.host_reach()
         self.assertEqual({a: r for a, r in reached.items() if r == "connected"}, {})
@@ -1585,6 +1692,7 @@ class SandboxTests(RunnerBase):
         with mock.patch.dict(os.environ, SECRETS):
             plan = self.runner.sandbox_plan(bin)
             inner = self.runner.praex_argv(plan["bin"], "the prompt", "m/x", folder)
+            before = set(host_v4())
             with self.runner.sandboxed(plan, folder, inner) as argv:
                 empty = pathlib.Path(argv[argv.index(str(self.data / "mcp-auth.json")) - 1])
                 self.assertEqual((empty.read_bytes(), empty.stat().st_mode & 0o777), (b"", 0o444))  # an empty read-only file
@@ -1602,11 +1710,11 @@ class SandboxTests(RunnerBase):
         self.assertEqual(self.runner.PASTA_ARGS, ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"])
         # then, inside pasta's namespace, sandbox_net.py blackholes the host's addresses and the private ranges
         net = argv.index("--", cut + 1)
-        self.assertEqual(argv[cut + 1:cut + 5], [sys.executable, "-I", str(HERE / "sandbox_net.py"), plan["ip"]])
-        blocks = argv[cut + 5:net]
+        self.assertEqual(argv[cut + 1:cut + 6], [sys.executable, "-I", str(HERE / "sandbox_net.py"), plan["ip"], plan["nft"]])
+        blocks = argv[cut + 6:net]
         self.assertTrue(set(self.runner.PRIVATE_NETS) <= set(blocks), blocks)
         self.assertEqual(self.runner.PRIVATE_NETS, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"])
-        self.assertTrue({f"{a}/32" for a in HOST_V4} <= set(blocks), blocks)
+        self.assertTrue({f"{a}/32" for a in before & set(host_v4())} <= set(blocks), blocks)  # those present throughout
         self.assertEqual(argv[net + 1], plan["bwrap"])
         cut = net
         self.assertEqual(argv[-len(inner) - 1:], ["--", *inner])
@@ -1682,13 +1790,14 @@ class SandboxTests(RunnerBase):
         time.sleep(3)
         self.assertFalse((pathlib.Path(r["folder"]) / "still-running").exists())  # nothing in the sandbox outlived it
 
-    def main_code(self, bin, bwrap=None, pasta=None, ip=None, private=None):
+    def main_code(self, bin, bwrap=None, pasta=None, ip=None, private=None, nft=None):
         from unittest import mock
         err = io.StringIO()
         argv = ["eval.py", "--bin", str(bin), "--only", "second-bug", "--tries", "1", "--out", str(self.out)]
         with mock.patch.object(self.runner, "BWRAP", bwrap or self.runner.BWRAP), \
                 mock.patch.object(self.runner, "PASTA", pasta or self.runner.PASTA), \
                 mock.patch.object(self.runner, "IP", ip or self.runner.IP), \
+                mock.patch.object(self.runner, "NFT", nft or getattr(self.runner, "NFT", "nft")), \
                 mock.patch.object(self.runner, "PRIVATE_NETS", private or self.runner.PRIVATE_NETS), mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             try:
@@ -1696,6 +1805,20 @@ class SandboxTests(RunnerBase):
             except SystemExit as e:
                 return e.code, err.getvalue()
         return None, err.getvalue()
+
+    def test_a_firewall_that_cannot_load_stops_before_any_run(self):
+        """Fail closed: when the nftables rules cannot load inside pasta's namespace, nothing runs (exit 2, one line)."""
+        marker = self.tmp / "ran"
+        broken = self.root / "bin-nft" / "nft"  # in the home folder: pasta's SELinux policy refuses programs in /tmp
+        broken.parent.mkdir()
+        broken.write_text("#!/bin/sh\ncat > /dev/null\necho 'Error: Could not process rule: Operation not supported' >&2\nexit 1\n")
+        broken.chmod(0o755)
+        code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), nft=str(broken))
+        self.assertEqual(code, 2)
+        self.assertEqual(err.strip(), "sandbox: the sandbox could not start: could not load the sandbox firewall: "
+                                      "Error: Could not process rule: Operation not supported")
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.runner.RUNS.exists())
 
     def test_a_route_that_cannot_be_added_stops_before_any_run(self):
         """Fail closed: when a blackhole route cannot be added inside pasta's namespace, nothing runs (exit 2, one line)."""
@@ -1708,10 +1831,10 @@ class SandboxTests(RunnerBase):
         self.assertFalse(marker.exists())
         self.assertFalse(self.runner.RUNS.exists())
 
-    def test_no_bwrap_no_pasta_or_no_ip_stops_before_any_run(self):
+    def test_no_bwrap_pasta_ip_or_nft_stops_before_any_run(self):
         marker = self.tmp / "ran"
         for tool, kw in (("bwrap", dict(bwrap="praex-eval-no-such-bwrap")), ("pasta", dict(pasta="praex-eval-no-such-pasta")),
-                         ("ip", dict(ip="praex-eval-no-such-ip"))):
+                         ("ip", dict(ip="praex-eval-no-such-ip")), ("nft", dict(nft="praex-eval-no-such-nft"))):
             with self.subTest(missing=tool):
                 code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), **kw)
                 self.assertEqual(code, 2)

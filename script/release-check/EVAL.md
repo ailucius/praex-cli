@@ -36,17 +36,30 @@ the user's sockets, so inside the sandbox:
 - The network reaches the public internet only: no host, no LAN, no localhost. `pasta --config-net -t none -u none
   -T none -U none --no-map-gw` gives the run a network namespace of its own with no port forwarded in either
   direction and no path to the host's `127.0.0.1` or to its abstract unix sockets. pasta would still connect, from
-  the host, to any other host address. So inside that namespace, before bwrap starts, `sandbox_net.py` adds blackhole
-  routes, and nothing runs if one cannot be added (exit 2, one line). The routes cover:
+  the host, to any other host address. So inside that namespace, before bwrap starts, `sandbox_net.py` loads an
+  nftables firewall and adds blackhole routes, and nothing runs if a rule or a route cannot be added (exit 2, one
+  line). Both cover:
   - every address of every host interface (IPv4 and IPv6), read at each run's start: the LAN address and the
     docker, libvirt and other bridges, so neither host services nor the containers and VMs behind the bridges are
     reachable;
   - the private, shared and link-local ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`,
     `100.64.0.0/10`, `fc00::/7` and `fe80::/10`;
-  - both halves of each connected route pasta copied from the host, which covers the whole LAN, the gateway
+  - each subnet pasta copied from the host (its connected routes), which covers the whole LAN, the gateway
     included.
 
-  The default route stays, so the CLI reaches the hosted gateway. This needs `ip` (iproute2). DNS goes through the
+  The firewall (table `inet praex_sandbox`, output hook) is the layer that holds. It rejects every packet the run
+  sends to those addresses, of any protocol and whatever the socket's options, and to multicast and broadcast
+  addresses; TCP gets a reset, so nothing waits. A socket bound to the interface (`SO_BINDTODEVICE` or
+  `IP_UNICAST_IF`, which need no privilege) skips the routing table but not the firewall. It lets through only the
+  run's own loopback (`127.0.0.0/8`, `::1`) and IPv6 neighbour discovery for the next hop. The gateway is only the
+  next hop of the default route (ARP or neighbour discovery), so rejecting packets addressed to it does not stop
+  outbound traffic (measured: outbound HTTPS works with it rejected). The routes are a second layer: an ordinary
+  socket gets no route to those addresses at all. The router's public address, like any public address, stays
+  reachable.
+
+  The default route stays, so the CLI reaches the hosted gateway. This needs `ip` (iproute2) and `nft` (nftables);
+  pasta's namespace must allow nftables (measured on Fedora; elsewhere a refusal stops the runner with exit 2 and
+  one line, never a run without the firewall). DNS goes through the
   host resolver's socket in `/run/systemd/resolve`, which stays visible. pasta prints one harmless line into each
   run's log, `Couldn't get any nameserver address`, when the host's resolver is `127.0.0.53`.
 - These folders are empty tmpfs (the ones in `/var` only when they exist):
@@ -79,7 +92,7 @@ the user's sockets, so inside the sandbox:
 - The run's output reaches its log through a pipe the runner copies. With SELinux enforcing (Fedora), pasta's policy
   turns a log file in the home folder into `/dev/null` when it is handed over directly, and the log comes out empty.
 
-If `bwrap`, `pasta` or `ip` is missing, or the sandbox cannot start, the runner stops with exit 2 and one line before
+If `bwrap`, `pasta`, `ip` or `nft` is missing, or the sandbox cannot start, the runner stops with exit 2 and one line before
 any run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
 
 The agent's shell can still read what the CLI itself must use: the sign-in and past sessions in the bound data

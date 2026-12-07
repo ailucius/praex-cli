@@ -42,8 +42,8 @@ the user's sockets: / is read-only; the home folder, /tmp, /var/tmp, /run, the u
 core dumps and the mail spool are empty tmpfs (no session bus, ssh agent, key agent or service manager socket to
 start anything outside; no journal, no memory image of the user's programs); the process and other namespaces are
 new (no ancestor process and its environment is visible); the network is pasta's and reaches the public internet
-only: no forwarded port, no localhost or abstract socket of the host, and blackhole routes (sandbox_net.py) for the
-host's own addresses, its LAN and the private ranges. So the CLI still reaches the hosted gateway, with DNS through
+only: no forwarded port, no localhost or abstract socket of the host, and an nftables firewall plus blackhole routes
+(sandbox_net.py) for the host's own addresses, its LAN and the private ranges. So the CLI still reaches the hosted gateway, with DNS through
 the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
 --bin (read-only; it may hold only the binary), and the CLI data folder (read-write): DIR with --home, else only
 $XDG_DATA_HOME/praex (the sign-in and the session database), with mcp-auth.json masked (when it exists) and memory/
@@ -72,8 +72,11 @@ PASTA = "pasta"  # from passt; looked up on PATH when the sandbox is set up
 PASTA_ARGS = ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"]
 # pasta still connects, from the host itself, to any other address of the host (its docker and libvirt bridges, and
 # the containers and VMs behind them) and to the LAN. So inside pasta's namespace, before bwrap starts, sandbox_net.py
-# blackholes the host's own addresses (read at each run's start), these ranges, and the LAN pasta copied from the host.
+# rejects (nftables, output hook) and blackholes the host's own addresses (read at each run's start), these ranges,
+# and the LAN pasta copied from the host. The firewall is the layer that holds: a socket bound to the interface
+# (SO_BINDTODEVICE, IP_UNICAST_IF) skips routes, not the output hook.
 IP = "ip"  # iproute2; looked up on PATH, then in /usr/sbin and /sbin, when the sandbox is set up
+NFT = "nft"  # nftables, the same way: the firewall layer, which socket options cannot get around
 NET_STEP = HERE / "sandbox_net.py"
 PRIVATE_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]
 # Hidden like the home folder, when they exist: the system logs (the user's own journal among them), the core dumps
@@ -243,10 +246,12 @@ def sandbox_plan(bin, home=None):
     if not pasta:
         raise SandboxError(f"{PASTA} (from passt) was not found; it gives each run an outbound-only network. Install it, "
                            "or pass --no-sandbox to run without the sandbox")
-    ip = shutil.which(IP, path=os.pathsep.join([os.environ.get("PATH", ""), "/usr/sbin", "/sbin"]))
-    if not ip:
-        raise SandboxError(f"{IP} (iproute2) was not found; the sandbox blocks the host and the LAN with it. Install it, "
-                           "or pass --no-sandbox to run without the sandbox")
+    tools = os.pathsep.join([os.environ.get("PATH", ""), "/usr/sbin", "/sbin"])
+    ip, nft = shutil.which(IP, path=tools), shutil.which(NFT, path=tools)
+    for name, found, pkg in ((IP, ip, "iproute2"), (NFT, nft, "nftables")):
+        if not found:
+            raise SandboxError(f"{name} ({pkg}) was not found; the sandbox blocks the host and the LAN with it. Install it, "
+                               "or pass --no-sandbox to run without the sandbox")
     found = shutil.which(str(bin))
     if not found:
         raise SandboxError(f"no executable {bin}")
@@ -279,7 +284,7 @@ def sandbox_plan(bin, home=None):
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
-    return dict(pasta=pasta, ip=ip, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
+    return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
 
 
 def host_blocks(ip):
@@ -299,7 +304,8 @@ def host_blocks(ip):
 
 def sandbox_argv(plan, folder, argv, empty=None, blocks=()):
     """pasta around bwrap around argv. pasta: a network namespace of its own, outbound only (PASTA_ARGS); in it,
-    sandbox_net.py first blackholes `blocks` and the LAN pasta copied from the host, then execs bwrap. bwrap: new
+    sandbox_net.py first rejects (nftables) and blackholes `blocks` and the LAN pasta copied from the host, then
+    execs bwrap. bwrap: new
     namespaces, keeping pasta's network, this user's uid and gid, / read-only, a fresh /dev and /proc, then the plan's
     mounts and the run folder (read-write), parents before children so a bind inside the home folder lands on the
     empty tmpfs. Each masked file becomes a read-only bind of `empty`, an empty file (a bind of /dev/null is mounted
@@ -311,7 +317,7 @@ def sandbox_argv(plan, folder, argv, empty=None, blocks=()):
            *((p, ["--bind", p, p]) for p in [*plan["rw"], str(folder)]),
            *((p, ["--ro-bind", str(empty), p]) for p in plan["null"])]
     order = sorted(range(len(ops)), key=lambda i: (len(pathlib.PurePosixPath(ops[i][0]).parts), i))
-    out = [plan["pasta"], *PASTA_ARGS, "--", sys.executable, "-I", str(NET_STEP), plan["ip"], *blocks, "--",
+    out = [plan["pasta"], *PASTA_ARGS, "--", sys.executable, "-I", str(NET_STEP), plan["ip"], plan["nft"], *blocks, "--",
            plan["bwrap"], "--unshare-all", "--unshare-user", "--share-net", "--uid", str(os.getuid()), "--gid", str(os.getgid()),
            "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     for i in order:
