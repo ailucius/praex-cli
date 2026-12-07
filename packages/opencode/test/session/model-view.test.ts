@@ -310,12 +310,19 @@ function renderConversation(view: View) {
         else if (part && typeof part === "object" && "text" in part) lines.push(String(part.text))
         else if (part !== undefined && part !== null) lines.push(JSON.stringify(part))
       }
-      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : []
-      for (const call of calls as { function?: { name?: unknown; arguments?: unknown } }[])
-        lines.push(`[tool call] ${String(call.function?.name)} ${String(call.function?.arguments)}`)
-      return [normalize(lines.join("\n"), view.replace) as string]
+      const calls: unknown[] = Array.isArray(message.tool_calls) ? message.tool_calls : []
+      for (const call of calls) {
+        const fn = field(call, "function")
+        lines.push(`[tool call] ${String(field(fn, "name"))} ${String(field(fn, "arguments"))}`)
+      }
+      return [String(normalize(lines.join("\n"), view.replace))]
     })
     .join("\n")
+}
+
+// One property of a parsed body value, or undefined when the value is not an object.
+function field(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Reflect.get(value, key) : undefined
 }
 
 function renderShape(view: View) {

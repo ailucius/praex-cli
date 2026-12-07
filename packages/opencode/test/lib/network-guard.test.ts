@@ -79,11 +79,14 @@ describe("installed by test/preload.ts", () => {
     // a guard that let it through would hit the stub, not the network.
     const sent: unknown[] = []
     const stub = NetworkGuard.wrapFetch(async (input: unknown) => (sent.push(input), new Response("sent")), guard)
-    await expect(stub({ url: "https://chat.praex.ai/x" } as unknown as Request)).rejects.toMatchObject({
-      host: "chat.praex.ai",
-    })
+    const viaStub = await stub({ url: "https://chat.praex.ai/x" }).catch((error: unknown) => error)
+    expect(viaStub).toMatchObject({ host: "chat.praex.ai" })
     expect(sent).toEqual([])
-    await expect(fetch({ url: "https://praex.ai/x" } as unknown as Request)).rejects.toMatchObject({ rule: "praex.ai" })
+    // fetch's types take no plain object, so the installed fetch is called through Reflect.apply.
+    const viaFetch: unknown = await Promise.resolve(
+      Reflect.apply(fetch, globalThis, [{ url: "https://praex.ai/x" }]),
+    ).catch((error: unknown) => error)
+    expect(viaFetch).toMatchObject({ rule: "praex.ai" })
     expect(await logged()).toBe("refused api.praex.ai\nrefused praex.ai\nrefused chat.praex.ai\n")
   })
 
