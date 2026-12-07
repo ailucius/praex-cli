@@ -22,7 +22,7 @@ import {
 } from "../middleware/workspace-routing"
 import { ApiNotFoundError, PermissionNotFoundError, SessionBusyError, UnknownError } from "../errors"
 import { described } from "./metadata"
-import { QueryBoolean } from "./query"
+import { QueryBoolean, QueryNumber } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 
@@ -32,9 +32,9 @@ export const ListQuery = Schema.Struct({
   scope: Schema.optional(Schema.Literals(["project"])),
   path: Schema.optional(Schema.String),
   roots: Schema.optional(QueryBoolean),
-  start: Schema.optional(Schema.NumberFromString),
+  start: Schema.optional(QueryNumber),
   search: Schema.optional(Schema.String),
-  limit: Schema.optional(Schema.NumberFromString),
+  limit: Schema.optional(QueryNumber),
 })
 export const DiffQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
@@ -42,7 +42,7 @@ export const DiffQuery = Schema.Struct({
 })
 export const MessagesQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
-  limit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+  limit: Schema.optional(QueryNumber.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   before: Schema.optional(Schema.String),
 })
 export const StatusMap = Schema.Record(Schema.String, SessionStatus.Info)

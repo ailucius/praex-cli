@@ -244,19 +244,22 @@ describe("PublicApi OpenAPI v2 errors", () => {
     }
   })
 
+  // Workspace-routed endpoints also document the routing middleware's own 404 (NotFoundError).
   test("documents permission and question not-found errors", () => {
     const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
 
-    expect(
-      componentName(responseRef(spec.paths["/permission/{requestID}/reply"]?.post?.responses?.["404"]) ?? ""),
-    ).toBe("PermissionNotFoundError")
+    expect(componentNames(spec.paths["/permission/{requestID}/reply"]?.post?.responses?.["404"])).toEqual([
+      "PermissionNotFoundError",
+      "NotFoundError",
+    ])
     for (const route of [
       ["post", "/question/{requestID}/reply"],
       ["post", "/question/{requestID}/reject"],
     ] as const) {
-      expect(componentName(responseRef(spec.paths[route[1]]?.[route[0]]?.responses?.["404"]) ?? "")).toBe(
+      expect(componentNames(spec.paths[route[1]]?.[route[0]]?.responses?.["404"])).toEqual([
         "QuestionNotFoundError",
-      )
+        "NotFoundError",
+      ])
     }
     for (const route of [
       ["post", "/api/session/{sessionID}/question/{requestID}/reply"],
@@ -280,9 +283,10 @@ describe("PublicApi OpenAPI v2 errors", () => {
       ["post", "/mcp/{name}/connect"],
       ["post", "/mcp/{name}/disconnect"],
     ] as const) {
-      expect(componentName(responseRef(spec.paths[route[1]]?.[route[0]]?.responses?.["404"]) ?? "")).toBe(
+      expect(componentNames(spec.paths[route[1]]?.[route[0]]?.responses?.["404"])).toEqual([
         "McpServerNotFoundError",
-      )
+        "NotFoundError",
+      ])
     }
   })
 
@@ -295,9 +299,10 @@ describe("PublicApi OpenAPI v2 errors", () => {
       ["delete", "/pty/{ptyID}"],
       ["post", "/pty/{ptyID}/connect-token"],
     ] as const) {
-      expect(componentName(responseRef(spec.paths[route[1]]?.[route[0]]?.responses?.["404"]) ?? "")).toBe(
+      expect(componentNames(spec.paths[route[1]]?.[route[0]]?.responses?.["404"])).toEqual([
         "PtyNotFoundError",
-      )
+        "NotFoundError",
+      ])
     }
     expect(componentName(responseRef(spec.paths["/pty/{ptyID}/connect-token"]?.post?.responses?.["403"]) ?? "")).toBe(
       "PtyForbiddenError",
@@ -312,8 +317,9 @@ describe("PublicApi OpenAPI v2 errors", () => {
   test("documents project not-found errors", () => {
     const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
 
-    expect(componentName(responseRef(spec.paths["/project/{projectID}"]?.patch?.responses?.["404"]) ?? "")).toBe(
+    expect(componentNames(spec.paths["/project/{projectID}"]?.patch?.responses?.["404"])).toEqual([
       "ProjectNotFoundError",
-    )
+      "NotFoundError",
+    ])
   })
 })

@@ -12,7 +12,7 @@ import { Context, Data, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import * as Socket from "effect/unstable/socket/Socket"
-import { InvalidRequestError, notFound } from "../errors"
+import { ApiNotFoundError, InvalidRequestError, notFound } from "../errors"
 
 // Query fields this middleware reads from the URL. Spread into every
 // endpoint query schema in groups that apply WorkspaceRoutingMiddleware, so
@@ -55,13 +55,17 @@ export class WorkspaceRouteContext extends Context.Service<
   }
 >()("@opencode/ExperimentalHttpApiWorkspaceRouteContext") {}
 
+// Declared for the API contract only: the middleware answers these itself (invalidWorkspaceResponse,
+// missingWorkspaceResponse). Declaring them puts its 400 and 404 on every routed endpoint in the OpenAPI
+// document and the SDK types. Only legacy routes use it, so it sends the legacy bodies, which the public
+// document names BadRequestError and NotFoundError.
 export class WorkspaceRoutingMiddleware extends HttpApiMiddleware.Service<
   WorkspaceRoutingMiddleware,
   {
     provides: WorkspaceRouteContext
     requires: Session.Service
   }
->()("@opencode/ExperimentalHttpApiWorkspaceRouting") {}
+>()("@opencode/ExperimentalHttpApiWorkspaceRouting", { error: [InvalidRequestError, ApiNotFoundError] }) {}
 
 function requestURL(request: HttpServerRequest.HttpServerRequest): URL {
   return new URL(request.url, "http://localhost")

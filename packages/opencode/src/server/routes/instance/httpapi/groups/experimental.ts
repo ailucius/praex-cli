@@ -15,7 +15,7 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { described } from "./metadata"
-import { QueryBoolean } from "./query"
+import { QueryBoolean, QueryNumber } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 
@@ -76,10 +76,10 @@ export class WorktreeApiError extends Schema.ErrorClass<WorktreeApiError>("Workt
 export const SessionListQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
   roots: Schema.optional(QueryBoolean),
-  start: Schema.optional(Schema.NumberFromString),
-  cursor: Schema.optional(Schema.NumberFromString),
+  start: Schema.optional(QueryNumber),
+  cursor: Schema.optional(QueryNumber),
   search: Schema.optional(Schema.String),
-  limit: Schema.optional(Schema.NumberFromString),
+  limit: Schema.optional(QueryNumber),
   archived: Schema.optional(QueryBoolean),
 })
 

@@ -10,6 +10,12 @@ import ignore from "ignore"
 import path from "path"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
+import { FileNotFoundError, InvalidRequestError } from "../errors"
+
+// Fixed text: the body names no server path, only the field the client sent.
+function pathEscapes() {
+  return new InvalidRequestError({ message: "Path escapes the location", kind: "Query", field: "path" })
+}
 
 export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handlers) =>
   Effect.gen(function* () {
@@ -65,6 +71,11 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
 
     const list = Effect.fn("FileHttpApi.list")(function* (ctx: { query: { path: string } }) {
       const directory = (yield* InstanceState.context).directory
+      // The filesystem service dies on both of these; they are client errors, so answer them here.
+      const target = path.resolve(directory, ctx.query.path)
+      if (!FSUtil.contains(directory, target)) return yield* pathEscapes()
+      if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(target))))
+        return yield* new FileNotFoundError({ path: ctx.query.path, message: `Path not found: ${ctx.query.path}` })
       return yield* filesystem(
         Effect.gen(function* () {
           const fs = yield* FileSystem.Service
@@ -96,7 +107,7 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
     const content = Effect.fn("FileHttpApi.content")(function* (ctx: { query: { path: string } }) {
       const directory = (yield* InstanceState.context).directory
       const file = path.resolve(directory, ctx.query.path)
-      if (!FSUtil.contains(directory, file)) return yield* Effect.die(new Error("Path escapes the location"))
+      if (!FSUtil.contains(directory, file)) return yield* pathEscapes()
       if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(file)))) return { type: "text" as const, content: "" }
       return yield* filesystem(
         FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make(ctx.query.path) })),
