@@ -9,6 +9,13 @@ export * as NetworkGuard from "./network-guard"
 // - A test that reaches or refuses hosts on purpose sends those lines to a log of its own (divert, or the child's
 //   logEnv), so the run's log, and the line test/preload.ts prints at the end, show only what nobody meant to send.
 // Matching is on the parsed hostname only, never on a substring of the whole URL.
+// Limits, what the guard does not see:
+// - Redirects are not re-checked, only the first URL. A custom domain or CNAME pointing at Cloud Run is not caught:
+//   the rules match host names, not where they resolve.
+// - Only fetch, WebSocket and an import of "ws" are wrapped. Bun.fetch and node http, https and net are not (src
+//   sends nothing through them today), and require("ws") in a spawned child is open.
+// - A test that replaces globalThis.fetch without restoring it, or calls mock.module("ws"), removes the guard.
+// - A nested `bun test` run (test/mcp/reconnect-real.test.ts) logs to its own data folder, not to this run's log.
 import fs from "fs"
 import path from "path"
 import { mock } from "bun:test"
