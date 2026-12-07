@@ -39,14 +39,17 @@ export const shows = (tabId: number, origin: string) => showsSite(tabId, (o) => 
 
 /**
  * The check after a page method has collected what it returns from the page (text, a picture, facts about an element),
- * right before it returns them: true while the tab still shows the site the request names. A page can come back with no
- * request the extension could pause (a restore from the back-forward cache), so this is what keeps such a page out of a
- * result. `also` accepts more sites: an action's follow-up read passes the ones the session approved.
+ * right before it returns them: true while the tab still shows the site the request names, and its main frame has
+ * committed no document since `page` (the tab's document number, `pageOf`, read before the collection started). A page
+ * can come back with no request the extension could pause (a restore from the back-forward cache), and the tab can be
+ * back on the asked site by the time of the check, so the site alone does not say where the result came from. `also`
+ * accepts more sites: an action's follow-up read passes the ones the session approved.
  */
-export function stillShows(req: Request, also?: (origin: string) => boolean): Promise<boolean> {
+export async function stillShows(req: Request, page: number, also?: (origin: string) => boolean): Promise<boolean> {
   const { tabId } = owned(req)
   const origin = String(req.params.origin)
-  return showsSite(tabId, (o) => o === origin || also?.(o) === true)
+  if (pageOf(tabId) !== page) return false
+  return (await showsSite(tabId, (o) => o === origin || also?.(o) === true)) && pageOf(tabId) === page
 }
 
 /**
@@ -351,8 +354,8 @@ export const read = async (req: Request) => {
     from: typeof from === "number" ? from : undefined,
     max: cap,
   })
-  // The tab may have moved on while the text was collected: text from a site the request did not name is never returned.
-  if (!(await stillShows(req))) throw siteChanged()
+  // The tab may have moved on while the text was collected: text from another page than the one read is never returned.
+  if (!(await stillShows(req, page))) throw siteChanged()
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -397,6 +400,8 @@ const CAPTURE_LIMIT_MS = 15_000
 
 export const screenshot = async (req: Request) => {
   const { tabId } = owned(req)
+  await attach(tabId) // first, as attaching starts a new document number
+  const page = pageOf(tabId)
   // A background tab may not produce frames; a viewport override makes it render one at its current size.
   const m = await cdp<{ cssVisualViewport: { clientWidth: number; clientHeight: number } }>(tabId, "Page.getLayoutMetrics")
   const width = Math.max(1, Math.round(m.cssVisualViewport.clientWidth))
@@ -419,8 +424,8 @@ export const screenshot = async (req: Request) => {
       retry = setInterval(() => void override().then(ask, (error) => (error as { code?: string }).code === "tab_closed" && reject(error)), CAPTURE_RETRY_MS)
       give = setTimeout(() => reject(fail("timeout", "The browser did not answer in time.")), CAPTURE_LIMIT_MS)
     })
-    // The capture can take seconds: a picture of a page on another site by then is never returned.
-    if (!(await stillShows(req))) throw siteChanged()
+    // The capture can take seconds: a picture taken while the tab moved to another page is never returned.
+    if (!(await stillShows(req, page))) throw siteChanged()
     return { png: shot.data }
   } finally {
     clearInterval(retry)

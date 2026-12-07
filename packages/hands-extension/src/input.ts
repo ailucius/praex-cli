@@ -12,7 +12,8 @@ export const ACTION_CAP = 12_000
 const FILE_PICKER = "A file picker opened. Ask the user to choose the file."
 const QUIET_MS = 150
 
-type Dialog = { type: string; message: string; defaultPrompt?: string }
+/** `page`: the tab's document number when the dialog opened, so its message is known to come from that document. */
+type Dialog = { type: string; message: string; defaultPrompt?: string; page: number }
 type Action = { text?: string; next?: number; dialog?: { type: string; message: string } }
 
 /** What the page-side function reports about one element. */
@@ -61,7 +62,7 @@ onAttach.push(async (tabId) => {
 export function onEvent(tabId: number, method: string, params: Record<string, any>) {
   const t = state(tabId)
   if (method === "Page.javascriptDialogOpening") {
-    t.dialog = { type: String(params.type), message: String(params.message ?? ""), defaultPrompt: params.defaultPrompt }
+    t.dialog = { type: String(params.type), message: String(params.message ?? ""), defaultPrompt: params.defaultPrompt, page: pageOf(tabId) }
     for (const wake of [...t.onDialog]) wake()
   } else if (method === "Page.javascriptDialogClosed") t.dialog = undefined
   else if (method === "Page.fileChooserOpened") t.chooser = true
@@ -154,17 +155,17 @@ async function settle(tabId: number, t: TabInput, started: number) {
 
 /**
  * True while the tab shows a site an action's result may come from: the site the request names, or one the session
- * approved (a move there went through the question, or needed none). Not a page the tab came back to with no request
- * to pause, such as a restore from the back-forward cache.
+ * approved (a move there went through the question, or needed none), with no new document since `page`. Not a page
+ * the tab came back to with no request to pause, such as a restore from the back-forward cache.
  */
-const resultSite = (req: Request, s: SessionState, tabId: number) => stillShows(req, (o) => approvedFor(s, tabId, o))
+const resultSite = (req: Request, s: SessionState, tabId: number, page: number) => stillShows(req, page, (o) => approvedFor(s, tabId, o))
 
 async function followUp(req: Request, s: SessionState, tabId: number): Promise<{ text: string; next?: number }> {
   const page = pageOf(tabId)
   const [nodes, { url, title }] = await Promise.all([fullTree(tabId), info(tabId)])
   const snap = format(nodes, { url, title, doc: page, max: ACTION_CAP })
   // The action itself ran on the approved site, so it is not a failure: its result says where the tab went instead.
-  if (!(await resultSite(req, s, tabId))) return { text: MOVED_AFTER }
+  if (!(await resultSite(req, s, tabId, page))) return { text: MOVED_AFTER }
   keepRefs(s, tabId, snap.refs, page)
   return snap.next === undefined ? { text: snap.text } : { text: snap.text, next: snap.next }
 }
@@ -205,9 +206,9 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
   try {
     const first = await Promise.race([body, dialogOpened, watch.promise])
     if (first === "dialog") {
-      const dialog = { type: t.dialog!.type, message: t.dialog!.message }
-      // A dialog's message is page text too.
-      return (await resultSite(req, s, tabId)) ? { dialog } : { text: MOVED_AFTER }
+      const { type, message, page } = t.dialog!
+      // A dialog's message is page text too: it comes back only while the tab still shows the document that opened it.
+      return (await resultSite(req, s, tabId, page)) ? { dialog: { type, message } } : { text: MOVED_AFTER }
     }
     const note = t.chooser ? `${FILE_PICKER}\n` : ""
     return { ...first, text: `${note}${first?.text ?? ""}` }
@@ -490,13 +491,16 @@ async function underFrame(tabId: number, target: Target, facts: Facts): Promise<
 
 export const inspect = async (req: Request) => {
   const { s, tabId } = owned(req)
+  await attach(tabId) // first, as attaching starts a new document number
+  const page = pageOf(tabId)
   const out = await described(req, s, tabId).catch(async (error) => {
-    // The open-dialog error carries the dialog's message, which is page text too.
-    if ((error as { code?: string }).code !== "tab_closed" && !(await stillShows(req).catch(() => true))) throw siteChanged()
+    // The open-dialog error carries the dialog's message, which is page text too. A check that cannot run is a failed
+    // check: its own error (the tab is gone, or no longer the session's) goes out instead.
+    if ((error as { code?: string }).code !== "tab_closed" && !(await stillShows(req, page))) throw siteChanged()
     throw error
   })
-  // Facts about an element (its name, its site) come back only from the site the request names.
-  if (!(await stillShows(req))) throw siteChanged()
+  // Facts about an element (its name, its site) come back only from the page of the site the request names.
+  if (!(await stillShows(req, page))) throw siteChanged()
   return out
 }
 
@@ -581,6 +585,8 @@ export const click = async (req: Request) => {
     await mouse("mousePressed", 1, mask)
     await mouse("mouseReleased", 1, 0)
     if (double === true) {
+      // The first click is the likeliest thing to move the frame under the point: judge it again.
+      await aim()
       onSiteNow(req, tabId)
       await mouse("mousePressed", 2, mask)
       await mouse("mouseReleased", 2, 0)
