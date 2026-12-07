@@ -917,6 +917,8 @@ export const dict = {
   "common.dismiss": "Dismiss",
   "common.moreCountSuffix": " (+{{count}} more)",
   "common.requestFailed": "Request failed",
+  "error.lazyLoad.message": "This part of Praex could not load. Reload to continue.",
+  "error.lazyLoad.reload": "Reload",
   "common.moreOptions": "More options",
   "common.learnMore": "Learn more",
   "common.rename": "Rename",
