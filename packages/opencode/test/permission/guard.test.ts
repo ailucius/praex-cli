@@ -868,3 +868,47 @@ describe("heredoc bounds follow bash", () => {
     expect(asks(command)).toBeUndefined()
   })
 })
+
+// 7 Dec: a reserved word in front of a command ("then", "do", "!") hid it from every check.
+describe("shell keywords do not hide the command after them", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+
+  test.each([
+    ["for f in *; do rm -rf ~; done", HOME],
+    ["if true; then rm -rf ~; fi", HOME],
+    ["if true; then echo; else rm -rf ~; fi", HOME],
+    ["if false; then :; elif rm -rf ~; then :; fi", HOME],
+    ["while rm -rf ~; do :; done", HOME],
+    ["until rm -rf ~; do :; done", HOME],
+    ["! rm -rf ~", HOME],
+    ["{ rm -rf ~; }", HOME],
+    ["( rm -rf ~ )", HOME],
+    ["time -p rm -rf ~", HOME],
+    ["time ! rm -rf ~", HOME],
+    ["time -f %e rm -rf ~", HOME],
+    ["if true; then if true; then rm -rf ~; fi; fi", HOME],
+    ["case x in x) rm -rf ~;; esac", HOME],
+    ["if true; then sudo ls; fi", "Runs a command as root (sudo)"],
+    ["for f in a; do git reset --hard; done", "Discards uncommitted changes (git reset --hard)"],
+    ['while true; do bash -c "rm -rf ~"; done', HOME],
+    ['if true; then env -S "rm -rf ~"; fi', HOME],
+    ["if cd /; then rm -rf etc; fi", "Deletes a top-level system folder"],
+    ["for f in $(rm -rf ~); do :; done", HOME],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    'for f in *.ts; do echo "$f"; done',
+    "for f in rm sudo; do echo $f; done",
+    "select x in rm sudo; do echo $x; break; done",
+    "if [ -d build ]; then rm -rf build; fi",
+    'while read -r line; do echo "$line"; done < input.txt',
+    "! grep -q TODO src/a.ts",
+    "time bun test",
+    "if true; then echo ok; else echo no; fi",
+    "for ((i = 0; i < 3; i++)); do echo $i; done",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+})

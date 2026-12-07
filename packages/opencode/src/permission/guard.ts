@@ -84,6 +84,8 @@ const WRAPPER_VALUES: Record<string, string[]> = {
   ionice: ["-c", "-n", "-p", "-t", "--class", "--classdata"],
   stdbuf: ["-i", "-o", "-e"],
   timeout: ["-s", "-k", "--signal", "--kill-after"],
+  // the time program's format and output file ("time -f %e cmd")
+  time: ["-f", "-o", "--format", "--output"],
 }
 const ROOT_RUNNERS: Record<string, string> = {
   su: "Runs a command as another user (su)",
@@ -669,9 +671,47 @@ function substitutions(body: string): string[] {
   return subs
 }
 
-// Drops leading "VAR=value" assignments and wrappers like env/nohup/time, and reports sudo.
-function unwrap(command: Command): { words: Command; sudo: boolean } {
+// Reserved words that stand in front of a command ("then rm", "do rm", "! rm") or close a compound command; none of
+// them is a command itself
+const KEYWORDS = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "while",
+  "until",
+  "do",
+  "!",
+  "{",
+  "(",
+  "fi",
+  "done",
+  "esac",
+  "}",
+  ")",
+])
+
+// Drops the reserved words in front of a command, and time with its options ("time -p", "time ! cmd"). A loop
+// header ("for x in ...", "select x in ...") is not a command: its words are what the loop goes over, so nothing is
+// left.
+function reserved(command: Command): Command {
   let words = command
+  while (words.length) {
+    const text = words[0]!.text
+    if (text === "for" || text === "select") return []
+    if (KEYWORDS.has(text)) words = words.slice(1)
+    else if (text === "time") {
+      words = words.slice(1)
+      while (words.length && words[0]!.text.startsWith("-"))
+        words = words.slice(WRAPPER_VALUES.time!.includes(words[0]!.text) ? 2 : 1)
+    } else break
+  }
+  return words
+}
+
+// Drops leading reserved words, "VAR=value" assignments and wrappers like env/nohup/time, and reports sudo.
+function unwrap(command: Command): { words: Command; sudo: boolean } {
+  let words = reserved(command)
   let sudo = false
   while (words.length) {
     const text = words[0]!.text
@@ -1149,9 +1189,10 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
     const reason = checkShellCommand(args.map((word) => word.text).join(" "), ctx, depth + 1)
     if (reason) return reason
   }
-  const split = command.findIndex((word) => word.text === "-S" || word.text === "--split-string")
-  if (split !== -1 && path.basename(command[0]?.text ?? "") === "env" && command[split + 1]) {
-    const reason = checkShellCommand(command[split + 1]!.text, ctx, depth + 1)
+  const bare = reserved(command)
+  const split = bare.findIndex((word) => word.text === "-S" || word.text === "--split-string")
+  if (split !== -1 && path.basename(bare[0]?.text ?? "") === "env" && bare[split + 1]) {
+    const reason = checkShellCommand(bare[split + 1]!.text, ctx, depth + 1)
     if (reason) return reason
   }
   if (head === "rm") return checkRm(args, ctx)
