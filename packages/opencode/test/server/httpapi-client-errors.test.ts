@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Exit, Schema } from "effect"
+import { Exit, JsonSchema, Schema, SchemaRepresentation } from "effect"
 import { HttpApi, OpenApi } from "effect/unstable/httpapi"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { Server } from "../../src/server/server"
@@ -92,6 +93,38 @@ describe("client errors on instance routes", () => {
     }
   })
 
+  test("a symlink that points outside the location is the same 400", async () => {
+    await using outside = await tmpdir()
+    await using tmp = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false },
+      init: async (dir) => {
+        await fs.mkdir(path.join(dir, "inside"))
+        await Bun.write(path.join(outside.path, "secret.txt"), "outside")
+        await fs.symlink(outside.path, path.join(dir, "out"))
+        await fs.symlink(path.join(outside.path, "secret.txt"), path.join(dir, "secret-link.txt"))
+        await fs.symlink(path.join(dir, "inside"), path.join(dir, "inside-link"))
+      },
+    })
+
+    for (const route of [
+      `${FilePaths.list}?path=out`,
+      `${FilePaths.content}?path=secret-link.txt`,
+      `${FilePaths.content}?path=out/secret.txt`,
+    ]) {
+      const response = await get(route, tmp.path)
+      const text = await response.text()
+      expect(response.status, route).toBe(400)
+      expect(JSON.parse(text), route).toEqual({
+        name: "BadRequest",
+        data: { message: "Path escapes the location", kind: "Query" },
+      })
+      expect(text, route).not.toContain(outside.path)
+    }
+    // A symlink that stays inside is listed as before.
+    expect((await get(`${FilePaths.list}?path=inside-link`, tmp.path)).status).toBe(200)
+  })
+
   test("GET /file/content still answers empty text for a missing file", async () => {
     await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
 
@@ -149,6 +182,62 @@ describe("declared client errors in the OpenAPI document", () => {
       ]
     })
     expect(missing).toEqual([])
+  })
+})
+
+describe("one wire shape per documented 400 on the file routes", () => {
+  const spec = OpenApi.fromApi(PublicApi) as unknown as {
+    readonly paths: Record<string, Record<string, { readonly responses?: Record<string, OpenApiResponse> }>>
+    readonly components: { readonly schemas: Record<string, unknown> }
+  }
+
+  // Decoder for the body the public document declares for a route's status: its schema plus every
+  // component it reaches, read back into an Effect schema.
+  function documentedBody(route: string, status: string) {
+    const schema = spec.paths[route]?.get?.responses?.[status]?.content?.["application/json"]?.schema
+    if (!schema) throw new Error(`${route} documents no ${status} body`)
+    const $defs: Record<string, unknown> = {}
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(visit)
+      if (!node || typeof node !== "object") return
+      const ref = (node as { $ref?: unknown }).$ref
+      if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
+        const name = ref.slice("#/components/schemas/".length)
+        if (!(name in $defs)) {
+          $defs[name] = spec.components.schemas[name]
+          visit($defs[name])
+        }
+      }
+      Object.values(node).forEach(visit)
+    }
+    visit(schema)
+    const document = JsonSchema.fromSchemaOpenApi3_1({ ...schema, $defs } as JsonSchema.JsonSchema)
+    return Schema.decodeUnknownExit(
+      SchemaRepresentation.toSchema<Schema.Decoder<unknown>>(SchemaRepresentation.fromJsonSchemaDocument(document)),
+    )
+  }
+
+  test("a path escape answers the 400 body each file route documents, like a bad query does", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+
+    for (const route of [FilePaths.list, FilePaths.content]) {
+      const decode = documentedBody(route, "400")
+      const escape = await get(`${route}?path=../..`, tmp.path)
+      const badQuery = await get(route, tmp.path)
+
+      expect(escape.status, route).toBe(400)
+      expect(badQuery.status, route).toBe(400)
+      const body = await escape.json()
+      expect(Exit.isSuccess(decode(body)), `${route} path escape: ${JSON.stringify(body)}`).toBe(true)
+      expect(Exit.isSuccess(decode(await badQuery.json())), `${route} missing path`).toBe(true)
+      expect(body).toEqual({ name: "BadRequest", data: { message: "Path escapes the location", kind: "Query" } })
+    }
+  })
+
+  test("the documented 400 body rejects the tagged error shape", () => {
+    const decode = documentedBody(FilePaths.list, "400")
+    const tagged = { _tag: "InvalidRequestError", message: "Path escapes the location", kind: "Query" }
+    expect(Exit.isFailure(decode(tagged))).toBe(true)
   })
 })
 

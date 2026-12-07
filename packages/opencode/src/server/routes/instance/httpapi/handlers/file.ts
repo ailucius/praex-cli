@@ -8,14 +8,27 @@ import { AbsolutePath, RelativePath } from "@opencode-ai/core/schema"
 import { Effect, Layer, Option } from "effect"
 import ignore from "ignore"
 import path from "path"
+import { HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
-import { FileNotFoundError, InvalidRequestError } from "../errors"
+import { FileNotFoundError } from "../errors"
 
-// Fixed text: the body names no server path, only the field the client sent.
+// The 400 these routes document (BadRequestError) is the legacy body SchemaErrorMiddleware sends for a bad
+// query, so a path escape sends that body too: one shape per documented status. Fixed text, no server path.
 function pathEscapes() {
-  return new InvalidRequestError({ message: "Path escapes the location", kind: "Query", field: "path" })
+  return HttpServerResponse.jsonUnsafe(
+    { name: "BadRequest", data: { message: "Path escapes the location", kind: "Query" } },
+    { status: 400 },
+  )
 }
+
+// A symlink inside the location can point outside it. The filesystem service compares real paths and
+// dies on that; compare them here first so it is the same 400. Call only for a path that exists.
+const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: string) {
+  const fs = yield* FSUtil.Service
+  const [root, real] = yield* Effect.all([fs.realPath(directory), fs.realPath(target)]).pipe(Effect.orDie)
+  return !FSUtil.contains(root, real)
+})
 
 export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handlers) =>
   Effect.gen(function* () {
@@ -73,9 +86,10 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
       const directory = (yield* InstanceState.context).directory
       // The filesystem service dies on both of these; they are client errors, so answer them here.
       const target = path.resolve(directory, ctx.query.path)
-      if (!FSUtil.contains(directory, target)) return yield* pathEscapes()
+      if (!FSUtil.contains(directory, target)) return pathEscapes()
       if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(target))))
         return yield* new FileNotFoundError({ path: ctx.query.path, message: `Path not found: ${ctx.query.path}` })
+      if (yield* resolvesOutside(directory, target)) return pathEscapes()
       return yield* filesystem(
         Effect.gen(function* () {
           const fs = yield* FileSystem.Service
@@ -107,8 +121,9 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
     const content = Effect.fn("FileHttpApi.content")(function* (ctx: { query: { path: string } }) {
       const directory = (yield* InstanceState.context).directory
       const file = path.resolve(directory, ctx.query.path)
-      if (!FSUtil.contains(directory, file)) return yield* pathEscapes()
+      if (!FSUtil.contains(directory, file)) return pathEscapes()
       if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(file)))) return { type: "text" as const, content: "" }
+      if (yield* resolvesOutside(directory, file)) return pathEscapes()
       return yield* filesystem(
         FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make(ctx.query.path) })),
       ).pipe(
