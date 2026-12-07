@@ -2629,3 +2629,63 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
   }
 }"
 `;
+
+exports[`model view: faber-test (praex prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
+`;
+
+exports[`model view: test-model (default prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
+`;
+
+exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
+`;

@@ -1,11 +1,13 @@
-// What the model sees, pinned: the system text, the tool list, the message layout and the request options, for one
-// scripted session per prompt family, plus three properties that keep the model server's cached prompt prefix
-// growing turn after turn.
+// What the model sees, pinned: the system text, the tool list, the message layout, the full text of the last
+// request's conversation and the request options, for one scripted session per prompt family, plus three properties
+// that keep the model server's cached prompt prefix growing turn after turn.
 //
 // WHEN A SNAPSHOT IN __snapshots__/model-view.test.ts.snap CHANGES: read the diff as a prompt change. Every changed
 // line is something the model now reads differently (its instructions, a tool's wording or schema, where a message
-// sits, a sampling or token setting). Accept it with `bun test test/session/model-view.test.ts -u` only when the
-// change is intended, and say in the commit message what the model sees differently.
+// sits, the words of a user turn, tool call or tool result, a sampling or token setting). Text added to every user
+// turn, or a new wrapper around tool output, shows in the conversation-text snapshot. Accept it with
+// `bun test test/session/model-view.test.ts -u` only when the change is intended, and say in the commit message what
+// the model sees differently.
 //
 // The session: production layers (SessionPrompt.defaultLayer) on a temp git project, the model served by the fake
 // LLM server (test/lib/llm-server.ts) on loopback.
@@ -69,7 +71,7 @@ import { isTitleRequest, TestLLMServer } from "../lib/llm-server"
 import { testProviderConfig } from "../lib/test-provider"
 
 type Body = Record<string, unknown>
-type Message = { role?: unknown; content?: unknown }
+type Message = { role?: unknown; content?: unknown; tool_calls?: unknown }
 
 type View = {
   bodies: Body[]
@@ -293,6 +295,29 @@ function renderTools(view: View) {
     .join("\n")
 }
 
+// The words of request 3's conversation, every message except the system text (pinned on its own): each message's
+// text parts, tool calls and tool results, in the order sent, with the same exact normalizations and nothing else
+// masked. Request 3 holds the whole script: both user turns, the read call, its result and the reply.
+function renderConversation(view: View) {
+  const messages = messagesOf(view.bodies[2])
+  return messages
+    .flatMap((message, index) => {
+      if (message.role === "system") return []
+      const lines = [`=== message ${index + 1} of ${messages.length}: ${String(message.role)} ===`]
+      const parts = Array.isArray(message.content) ? message.content : [message.content]
+      for (const part of parts) {
+        if (typeof part === "string") lines.push(part)
+        else if (part && typeof part === "object" && "text" in part) lines.push(String(part.text))
+        else if (part !== undefined && part !== null) lines.push(JSON.stringify(part))
+      }
+      const calls = Array.isArray(message.tool_calls) ? message.tool_calls : []
+      for (const call of calls as { function?: { name?: unknown; arguments?: unknown } }[])
+        lines.push(`[tool call] ${String(call.function?.name)} ${String(call.function?.arguments)}`)
+      return [normalize(lines.join("\n"), view.replace) as string]
+    })
+    .join("\n")
+}
+
 function renderShape(view: View) {
   return view.bodies
     .map((body, index) =>
@@ -377,6 +402,10 @@ for (const family of families) {
 
     test("snapshot: message list shape of each request", () => {
       expect(renderShape(view)).toMatchSnapshot()
+    })
+
+    test("snapshot: full text of request 3's conversation (all but the system text)", () => {
+      expect(renderConversation(view)).toMatchSnapshot()
     })
 
     test("snapshot: request options of each request", () => {
