@@ -739,3 +739,38 @@ describe("heredoc bodies are not commands", () => {
     ])
   })
 })
+
+// 7 Dec: in a project without git the plan agent writes its plan to <data>/plans/<created>-<slug>.md (session.ts
+// plan()), outside the project, and every plan write asked in both modes, which "Allow always" cannot answer.
+describe("a plan in the data folder keeps running", () => {
+  const data = "/home/dev/.local/share/praex"
+  const plans = { ...ctx, plans: `${data}/plans` }
+  const OUTSIDE = (file: string) => `Writes outside the project folder (${file})`
+  const edit = (file: string) => ({ permission: "edit", patterns: [file], metadata: { filepath: file, diff: "" } })
+
+  test("the exact plan path runs, as an edit, a patch and a shell write", () => {
+    const file = `${data}/plans/1733500000000-fix-login.md`
+    expect(checkWritePaths([file], plans)).toBeUndefined()
+    expect(check(edit(file), plans)).toBeUndefined()
+    expect(
+      check({ permission: "edit", patterns: ["x"], metadata: { files: [{ filePath: file }] } }, plans),
+    ).toBeUndefined()
+    expect(asks(`echo hi > ${file}`, plans)).toBeUndefined()
+  })
+
+  test.each([
+    `${data}/plans/sub/x.md`,
+    `${data}/plans/x.json`,
+    `${data}/other/x.md`,
+    `${data}/plans.md`,
+    `${data}/x.md`,
+  ])("other files in the data folder keep their verdict: %s", (file) => {
+    expect(checkWritePaths([file], plans)).toBe(OUTSIDE(file))
+    expect(check(edit(file), plans)).toMatchObject({ reason: OUTSIDE(file) })
+  })
+
+  test("without the plan folder in the context, a plan path is outside the project as before", () => {
+    const file = `${data}/plans/x.md`
+    expect(checkWritePaths([file], ctx)).toBe(OUTSIDE(file))
+  })
+})

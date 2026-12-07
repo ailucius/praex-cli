@@ -37,6 +37,9 @@ export type GuardContext = {
   // plugins, tools, agents and commands for every project without a trust prompt, so a write inside one asks, inside
   // the project or not.
   config?: readonly string[]
+  // The folder the plan agent writes its plan to in a project without git (<data>/plans, see session.ts plan()). A
+  // plan there, <plans>/<name>.md and nothing deeper, is ordinary work although it is outside the project.
+  plans?: string
 }
 
 export function scratchDirs(home = os.homedir()): string[] {
@@ -48,6 +51,10 @@ export function scratchDirs(home = os.homedir()): string[] {
 // Strictly inside a temp folder (the folder itself does not count).
 const inScratch = (target: string, ctx: GuardContext) =>
   (ctx.scratch ?? []).some((dir) => target !== dir && inside(target, dir))
+
+// A plan in the plan folder of a project without git: a .md file directly inside it.
+const isPlan = (target: string, ctx: GuardContext) =>
+  ctx.plans !== undefined && path.extname(target) === ".md" && path.relative(ctx.plans, path.dirname(target)) === ""
 
 // Inside one of Praex's own user config folders, or the folder itself. Case is ignored, as in the list below.
 const inConfig = (target: string, ctx: GuardContext) =>
@@ -1020,13 +1027,14 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
 }
 
 // Returns a reason when a file edit or write lands outside the project folder, or changes a file inside it that runs
-// code by itself (see CODE_FILES). Scratch work in a temp folder outside the project runs, whatever the name; a
-// project that lives in a temp folder is still a project. Praex's own config folders ask wherever they are.
+// code by itself (see CODE_FILES). Scratch work in a temp folder outside the project runs, whatever the name, and so
+// does a plan in the plan folder of a project without git; a project that lives in a temp folder is still a project.
+// Praex's own config folders ask wherever they are.
 export function checkWritePaths(paths: readonly string[], ctx: GuardContext): string | undefined {
   for (const file of paths) {
     const target = path.resolve(ctx.cwd, expandHome(file, ctx.home))
     if (!inConfig(target, ctx) && !ctx.roots.some((root) => inside(target, root))) {
-      if (inScratch(target, ctx)) continue
+      if (inScratch(target, ctx) || isPlan(target, ctx)) continue
       return `Writes outside the project folder (${file})`
     }
     const reason = runsCode(target, ctx)
@@ -1092,6 +1100,8 @@ export const evaluate = Effect.fn("Permission.guard")(function* (
     scratch: scratchDirs(),
     venv,
     config,
+    // where session.ts plan() writes plans in a project without git
+    plans: path.join(Global.Path.data, "plans"),
   })
   if (!verdict) return
   const rule = rules.findLast((rule) => Wildcard.match(verdict.pattern, rule.pattern))
