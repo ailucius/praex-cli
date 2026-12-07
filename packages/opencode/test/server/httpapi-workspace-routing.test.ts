@@ -235,6 +235,7 @@ const ProbeApi = HttpApi.make("workspace-routing-probe").add(
         query: WorkspaceRoutingQuery,
         success: ProbeResult,
       }),
+      HttpApiEndpoint.get("api", "/api/probe", { query: WorkspaceRoutingQuery, success: ProbeResult }),
     )
     .middleware(WorkspaceRoutingMiddleware),
 )
@@ -249,7 +250,8 @@ const probeHandlers = HttpApiBuilder.group(ProbeApi, "probe", (handlers) =>
     .handle("get", () => routeContextResponse)
     .handle("patch", () => Effect.succeed(false))
     .handle("session", () => routeContextResponse)
-    .handle("workspace", () => routeContextResponse),
+    .handle("workspace", () => routeContextResponse)
+    .handle("api", () => routeContextResponse),
 )
 
 const serveProbe = HttpApiBuilder.layer(ProbeApi).pipe(
@@ -454,8 +456,50 @@ describe("HttpApi workspace routing middleware", () => {
 
       const response = yield* HttpClient.get(`/probe?workspace=${workspaceID}`)
 
-      expect(response.status).toBe(500)
-      expect(yield* response.text).toBe(`Workspace not found: ${workspaceID}`)
+      // An unknown workspace is the client's mistake: 404 in the same shape as an unknown session.
+      expect(response.status).toBe(404)
+      expect(yield* response.json).toEqual({
+        name: "NotFoundError",
+        data: { message: `Workspace not found: ${workspaceID}` },
+      })
+    }),
+  )
+
+  it.live("rejects a malformed workspace id with 400 instead of failing the request", () =>
+    Effect.gen(function* () {
+      yield* serveProbe
+
+      const response = yield* HttpClient.get(`/probe?workspace=ws_test`)
+
+      expect(response.status).toBe(400)
+      expect(yield* response.json).toEqual({
+        name: "BadRequest",
+        data: { message: "Invalid workspace query parameter", kind: "Query" },
+      })
+    }),
+  )
+
+  it.live("answers unknown and malformed workspace ids on /api routes in the v2 error shape", () =>
+    Effect.gen(function* () {
+      const workspaceID = WorkspaceV2.ID.ascending("wrk_missing_api")
+      yield* serveProbe
+
+      const missing = yield* HttpClient.get(`/api/probe?workspace=${workspaceID}`)
+      expect(missing.status).toBe(404)
+      expect(yield* missing.json).toEqual({
+        _tag: "WorkspaceNotFoundError",
+        workspaceID,
+        message: `Workspace not found: ${workspaceID}`,
+      })
+
+      const malformed = yield* HttpClient.get(`/api/probe?workspace=ws_test`)
+      expect(malformed.status).toBe(400)
+      expect(yield* malformed.json).toEqual({
+        _tag: "InvalidRequestError",
+        message: "Invalid workspace query parameter",
+        kind: "Query",
+        field: "workspace",
+      })
     }),
   )
 

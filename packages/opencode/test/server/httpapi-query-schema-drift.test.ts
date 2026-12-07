@@ -1,7 +1,12 @@
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, spyOn } from "bun:test"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
 import { Effect, Schema } from "effect"
 import { OpenApi } from "effect/unstable/httpapi"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { ProjectV2 } from "@opencode-ai/core/project"
+import { registerAdapter } from "../../src/control-plane/adapters"
+import type { WorkspaceAdapter } from "../../src/control-plane/types"
 import { Server } from "../../src/server/server"
 import { SessionID } from "../../src/session/schema"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
@@ -102,6 +107,33 @@ function request(url: string, init?: RequestInit) {
   return Effect.promise(async () => app().request(url, init))
 }
 
+// Runs a request and keeps what the server printed meanwhile, so a test can check nothing was logged as an error.
+function requestWithOutput(url: string) {
+  return Effect.promise(async () => {
+    const output: string[] = []
+    const record = (...args: unknown[]) => {
+      output.push(args.map((arg) => (typeof arg === "string" ? arg : Bun.inspect(arg))).join(" "))
+    }
+    const spies = [
+      ...(["log", "info", "warn", "error", "debug"] as const).map((name) =>
+        spyOn(console, name).mockImplementation(record),
+      ),
+      ...[process.stdout, process.stderr].map((stream) =>
+        spyOn(stream, "write").mockImplementation((chunk: unknown) => {
+          output.push(String(chunk))
+          return true
+        }),
+      ),
+    ]
+    try {
+      const response = await app().request(url)
+      return { status: response.status, text: await response.text(), output }
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
+}
+
 function withTmp<A, E, R>(
   options: Parameters<typeof tmpdir>[0],
   fn: (tmp: Awaited<ReturnType<typeof tmpdir>>) => Effect.Effect<A, E, R>,
@@ -110,6 +142,53 @@ function withTmp<A, E, R>(
     Effect.promise(() => tmpdir(options)),
     (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
   ).pipe(Effect.flatMap(fn))
+}
+
+function localAdapter(directory: string): WorkspaceAdapter {
+  return {
+    name: "Drift Local",
+    description: "Local workspace for the query schema drift test",
+    configure(info) {
+      return { ...info, name: "drift-local", directory }
+    },
+    async create() {
+      await mkdir(directory, { recursive: true })
+    },
+    async remove() {},
+    target() {
+      return { type: "local" as const, directory }
+    },
+  }
+}
+
+const decodeWithID = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
+
+// Creates a real local workspace and hands `fn` the `directory` and `workspace` query string for it.
+// The workspace has to exist: for an unknown one the workspace middleware answers before the route
+// runs, so the route's own query schema would never see the request.
+function withWorkspace<A, E, R>(fn: (routing: string) => Effect.Effect<A, E, R>) {
+  return withTmp({ git: true, config: { formatter: false, lsp: false } }, (tmp) =>
+    Effect.gen(function* () {
+      Flag.OPENCODE_EXPERIMENTAL_WORKSPACES = true
+      const headers = { "x-opencode-directory": tmp.path }
+      const current = yield* request("/project/current", { headers })
+      expect(current.status).toBe(200)
+      const project = decodeWithID(yield* Effect.promise(() => current.json()))
+      registerAdapter(
+        ProjectV2.ID.make(project.id),
+        "drift-local",
+        localAdapter(path.join(tmp.path, ".workspace-drift")),
+      )
+      const created = yield* request(WorkspacePaths.list, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ type: "drift-local", branch: null }),
+      })
+      expect(created.status).toBe(200)
+      const workspace = decodeWithID(yield* Effect.promise(() => created.json()))
+      return yield* fn(`directory=${encodeURIComponent(tmp.path)}&workspace=${encodeURIComponent(workspace.id)}`)
+    }),
+  )
 }
 
 function openApiPath(path: string) {
@@ -150,14 +229,13 @@ afterEach(async () => {
 })
 
 // Regression for the "OpenAPI advertises ?directory&workspace, runtime
-// rejects them" drift class. Each affected route must accept both params
-// without 400.
+// rejects them" drift class. Each affected route gets both params for a real
+// workspace, so the request passes the workspace middleware and reaches the
+// route's own query schema, and must answer exactly what the route answers
+// for that request. A schema that rejects either param turns it into a 400.
 describe("httpapi query schema drift", () => {
-  const routingParams = (dir: string) =>
-    `directory=${encodeURIComponent(dir)}&workspace=${encodeURIComponent("ws_test")}`
-
-  const expectNotSchemaRejection = (status: number, url: string) => {
-    expect(status, `route ${url} 400'd, query schema is missing routing fields`).not.toBe(400)
+  const expectRouteStatus = (response: Response, status: number, url: string) => {
+    expect(response.status, `${url} answered ${response.status}, the route itself answers ${status}`).toBe(status)
   }
 
   it.effect(
@@ -241,89 +319,125 @@ describe("httpapi query schema drift", () => {
   )
 
   it.live(
-    "session list accepts directory and workspace",
+    "unknown and malformed workspace ids get client errors without an error log",
     withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
       Effect.gen(function* () {
-        const url = `/session?${routingParams(tmp.path)}`
+        const directory = encodeURIComponent(tmp.path)
+
+        const malformed = yield* requestWithOutput(`/session?directory=${directory}&workspace=ws_test`)
+        expect(malformed.output.filter((line) => /\bERROR\b/.test(line))).toEqual([])
+        expect(malformed.status).toBe(400)
+        expect(JSON.parse(malformed.text)).toEqual({
+          name: "BadRequest",
+          data: { message: "Invalid workspace query parameter", kind: "Query" },
+        })
+
+        const missing = yield* requestWithOutput(`/session?directory=${directory}&workspace=wrk_missing_drift`)
+        expect(missing.output.filter((line) => /\bERROR\b/.test(line))).toEqual([])
+        expect(missing.status).toBe(404)
+        expect(JSON.parse(missing.text)).toEqual({
+          name: "NotFoundError",
+          data: { message: "Workspace not found: wrk_missing_drift" },
+        })
+      }),
+    ),
+  )
+
+  it.live(
+    "session list accepts directory and workspace",
+    withWorkspace((routing) =>
+      Effect.gen(function* () {
+        const url = `/session?${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
+        expect(yield* Effect.promise(() => response.json())).toEqual([])
       }),
     ),
   )
 
   it.live(
     "session messages accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/session/${SessionID.descending()}/message?limit=80&${routingParams(tmp.path)}`
+        const sessionID = SessionID.descending()
+        const url = `/session/${sessionID}/message?limit=80&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        // The route's own answer for an unknown session, not the middleware's.
+        expectRouteStatus(response, 404, url)
+        expect(yield* Effect.promise(() => response.json())).toEqual({
+          name: "NotFoundError",
+          data: { message: `Session not found: ${sessionID}` },
+        })
       }),
     ),
   )
 
   it.live(
     "file find/file accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/find/file?query=foo&${routingParams(tmp.path)}`
+        const url = `/find/file?query=foo&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
+        expect(yield* Effect.promise(() => response.json())).toEqual([])
       }),
     ),
   )
 
   it.live(
     "file find/text accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/find?pattern=foo&${routingParams(tmp.path)}`
+        const url = `/find?pattern=foo&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
+        expect(yield* Effect.promise(() => response.json())).toEqual([])
       }),
     ),
   )
 
   it.live(
     "file read accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/file?path=foo&${routingParams(tmp.path)}`
+        // Lists the workspace directory itself, which exists.
+        const url = `/file?path=.&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
       }),
     ),
   )
 
   it.live(
     "experimental session list accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/experimental/session?${routingParams(tmp.path)}`
+        const url = `/experimental/session?${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
+        expect(yield* Effect.promise(() => response.json())).toEqual([])
       }),
     ),
   )
 
   it.live(
     "experimental tool list accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/experimental/tool?provider=anthropic&model=claude&${routingParams(tmp.path)}`
+        const url = `/experimental/tool?provider=anthropic&model=claude&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
       }),
     ),
   )
 
   it.live(
     "vcs diff accepts directory and workspace",
-    withTmp({ config: { formatter: false, lsp: false } }, (tmp) =>
+    withWorkspace((routing) =>
       Effect.gen(function* () {
-        const url = `/vcs/diff?mode=working&${routingParams(tmp.path)}`
+        const url = `/vcs/diff?mode=git&${routing}`
         const response = yield* request(url)
-        expectNotSchemaRejection(response.status, url)
+        expectRouteStatus(response, 200, url)
       }),
     ),
   )

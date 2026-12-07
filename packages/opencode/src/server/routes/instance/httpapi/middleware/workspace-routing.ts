@@ -12,11 +12,14 @@ import { Context, Data, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
 import * as Socket from "effect/unstable/socket/Socket"
-import { InvalidRequestError } from "../errors"
+import { InvalidRequestError, notFound } from "../errors"
 
 // Query fields this middleware reads from the URL. Spread into every
-// endpoint query schema in groups that apply WorkspaceRoutingMiddleware,
-// otherwise HttpApi rejects requests carrying these params with 400.
+// endpoint query schema in groups that apply WorkspaceRoutingMiddleware, so
+// the OpenAPI spec advertises them and no route declares them in a way that
+// rejects them. A missing declaration is not caught at runtime: the query
+// decode ignores undeclared keys, so the request still passes. Only the
+// OpenAPI-vs-schema test in httpapi-query-schema-drift.test.ts catches it.
 // HttpApiMiddleware in effect-smol cannot declare query params today —
 // remove this once upstream supports middleware-declared query schemas.
 export const WorkspaceRoutingQueryFields = {
@@ -28,9 +31,11 @@ export const WorkspaceRoutingQuery = Schema.Struct(WorkspaceRoutingQueryFields)
 
 type RemoteTarget = Extract<Target, { type: "remote" }>
 
+// `api` marks requests under /api/, which answer errors in the tagged v2 shape;
+// every other route answers in the legacy `{ name, data }` shape.
 type RequestPlan = Data.TaggedEnum<{
-  InvalidWorkspace: {}
-  MissingWorkspace: { readonly workspaceID: WorkspaceV2.ID }
+  InvalidWorkspace: { readonly api: boolean }
+  MissingWorkspace: { readonly workspaceID: WorkspaceV2.ID; readonly api: boolean }
   Local: { readonly directory: string; readonly workspaceID?: WorkspaceV2.ID }
   Remote: {
     readonly request: HttpServerRequest.HttpServerRequest
@@ -66,12 +71,9 @@ function configuredWorkspaceID(): WorkspaceV2.ID | undefined {
   return Flag.OPENCODE_WORKSPACE_ID ? WorkspaceV2.ID.make(Flag.OPENCODE_WORKSPACE_ID) : undefined
 }
 
-function selectedWorkspaceID(url: URL, sessionWorkspaceID?: WorkspaceV2.ID): WorkspaceV2.ID | undefined {
-  const workspaceParam = url.searchParams.get("workspace")
-  return sessionWorkspaceID ?? (workspaceParam ? WorkspaceV2.ID.make(workspaceParam) : undefined)
-}
-
-function selectedV2WorkspaceID(
+// The workspace query parameter is client input: decode it instead of `ID.make`, which throws on a
+// malformed id and turned a bad request into a logged 500.
+function selectedWorkspaceID(
   url: URL,
   sessionWorkspaceID?: WorkspaceV2.ID,
 ): WorkspaceV2.ID | typeof InvalidWorkspaceID | undefined {
@@ -99,11 +101,31 @@ function resolveWorkspace(
   return Workspace.Service.use((workspace) => workspace.get(id))
 }
 
-function missingWorkspaceResponse(id: WorkspaceV2.ID): HttpServerResponse.HttpServerResponse {
-  return HttpServerResponse.text(`Workspace not found: ${id}`, {
-    status: 500,
-    contentType: "text/plain; charset=utf-8",
-  })
+const invalidWorkspaceMessage = "Invalid workspace query parameter"
+
+function invalidWorkspaceResponse(api: boolean): HttpServerResponse.HttpServerResponse {
+  if (api) {
+    return HttpServerResponse.jsonUnsafe(
+      new InvalidRequestError({ message: invalidWorkspaceMessage, kind: "Query", field: "workspace" }),
+      { status: 400 },
+    )
+  }
+  return HttpServerResponse.jsonUnsafe(
+    { name: "BadRequest", data: { message: invalidWorkspaceMessage, kind: "Query" } },
+    { status: 400 },
+  )
+}
+
+// An unknown workspace is a client error, answered like other unknown ids (an unknown session, or a
+// warp into a missing workspace): 404 in the error shape of the route family.
+function missingWorkspaceResponse(id: WorkspaceV2.ID, api: boolean): HttpServerResponse.HttpServerResponse {
+  const message = `Workspace not found: ${id}`
+  if (api) {
+    return HttpServerResponse.jsonUnsafe(new Workspace.WorkspaceNotFoundError({ message, workspaceID: id }), {
+      status: 404,
+    })
+  }
+  return HttpServerResponse.jsonUnsafe(notFound(message), { status: 404 })
 }
 
 function resolveTarget(workspace: Workspace.Info): Effect.Effect<Target> {
@@ -164,14 +186,13 @@ function planRequest(
   return Effect.gen(function* () {
     const url = requestURL(request)
     const envWorkspaceID = configuredWorkspaceID()
-    const workspaceID = url.pathname.startsWith("/api/")
-      ? selectedV2WorkspaceID(url, session?.workspaceID)
-      : selectedWorkspaceID(url, session?.workspaceID)
-    if (workspaceID === InvalidWorkspaceID) return RequestPlan.InvalidWorkspace()
+    const api = url.pathname.startsWith("/api/")
+    const workspaceID = selectedWorkspaceID(url, session?.workspaceID)
+    if (workspaceID === InvalidWorkspaceID) return RequestPlan.InvalidWorkspace({ api })
     const workspace = yield* resolveWorkspace(workspaceID, envWorkspaceID)
 
     if (workspaceID && workspace === undefined && !envWorkspaceID) {
-      return RequestPlan.MissingWorkspace({ workspaceID })
+      return RequestPlan.MissingWorkspace({ workspaceID, api })
     }
 
     if (workspace !== undefined && !envWorkspaceID && !shouldStayOnControlPlane(request, url)) {
@@ -191,18 +212,8 @@ function routeWorkspace<E>(
   plan: RequestPlan,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, E, Socket.WebSocketConstructor | Workspace.Service> {
   return RequestPlan.$match(plan, {
-    InvalidWorkspace: () =>
-      Effect.succeed(
-        HttpServerResponse.jsonUnsafe(
-          new InvalidRequestError({
-            message: "Invalid workspace query parameter",
-            kind: "Query",
-            field: "workspace",
-          }),
-          { status: 400 },
-        ),
-      ),
-    MissingWorkspace: ({ workspaceID }) => Effect.succeed(missingWorkspaceResponse(workspaceID)),
+    InvalidWorkspace: ({ api }) => Effect.succeed(invalidWorkspaceResponse(api)),
+    MissingWorkspace: ({ workspaceID, api }) => Effect.succeed(missingWorkspaceResponse(workspaceID, api)),
     Remote: ({ request, workspace, target, url }) => proxyRemote(client, request, workspace, target, url),
     Local: ({ directory, workspaceID }) =>
       effect.pipe(Effect.provideService(WorkspaceRouteContext, WorkspaceRouteContext.of({ directory, workspaceID }))),
