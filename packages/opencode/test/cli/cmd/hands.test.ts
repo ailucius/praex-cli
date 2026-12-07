@@ -60,7 +60,7 @@ describe("hands command", () => {
 
   test("praex --help does not mention hands", () => {
     const home = tmp()
-    const proc = Bun.spawnSync([process.execPath, "--preload", NetworkGuard.preload, "src/index.ts", "--help"], {
+    const proc = Bun.spawnSync([process.execPath, ...NetworkGuard.bunArgs("src/index.ts"), "--help"], {
       cwd: path.resolve(import.meta.dir, "../../.."),
       env: {
         ...process.env,

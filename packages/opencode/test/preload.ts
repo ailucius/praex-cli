@@ -10,7 +10,7 @@ import { NetworkGuard } from "./lib/network-guard"
 const dir = path.join(os.tmpdir(), "opencode-test-data-" + process.pid)
 // Before anything else runs: fetch, WebSocket and the ws package refuse production hosts, and every other
 // non-local host is logged to the test data folder (see test/lib/network-guard.ts). Spawned CLI processes get
-// the same guard through NetworkGuard.preload and append to the same log.
+// the same guard through NetworkGuard.bunArgs and append to the same log.
 const guard = await NetworkGuard.install({ log: path.join(dir, "network-hosts.txt") })
 
 // Set XDG env vars FIRST, before any src/ imports

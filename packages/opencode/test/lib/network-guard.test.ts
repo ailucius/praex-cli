@@ -6,8 +6,16 @@ import { tmpdir } from "../fixture/fixture"
 import { FakeWebSocket } from "./websocket"
 import { NetworkGuard } from "./network-guard"
 
+// Fail closed: the tests below name production hosts and rely on test/preload.ts having installed the guard. Run
+// any other way (an explicit path from the repo root skips the package bunfig), the file must not run at all.
+if (!Reflect.get(globalThis, NetworkGuard.marker)) {
+  throw new Error("network guard not installed: run this file from packages/opencode so test/preload.ts loads")
+}
+
 // Hosts below are never reached: the guard refuses them before any DNS lookup or connection.
 const gateway = "https://praex-gateway-000000000000.us-central1.run.app/v1/models"
+// packages/opencode: its bunfig.toml preload is what makes `bun run --preload` drop the guard.
+const packageDir = path.resolve(import.meta.dir, "../..")
 
 describe("installed by test/preload.ts", () => {
   test("fetch to praex.ai rejects with the guard error naming the rule and the host", async () => {
@@ -208,8 +216,7 @@ describe("logging", () => {
 // Spawned CLI processes skip test/preload.ts; they get the guard through `bun --preload <NetworkGuard.preload>`.
 describe("spawned processes", () => {
   test("a child started with the guard preload refuses praex.ai and names the rule", async () => {
-    // packages/opencode has a bunfig.toml preload, which makes `bun run --preload` drop the flag.
-    const result = await child(["https://praex.ai/x"])
+    const result = await child(["https://praex.ai/x"], undefined, packageDir)
     expect(result.output).toContain('network guard refused fetch to "praex.ai": rule "praex.ai"')
     expect(result.code).toBe(1)
   })
@@ -232,9 +239,19 @@ describe("spawned processes", () => {
     await using tmp = await tmpdir()
     const log = path.join(tmp.path, "network-hosts.txt")
     // "abort" cancels the request before it starts, so the host only reaches the guard's log.
-    await child(["https://child.example.com/x", "abort"], { [NetworkGuard.logEnv]: log })
+    await child(["https://child.example.invalid/x", "abort"], { [NetworkGuard.logEnv]: log })
     await child(["http://0.0.0.0:1/", "abort"], { [NetworkGuard.logEnv]: log })
-    expect(await Bun.file(log).text()).toBe("child.example.com\n")
+    expect(await Bun.file(log).text()).toBe("child.example.invalid\n")
+  })
+
+  // Every CLI spawn builds its argv with NetworkGuard.bunArgs, so a builder that drops the guard fails here.
+  test("bunArgs gives a guarded child when started from a temp folder", async () => {
+    await using tmp = await tmpdir()
+    expect(await probe(tmp.path)).toBe("guarded")
+  })
+
+  test("bunArgs gives a guarded child when started from packages/opencode, which has a bunfig preload", async () => {
+    expect(await probe(packageDir)).toBe("guarded")
   })
 
   test("the child script refuses to fetch when started without the guard preload", async () => {
@@ -249,11 +266,42 @@ describe("spawned processes", () => {
   })
 })
 
+describe("fail closed", () => {
+  test("this file refuses to load when test/preload.ts did not install the guard", async () => {
+    // An explicit path from the repo root skips the package bunfig, so test/preload.ts does not load. Only a test
+    // with no network access is selected, so nothing would leave the machine even if the load check were gone.
+    const proc = Bun.spawn(
+      [process.execPath, "test", "./packages/opencode/test/lib/network-guard.test.ts", "-t", "local is 127"],
+      { cwd: path.resolve(packageDir, "../.."), stdout: "pipe", stderr: "pipe" },
+    )
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect(stdout + stderr).toContain("network guard not installed")
+    expect(code).not.toBe(0)
+  })
+})
+
+// Prints "guarded" when the child started through NetworkGuard.bunArgs has the guard installed.
+async function probe(cwd: string) {
+  const entry = path.join(import.meta.dir, "../fixture/network-guard-probe.ts")
+  const proc = Bun.spawn([process.execPath, ...NetworkGuard.bunArgs(entry, "--conditions=browser")], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+  expect(code).toBe(0)
+  return stdout.trim()
+}
+
 // The fixture itself exits 3 without sending anything when the guard is not installed in the child.
 async function child(args: string[], env?: Record<string, string>, cwd?: string) {
   if (!(await Bun.file(NetworkGuard.preload).exists())) throw new Error("guard preload missing")
   const fixture = path.join(import.meta.dir, "../fixture/network-guard-child.ts")
-  const proc = Bun.spawn([process.execPath, "--preload", NetworkGuard.preload, fixture, ...args], {
+  const proc = Bun.spawn([process.execPath, ...NetworkGuard.bunArgs(fixture), ...args], {
     cwd,
     env: { ...process.env, ...env },
     stdout: "pipe",

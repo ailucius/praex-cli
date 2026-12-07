@@ -10,10 +10,16 @@ import fs from "fs"
 import path from "path"
 import { mock } from "bun:test"
 
-// Spawn the CLI as `bun --preload <preload> <entry> ...` so the child gets the guard without test/preload.ts.
-// Not `bun run --preload`: Bun 1.4.5 silently drops that flag when the working folder's bunfig.toml has its
-// own top-level preload, as packages/opencode does. `bun --preload` runs the bunfig preload and then this one.
+// Guard-only preload for spawned CLI processes, which skip test/preload.ts. Start them with bunArgs.
 export const preload = path.join(import.meta.dir, "network-guard-preload.ts")
+
+// Bun arguments that run entry with the guard: `bun --preload <preload> ...flags <entry>`; append the CLI's own
+// arguments after these. Not `bun run --preload`: Bun 1.4.5 silently drops that flag when the working folder's
+// bunfig.toml has its own top-level preload, as packages/opencode does. `bun --preload` runs the bunfig preload
+// and then this one, in any folder.
+export function bunArgs(entry: string, ...flags: string[]) {
+  return ["--preload", preload, ...flags, entry]
+}
 // Carries the parent's log path to guarded children, which append their hosts to it.
 export const logEnv = "OPENCODE_TEST_NETWORK_LOG"
 // Set on globalThis by install, so a spawned script can refuse to run unguarded.

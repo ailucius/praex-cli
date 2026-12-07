@@ -114,7 +114,7 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
     launcher,
     `#!/bin/sh\nexport PRAEX_HANDS_SOCKET=${quote(socket)}\n` +
       (guardLog ? `export ${NetworkGuard.logEnv}=${quote(guardLog)}\n` : "") +
-      `exec ${quote(process.execPath)} --preload ${quote(NetworkGuard.preload)} ${quote(entry)} hands host "$@"\n`,
+      `exec ${[process.execPath, ...NetworkGuard.bunArgs(entry)].map(quote).join(" ")} hands host "$@"\n`,
     { mode: 0o755 },
   )
   fs.chmodSync(launcher, 0o755)
