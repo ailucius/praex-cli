@@ -237,26 +237,10 @@ export function parseShell(input: string): Pipeline[] {
     return (word ??= { text: "", dynamic: false })
   }
 
-  // Copies a balanced "$(...)", "<(...)" or backtick span into the current word.
-  const nested = (start: number, open: string, close: string) => {
-    let depth = 0
-    let i = start
-    for (; i < input.length; i++) {
-      const char = input[i]
-      if (char === "\\") {
-        i++
-        continue
-      }
-      if (open === close) {
-        if (i > start && char === close) break
-        continue
-      }
-      if (char === open) depth++
-      else if (char === close) {
-        depth--
-        if (depth === 0) break
-      }
-    }
+  // Copies a "$(...)", "<(...)", "((...))", "$[...]" or backtick span into the current word; input[start] is its "(",
+  // "[" or backtick. Its end is found as bash finds it, past quotes, comments and heredoc bodies (see closing).
+  const nested = (start: number) => {
+    const i = input[start] === "`" ? backtickEnd(input, start) : closing(input, start)
     const w = current()
     w.text += input.slice(start, i + 1)
     w.dynamic = true
@@ -310,11 +294,11 @@ export function parseShell(input: string): Pipeline[] {
         }
         if (input[j] === "$" && input[j + 1] === "(") {
           w.text += "$"
-          j = nested(j + 1, "(", ")")
+          j = nested(j + 1)
           continue
         }
         if (input[j] === "`") {
-          j = nested(j, "`", "`")
+          j = nested(j)
           continue
         }
         if (input[j] === "$") w.dynamic = true
@@ -325,13 +309,13 @@ export function parseShell(input: string): Pipeline[] {
     }
     if (char === "$" && next === "(") {
       current().text += "$"
-      i = nested(i + 1, "(", ")")
+      i = nested(i + 1)
       continue
     }
     // "$[ ... ]" is the old arithmetic form, where "<<" is a shift and starts no heredoc
     if (char === "$" && next === "[") {
       current().text += "$"
-      i = nested(i + 1, "[", "]")
+      i = nested(i + 1)
       continue
     }
     if (char === "$" && next === "{") {
@@ -349,11 +333,11 @@ export function parseShell(input: string): Pipeline[] {
     }
     if ((char === "<" || char === ">") && next === "(") {
       current().text += char
-      i = nested(i + 1, "(", ")")
+      i = nested(i + 1)
       continue
     }
     if (char === "`") {
-      i = nested(i, "`", "`")
+      i = nested(i)
       continue
     }
     if (char === "$") {
@@ -400,7 +384,7 @@ export function parseShell(input: string): Pipeline[] {
       // "(( ... ))" is arithmetic, where "<<" is a shift and starts no heredoc: it stays one word, and a
       // substitution in it is still checked
       if (char === "(" && next === "(" && !word) {
-        i = nested(i, "(", ")")
+        i = nested(i)
         continue
       }
       // a line that ends in "|" goes on with the next line that is not a heredoc body
@@ -456,15 +440,27 @@ export function parseShell(input: string): Pipeline[] {
 // Where a span that opens at `start` closes: input[start] is the "(" of "$(", "<(", ">(" or "((", the "[" of "$[",
 // or the "{" of "${". Returns the index of the closing character, or input.length when it never closes. As in bash,
 // quotes, comments and heredoc bodies hide what is in them, and "<<" starts a heredoc only among commands: in
-// arithmetic ("((", "$((", "$[") it is a shift, in "${...}" it is text.
-function closing(input: string, start: number): number {
+// arithmetic ("((", "$((", "$[") it is a shift, in "${...}" it is text. `level` counts the spans around this one.
+function closing(input: string, start: number, level = 0): number {
   const open = input[start]
-  if (open === "{") return scan(input, start + 1, "}", "parameter")
-  if (open === "[") return scan(input, start + 1, "]", "arithmetic")
-  return scan(input, start + 1, ")", input[start + 1] === "(" ? "arithmetic" : "command")
+  if (open === "{") return scan(input, start + 1, "}", "parameter", level)
+  if (open === "[") return scan(input, start + 1, "]", "arithmetic", level)
+  return scan(input, start + 1, ")", input[start + 1] === "(" ? "arithmetic" : "command", level)
 }
 
-function scan(input: string, from: number, close: string, mode: "command" | "arithmetic" | "parameter"): number {
+// spans nested deeper than this count as never closing: the rest of the input then stays inside them, where the
+// check stops at its own depth limit and asks
+const MAX_NESTING = 500
+
+function scan(
+  input: string,
+  from: number,
+  close: string,
+  mode: "command" | "arithmetic" | "parameter",
+  level: number,
+): number {
+  if (level > MAX_NESTING) return input.length
+  const inner = level + 1
   // heredocs started on the current line: their bodies follow it
   const pending: Delimiter[] = []
   for (let i = from; i < input.length; i++) {
@@ -477,13 +473,13 @@ function scan(input: string, from: number, close: string, mode: "command" | "ari
     if (char === close) return i
     if (char === "'") i = quoteEnd(input, i, false)
     else if (char === "$" && next === "'") i = quoteEnd(input, i + 1, true)
-    else if (char === '"') i = doubleQuoteEnd(input, i)
+    else if (char === '"') i = doubleQuoteEnd(input, i, inner)
     else if (char === "`") i = backtickEnd(input, i)
-    else if (char === "$" && (next === "(" || next === "[" || next === "{")) i = closing(input, i + 1)
+    else if (char === "$" && (next === "(" || next === "[" || next === "{")) i = closing(input, i + 1, inner)
     else if (mode === "parameter") continue
-    else if (char === "(") i = mode === "arithmetic" ? scan(input, i + 1, ")", mode) : closing(input, i)
+    else if (char === "(") i = mode === "arithmetic" ? scan(input, i + 1, ")", mode, inner) : closing(input, i, inner)
     else if (mode === "arithmetic") {
-      if (char === "[") i = scan(input, i + 1, "]", mode)
+      if (char === "[") i = scan(input, i + 1, "]", mode, inner)
     }
     // among commands: a comment runs to the end of its line, and a heredoc's body follows its line
     else if (char === "#" && (i === from || /[\s;&|(]/.test(input[i - 1]!))) {
@@ -493,7 +489,7 @@ function scan(input: string, from: number, close: string, mode: "command" | "ari
       if (input[i + 2] === "<") i += 2
       else {
         const strip = input[i + 2] === "-"
-        const word = delimiter(input, i + (strip ? 3 : 2))
+        const word = delimiter(input, i + (strip ? 3 : 2), inner)
         if (word.text) pending.push({ delimiter: word.text, strip, quoted: word.quoted })
         i = word.end - 1
       }
@@ -514,12 +510,12 @@ function quoteEnd(input: string, start: number, escapes: boolean): number {
 }
 
 // The closing quote of "..." opening at `start`; the "$(...)", "${...}" and backticks inside it are followed.
-function doubleQuoteEnd(input: string, start: number): number {
+function doubleQuoteEnd(input: string, start: number, level = 0): number {
   let i = start + 1
   for (; i < input.length && input[i] !== '"'; i++) {
     if (input[i] === "\\") i++
     else if (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "[" || input[i + 1] === "{"))
-      i = closing(input, i + 1)
+      i = closing(input, i + 1, level + 1)
     else if (input[i] === "`") i = backtickEnd(input, i)
   }
   return Math.min(i, input.length)
@@ -536,7 +532,7 @@ function backtickEnd(input: string, start: number): number {
 // run: quotes and backslashes are removed and make the word quoted (the body is then not expanded either), in double
 // quotes a backslash goes only before $ ` " \ or a line end, "$'...'" has its escapes replaced and "$"..."" is a plain
 // double quote. `end` is where the word stops.
-function delimiter(input: string, at: number): { text: string; quoted: boolean; end: number } {
+function delimiter(input: string, at: number, level = 0): { text: string; quoted: boolean; end: number } {
   let i = at
   while (input[i] === " " || input[i] === "\t") i++
   let text = ""
@@ -570,7 +566,7 @@ function delimiter(input: string, at: number): { text: string; quoted: boolean; 
       quoted = true
       i = j
     } else if (char === "$" && (next === "(" || next === "[" || next === "{")) {
-      const end = closing(input, i + 1)
+      const end = closing(input, i + 1, level)
       text += input.slice(i, end + 1)
       i = end
     } else if (char === "`") {
@@ -641,7 +637,8 @@ function readBody(input: string, at: number, doc: Delimiter): { text: string; cl
 }
 
 // The command substitutions in a heredoc body ("$(...)", "`...`"), which the shell runs when the delimiter is not
-// quoted. Quotes in a body are plain text; a backslash keeps the next character from starting one.
+// quoted. Quotes in a body are plain text; a backslash keeps the next character from starting one. Inside a
+// substitution they are shell quotes again, so its end is found as bash finds it (see closing).
 function substitutions(body: string): string[] {
   const subs: string[] = []
   for (let i = 0; i < body.length; i++) {
@@ -650,20 +647,13 @@ function substitutions(body: string): string[] {
       continue
     }
     if (body[i] === "`") {
-      let j = i + 1
-      while (j < body.length && body[j] !== "`") j += body[j] === "\\" ? 2 : 1
+      const j = backtickEnd(body, i)
       subs.push(body.slice(i + 1, j))
       i = j
       continue
     }
     if (body[i] === "$" && body[i + 1] === "(") {
-      let depth = 0
-      let j = i + 1
-      for (; j < body.length; j++) {
-        if (body[j] === "\\") j++
-        else if (body[j] === "(") depth++
-        else if (body[j] === ")" && --depth === 0) break
-      }
+      const j = closing(body, i + 1)
       subs.push(body.slice(i + 2, j))
       i = j
     }

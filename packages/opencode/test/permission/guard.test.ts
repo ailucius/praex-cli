@@ -912,3 +912,47 @@ describe("shell keywords do not hide the command after them", () => {
     expect(asks(command)).toBeUndefined()
   })
 })
+
+// 7 Dec: the end of "$(...)", backticks and "<(...)" is found past quotes, comments and heredoc bodies, as bash finds
+// it. A parenthesis in a quoted string or a commit message used to end it early or never, and hide the rest.
+describe("a parenthesis in quotes or a heredoc body does not end a substitution", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+
+  test.each([
+    ["git commit -m \"$(cat <<'EOF'\nfix: handle :( and (see #12\nEOF\n)\" && rm -rf ~", HOME],
+    ["echo $(echo ')') ; rm -rf ~", HOME],
+    ['echo "$(echo ")")"; rm -rf ~', HOME],
+    ["diff <(echo ')') b.txt; rm -rf ~", HOME],
+    ['echo "$(echo ${x/(/y})"; rm -rf ~', HOME],
+    // a comment inside the substitution hides its quote and its parenthesis
+    ['echo "$(echo hi # it\'s (\n)"; rm -rf ~', HOME],
+    // a heredoc body inside it hides its parenthesis, and its end is found as Fix B finds it
+    ["echo $(cat <<EOF\nhi )\nit's\nEOF\n); rm -rf ~", HOME],
+    ["x=\"$(cat <<'EOF'\nit's (fine\nEOF\n)\"\nrm -rf ~", HOME],
+    // arithmetic inside it is not a heredoc
+    ["echo $(echo $((1 << 2)))\nrm -rf ~", HOME],
+    // with an unquoted delimiter the shell runs a heredoc body's substitutions, quotes and all
+    ['cat > n.md <<EOF\n$(echo ")"; rm -rf ~)\nEOF', HOME],
+    ["cat > n.md <<EOF\n$(echo ')'\nrm -rf ~)\nEOF", HOME],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    "git commit -m \"$(cat <<'EOF'\nfix: handle :( and (see #12\nEOF\n)\"",
+    // a quoted delimiter: the body's substitutions are text
+    "cat > n.md <<'EOF'\n$(echo \")\"; rm -rf ~)\nEOF",
+    "echo $(echo ')')",
+    'echo "$(printf "%s)" x)"',
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test("the substitution ends at its own parenthesis", () => {
+    const parsed = parseShell("echo $(echo ')') ; ls")
+    expect(parsed.map((pipeline) => pipeline.map((command) => command.map((word) => word.text)))).toEqual([
+      [["echo", "$(echo ')')"]],
+      [["ls"]],
+    ])
+  })
+})
