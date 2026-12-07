@@ -5,13 +5,22 @@ import path from "path"
 import fs from "fs/promises"
 import { setTimeout as sleep } from "node:timers/promises"
 import { afterAll } from "bun:test"
+import { NetworkGuard } from "./lib/network-guard"
+
+const dir = path.join(os.tmpdir(), "opencode-test-data-" + process.pid)
+// Before anything else runs: fetch, WebSocket and the ws package refuse production hosts, and every other
+// non-loopback host is logged to the test data folder (see test/lib/network-guard.ts).
+const guard = await NetworkGuard.install({ log: path.join(dir, "network-hosts.txt") })
 
 // Set XDG env vars FIRST, before any src/ imports
-const dir = path.join(os.tmpdir(), "opencode-test-data-" + process.pid)
 await fs.mkdir(dir, { recursive: true })
 afterAll(async () => {
   const { AppRuntime } = await import("../src/effect/app-runtime")
   await AppRuntime.dispose()
+
+  // The data folder is removed below, so a non-empty host log is moved next to it before the path is printed.
+  const hosts = guard.finish(path.join(os.tmpdir(), "opencode-test-network-hosts-" + process.pid + ".txt"))
+  if (hosts) console.log(`network guard: non-loopback hosts reached by this run (logged, not blocked): ${hosts}`)
 
   const busy = (error: unknown) =>
     typeof error === "object" && error !== null && "code" in error && error.code === "EBUSY"
