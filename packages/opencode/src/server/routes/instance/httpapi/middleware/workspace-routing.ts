@@ -15,8 +15,11 @@ import * as Socket from "effect/unstable/socket/Socket"
 import { InvalidRequestError, notFound } from "../errors"
 
 // Query fields this middleware reads from the URL. Spread into every
-// endpoint query schema in groups that apply WorkspaceRoutingMiddleware,
-// otherwise HttpApi rejects requests carrying these params with 400.
+// endpoint query schema in groups that apply WorkspaceRoutingMiddleware, so
+// the OpenAPI spec advertises them and no route declares them in a way that
+// rejects them. A missing declaration is not caught at runtime: the query
+// decode ignores undeclared keys, so the request still passes. Only the
+// OpenAPI-vs-schema test in httpapi-query-schema-drift.test.ts catches it.
 // HttpApiMiddleware in effect-smol cannot declare query params today —
 // remove this once upstream supports middleware-declared query schemas.
 export const WorkspaceRoutingQueryFields = {
