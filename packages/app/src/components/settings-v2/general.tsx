@@ -27,7 +27,9 @@ import {
 } from "@/context/settings"
 import { decode64 } from "@/utils/base64"
 import { playSoundById, SOUND_OPTIONS } from "@/utils/sound"
+import { showToast } from "@/utils/toast"
 import { Link } from "../link"
+import { saveShell } from "../settings-shell"
 import { SettingsListV2 } from "./parts/list"
 import { SettingsRowV2 } from "./parts/row"
 import "./settings-v2.css"
@@ -276,7 +278,11 @@ export const SettingsGeneralV2: Component = () => {
             onSelect={(option) => {
               if (!option) return
               if (option.value === currentShell()) return
-              serverSync().updateConfig({ shell: option.value })
+              saveShell(
+                option.value,
+                (config) => serverSync().updateConfig(config),
+                (message) => showToast({ title: language.t("common.requestFailed"), description: message }),
+              )
             }}
           />
         </SettingsRowV2>
