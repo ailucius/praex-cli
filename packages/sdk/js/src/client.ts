@@ -2,9 +2,16 @@ export * from "./gen/types.gen.js"
 
 import { createClient } from "./gen/client/client.gen.js"
 import { type Config } from "./gen/client/types.gen.js"
+import { mergeHeaders } from "./gen/client/utils.gen.js"
 import { OpencodeClient } from "./gen/sdk.gen.js"
 import { wrapClientError } from "./error-interceptor.js"
 export { type Config as OpencodeClientConfig, OpencodeClient }
+
+// One Headers from any form `headers` takes. Spreading a Headers instance or an array of pairs into an
+// object loses them, and the generated mergeHeaders reads an array of pairs as an object.
+function headersOf(headers: Config["headers"]) {
+  return Array.isArray(headers) ? new Headers(headers) : mergeHeaders(headers)
+}
 
 function pick(value: string | null, fallback?: string) {
   if (!value) return
@@ -43,11 +50,10 @@ export function createOpencodeClient(config?: Config & { directory?: string }) {
     }
   }
 
-  if (config?.directory) {
-    config.headers = {
-      ...config.headers,
-      "x-opencode-directory": encodeURIComponent(config.directory),
-    }
+  if (config && (config.headers || config.directory)) {
+    const headers = headersOf(config.headers)
+    if (config.directory) headers.set("x-opencode-directory", encodeURIComponent(config.directory))
+    config = { ...config, headers }
   }
 
   const client = createClient(config)
