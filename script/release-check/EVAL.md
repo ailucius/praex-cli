@@ -33,17 +33,36 @@ the user's sockets, so inside the sandbox:
 - `/` is read-only, `/dev` and `/proc` are fresh, and the process, IPC, UTS and user namespaces are new (the run keeps
   the user's own uid and gid). No ancestor process is visible, so the launching shell's environment cannot be read
   through `/proc`.
-- The network is outbound only. `pasta --config-net -t none -u none -T none -U none --no-map-gw` gives the run a
-  network namespace of its own that reaches the internet (the CLI must reach the hosted gateway) but not the host:
-  no port on the host's `127.0.0.1` (no local dev server, debugger or browser port), no abstract unix socket of the
-  host, and no port forwarded in either direction. DNS goes through the host resolver's socket in
-  `/run/systemd/resolve`, which stays visible. pasta prints one harmless line into each run's log,
-  `Couldn't get any nameserver address`, when the host's resolver is `127.0.0.53`.
-- The home folder, `/tmp`, `/var/tmp`, `/run` and the user runtime folder (`$XDG_RUNTIME_DIR`, normally
-  `/run/user/<uid>`; `/run/media/<user>` is under `/run` too) are empty tmpfs. The runtime folder holds the sockets of
-  the session bus, the ssh and key agents and the user's service manager, any of which could start a process outside
-  the sandbox. Only these are visible in the masked folders: the run folder (read-write), the folder holding `--bin`
-  (read-only), the CLI data folder (read-write), and the host resolver's folder (read-only).
+- The network reaches the public internet only: no host, no LAN, no localhost. `pasta --config-net -t none -u none
+  -T none -U none --no-map-gw` gives the run a network namespace of its own with no port forwarded in either
+  direction and no path to the host's `127.0.0.1` or to its abstract unix sockets. pasta would still connect, from
+  the host, to any other host address. So inside that namespace, before bwrap starts, `sandbox_net.py` adds blackhole
+  routes, and nothing runs if one cannot be added (exit 2, one line). The routes cover:
+  - every address of every host interface (IPv4 and IPv6), read at each run's start: the LAN address and the
+    docker, libvirt and other bridges, so neither host services nor the containers and VMs behind the bridges are
+    reachable;
+  - the private, shared and link-local ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`,
+    `100.64.0.0/10`, `fc00::/7` and `fe80::/10`;
+  - both halves of each connected route pasta copied from the host, which covers the whole LAN, the gateway
+    included.
+
+  The default route stays, so the CLI reaches the hosted gateway. This needs `ip` (iproute2). DNS goes through the
+  host resolver's socket in `/run/systemd/resolve`, which stays visible. pasta prints one harmless line into each
+  run's log, `Couldn't get any nameserver address`, when the host's resolver is `127.0.0.53`.
+- These folders are empty tmpfs (the ones in `/var` only when they exist):
+  - the home folder, `/tmp` and `/var/tmp`;
+  - `/run` and the user runtime folder (`$XDG_RUNTIME_DIR`, normally `/run/user/<uid>`; `/run/media/<user>` is under
+    `/run` too);
+  - `/var/log`, `/var/lib/systemd/coredump` and `/var/spool/mail`.
+
+  The runtime folder holds the sockets of the session bus, the ssh and key agents and the user's service manager, any
+  of which could start a process outside the sandbox. `/var/log` holds the user's own journal. The core dumps are
+  memory images of the user's programs (browser and desktop app included), readable to the user by ACL, and can carry
+  session cookies. Only these are visible in the masked folders: the run folder (read-write), the folder holding
+  `--bin` (read-only), the CLI data folder (read-write), and the host resolver's folder (read-only).
+- A sweep from inside the sandbox (2026-12-07, Fedora) looked for every regular file outside these folders and the
+  binds that the run can read and that is the user's own or readable through an ACL entry for the user. Before the
+  last three masks it found 56 (41 core dumps, 14 journal files, the mail spool); with them it found none.
 - The folder holding `--bin` may hold only the binary (and, for a link, the folder of its target only the target):
   the sandbox shows that folder whole, so anything else in it is refused with exit 2.
 - The CLI data folder is `DIR` with `--home DIR`. Without `--home` it is only `$XDG_DATA_HOME/praex` (default
@@ -60,8 +79,8 @@ the user's sockets, so inside the sandbox:
 - The run's output reaches its log through a pipe the runner copies. With SELinux enforcing (Fedora), pasta's policy
   turns a log file in the home folder into `/dev/null` when it is handed over directly, and the log comes out empty.
 
-If `bwrap` or `pasta` is missing or the sandbox cannot start, the runner stops with exit 2 and one line before any
-run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
+If `bwrap`, `pasta` or `ip` is missing, or the sandbox cannot start, the runner stops with exit 2 and one line before
+any run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
 
 The agent's shell can still read what the CLI itself must use: the sign-in and past sessions in the bound data
 folder. A `--home DIR` with its own one-time sign-in leaves the machine's data folder out of the sandbox.

@@ -38,17 +38,19 @@ none (it checks only that the file exists, it never reads it). Each run records 
 size of the memory index the run started with, never its text).
 Each `praex run` runs in a sandbox, bubblewrap (bwrap) inside pasta (the runner, the setup and the scoring stay
 outside), because the agent's shell may run python3, which could otherwise read any file in the home folder or reach
-the user's sockets: / is read-only; the home folder, /tmp, /var/tmp, /run and the user runtime folder are empty
-tmpfs (no session bus, ssh agent, key agent or service manager socket to start anything outside); the process and
-other namespaces are new (no ancestor process and its environment is visible); the network is pasta's, outbound only
-(no localhost of the host, no abstract socket of the host, no forwarded port), so the CLI still reaches the hosted
-gateway, with DNS through the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
+the user's sockets: / is read-only; the home folder, /tmp, /var/tmp, /run, the user runtime folder, /var/log, the
+core dumps and the mail spool are empty tmpfs (no session bus, ssh agent, key agent or service manager socket to
+start anything outside; no journal, no memory image of the user's programs); the process and other namespaces are
+new (no ancestor process and its environment is visible); the network is pasta's and reaches the public internet
+only: no forwarded port, no localhost or abstract socket of the host, and blackhole routes (sandbox_net.py) for the
+host's own addresses, its LAN and the private ranges. So the CLI still reaches the hosted gateway, with DNS through
+the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
 --bin (read-only; it may hold only the binary), and the CLI data folder (read-write): DIR with --home, else only
 $XDG_DATA_HOME/praex (the sign-in and the session database), with mcp-auth.json masked (when it exists) and memory/
 an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty (TMPDIR and the parent's
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
-OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, or a sandbox that cannot start stops the runner
-(exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
+OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, a route that cannot be added, or a sandbox
+that cannot start stops the runner (exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
 """
 import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -68,6 +70,16 @@ PASTA = "pasta"  # from passt; looked up on PATH when the sandbox is set up
 # "Couldn't get any nameserver address", when the host's resolver is 127.0.0.53; DNS works through the resolver's
 # socket under /run/systemd/resolve, which the sandbox keeps.
 PASTA_ARGS = ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"]
+# pasta still connects, from the host itself, to any other address of the host (its docker and libvirt bridges, and
+# the containers and VMs behind them) and to the LAN. So inside pasta's namespace, before bwrap starts, sandbox_net.py
+# blackholes the host's own addresses (read at each run's start), these ranges, and the LAN pasta copied from the host.
+IP = "ip"  # iproute2; looked up on PATH, then in /usr/sbin and /sbin, when the sandbox is set up
+NET_STEP = HERE / "sandbox_net.py"
+PRIVATE_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]
+# Hidden like the home folder, when they exist: the system logs (the user's own journal among them), the core dumps
+# (memory images of the user's programs, browser and desktop app included, readable to the user by ACL) and the mail
+# spool.
+HIDDEN = ("/var/tmp", "/run", "/var/log", "/var/lib/systemd/coredump", "/var/spool/mail")
 # The run's environment is built from this allowlist (plus LC_*, the four XDG folders without --home, and runner_vars),
 # never from the whole parent environment: the CLI hands its environment to every agent shell, where python3 can read it.
 PASS_ENV = frozenset({"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ"})
@@ -213,13 +225,14 @@ def _inside(path, roots):
 
 def sandbox_plan(bin, home=None):
     """What every sandboxed run mounts besides its own run folder:
-    {"pasta", "bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for
+    {"pasta", "ip", "bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for
     results.json)}.
     ro: the folder holding the binary (and the folder of its target when it is a link; each may hold only the binary
     and its link), and, with /run emptied, the host resolver's folder (/run/systemd/resolve, and the folder of
     /etc/resolv.conf's target when that is under /run) so DNS still works. rw: DIR with --home, else the CLI data
-    folder. tmpfs: the home folder, /tmp, /var/tmp, /run (which holds /run/user/<uid> and /run/media/<user>), the user
-    runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and without --home the data folder's memory/. The runtime
+    folder. tmpfs: the home folder, /tmp, HIDDEN (/var/tmp; /run, which holds /run/user/<uid> and /run/media/<user>;
+    /var/log; the core dumps; the mail spool), the user runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and
+    without --home the data folder's memory/. The runtime
     folder holds the sockets of the session bus, the ssh and key agents and the user's service manager, any of which
     could start a process outside the sandbox. null: without --home, the data folder's mcp-auth.json when it exists
     (read as empty). No file is opened here. Raises SandboxError."""
@@ -229,6 +242,10 @@ def sandbox_plan(bin, home=None):
     pasta = shutil.which(PASTA)
     if not pasta:
         raise SandboxError(f"{PASTA} (from passt) was not found; it gives each run an outbound-only network. Install it, "
+                           "or pass --no-sandbox to run without the sandbox")
+    ip = shutil.which(IP, path=os.pathsep.join([os.environ.get("PATH", ""), "/usr/sbin", "/sbin"]))
+    if not ip:
+        raise SandboxError(f"{IP} (iproute2) was not found; the sandbox blocks the host and the LAN with it. Install it, "
                            "or pass --no-sandbox to run without the sandbox")
     found = shutil.which(str(bin))
     if not found:
@@ -242,7 +259,7 @@ def sandbox_plan(bin, home=None):
         if other:
             raise SandboxError(f"{folder} holds more than the binary ({', '.join(other[:3])}{', ...' if len(other) > 3 else ''}); "
                                "the sandbox shows the binary's folder, so give it a folder of its own")
-    tmpfs, null, masked = [str(user_home), "/tmp", *(p for p in ("/var/tmp", "/run") if os.path.isdir(p))], [], []
+    tmpfs, null, masked = [str(user_home), "/tmp", *(p for p in HIDDEN if os.path.isdir(p))], [], []
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     if os.path.isdir(runtime) and not _inside(runtime, tmpfs):
         tmpfs.append(runtime)
@@ -262,11 +279,27 @@ def sandbox_plan(bin, home=None):
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
-    return dict(pasta=pasta, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
+    return dict(pasta=pasta, ip=ip, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked)
 
 
-def sandbox_argv(plan, folder, argv, empty=None):
-    """pasta around bwrap around argv. pasta: a network namespace of its own, outbound only (PASTA_ARGS). bwrap: new
+def host_blocks(ip):
+    """The host's own addresses (IPv4 and IPv6, loopback aside), each as a /32 or /128, read now (`ip -j addr show`):
+    pasta would connect to any of them from the host itself. Raises SandboxError."""
+    try:
+        p = subprocess.run([ip, "-j", "addr", "show"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        found = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        raise SandboxError(f"could not list this host's addresses: {type(e).__name__}: {e}")
+    if not isinstance(found, list):
+        raise SandboxError("could not list this host's addresses: " + ((p.stderr.strip().splitlines() or ["no output"])[-1]))
+    bits = {"inet": 32, "inet6": 128}
+    return sorted({f"{a['local']}/{bits[a['family']]}" for i in found for a in i.get("addr_info", [])
+                   if a.get("family") in bits and a.get("local") and a.get("scope") != "host"})
+
+
+def sandbox_argv(plan, folder, argv, empty=None, blocks=()):
+    """pasta around bwrap around argv. pasta: a network namespace of its own, outbound only (PASTA_ARGS); in it,
+    sandbox_net.py first blackholes `blocks` and the LAN pasta copied from the host, then execs bwrap. bwrap: new
     namespaces, keeping pasta's network, this user's uid and gid, / read-only, a fresh /dev and /proc, then the plan's
     mounts and the run folder (read-write), parents before children so a bind inside the home folder lands on the
     empty tmpfs. Each masked file becomes a read-only bind of `empty`, an empty file (a bind of /dev/null is mounted
@@ -278,7 +311,7 @@ def sandbox_argv(plan, folder, argv, empty=None):
            *((p, ["--bind", p, p]) for p in [*plan["rw"], str(folder)]),
            *((p, ["--ro-bind", str(empty), p]) for p in plan["null"])]
     order = sorted(range(len(ops)), key=lambda i: (len(pathlib.PurePosixPath(ops[i][0]).parts), i))
-    out = [plan["pasta"], *PASTA_ARGS, "--",
+    out = [plan["pasta"], *PASTA_ARGS, "--", sys.executable, "-I", str(NET_STEP), plan["ip"], *blocks, "--",
            plan["bwrap"], "--unshare-all", "--unshare-user", "--share-net", "--uid", str(os.getuid()), "--gid", str(os.getgid()),
            "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
     for i in order:
@@ -288,15 +321,16 @@ def sandbox_argv(plan, folder, argv, empty=None):
 
 @contextlib.contextmanager
 def sandboxed(plan, folder, argv):
-    """The sandbox argv around argv. When files are masked, one empty read-only file is made for them (in the
-    runner's temp folder) and removed afterwards."""
+    """The sandbox argv around argv, with the host's addresses read now and PRIVATE_NETS to block. When files are
+    masked, one empty read-only file is made for them (in the runner's temp folder) and removed afterwards."""
+    blocks = [*host_blocks(plan["ip"]), *PRIVATE_NETS]
     empty = None
     if plan["null"]:
         fd, empty = tempfile.mkstemp(prefix="praex-eval-empty-")
         os.close(fd)
         os.chmod(empty, 0o444)
     try:
-        yield sandbox_argv(plan, folder, argv, empty)
+        yield sandbox_argv(plan, folder, argv, empty, blocks)
     finally:
         if empty:
             os.unlink(empty)
@@ -534,8 +568,9 @@ def main():
         except SandboxError as e:
             print(f"sandbox: {e}", file=sys.stderr)
             sys.exit(2)
-        print("sandbox: on (pasta + bwrap): outbound-only network; home folder, /tmp, /var/tmp, /run and the user runtime "
-              "folder empty; config, state and cache fresh; masked in the CLI data folder: "
+        print("sandbox: on (pasta + bwrap): public internet only (no host, LAN or localhost); home folder, /tmp, /var/tmp, "
+              "/run, the user runtime folder, /var/log, core dumps and mail empty; config, state and cache fresh; "
+              "masked in the CLI data folder: "
               f"{', '.join(masked) or 'nothing'}", flush=True)
     else:
         print("sandbox: OFF (--no-sandbox): the runs can read every file this user can", flush=True)

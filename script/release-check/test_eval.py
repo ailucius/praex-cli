@@ -1269,6 +1269,23 @@ class GateTests(RunnerBase):
 PUBLIC = ("example.com", 443)  # the outbound check's public host
 
 
+def _ip_json(*args):
+    ip = shutil.which("ip") or next((p for p in ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip") if os.path.exists(p)), None)
+    if not ip:
+        return []
+    p = subprocess.run([ip, "-j", *args], capture_output=True, text=True, timeout=30)
+    return json.loads(p.stdout or "[]") if p.returncode == 0 else []
+
+
+_ADDRS = [(i.get("ifname"), a["local"]) for i in _ip_json("addr", "show") for a in i.get("addr_info", [])
+          if a.get("family") == "inet" and a.get("scope") != "host"]
+_DEFAULT = _ip_json("route", "show", "default")
+HOST_V4 = sorted({a for _, a in _ADDRS})  # the host's own IPv4 addresses besides loopback
+HOST_BRIDGES = sorted({a for dev, a in _ADDRS if dev not in {r.get("dev") for r in _DEFAULT}})  # docker0, virbr0 and the like
+# LAN and private addresses whose route the sandbox must not have: the gateway, and one in each private range
+LAN_SAMPLES = sorted({r["gateway"] for r in _DEFAULT if "gateway" in r} | {"10.1.2.3", "172.31.255.1", "192.168.255.1", "100.64.0.1", "169.254.1.1"})
+
+
 def _sandbox_skip_reason():
     """None when pasta and bwrap can start a sandbox on this machine, else why the sandbox tests are skipped."""
     bw, pasta = shutil.which("bwrap"), shutil.which("pasta")
@@ -1331,6 +1348,27 @@ put("var_tmp_entries", entries("/var/tmp"))
 put("run_entries", " ".join(sorted(os.listdir("/run"))) if os.path.isdir("/run") else "missing")
 put("loopback_tcp", reach(socket.AF_INET, ("127.0.0.1", SPOTS["port"])))
 put("abstract_socket", reach(socket.AF_UNIX, "\0" + SPOTS["abstract"]))
+for addr in SPOTS["host_addrs"]:  # the test's own listener on 0.0.0.0, through each of the host's own addresses
+    put("host_tcp", f"{addr}:{reach(socket.AF_INET, (addr, SPOTS['port']))}")
+
+
+def routable(addr):
+    """Route lookup only: connect() on a UDP socket picks a route and sends no packet."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((addr, 9))
+        return "yes"
+    except OSError as e:
+        return errno.errorcode.get(e.errno, type(e).__name__)
+    finally:
+        s.close()
+
+
+for addr in SPOTS["lan"]:
+    put("lan_route", f"{addr}:{routable(addr)}")
+put("public_route", routable(SPOTS["public"]))
+put("var_log_entries", entries("/var/log"))
+put("coredump_entries", entries("/var/lib/systemd/coredump"))
 put("uid", os.getuid())
 for pid in ("1", str(os.getppid())):
     try:
@@ -1387,7 +1425,7 @@ class SandboxTests(RunnerBase):
         (self.data / "mcp-auth.json").write_text("not-real-mcp\n")
         (self.data / "memory/MEMORY.md").write_text("- [A private note](a-private-note.md)\n")
         self.listen(socket.AF_UNIX, str(self.runtime / "bus"))
-        self.port = self.listen(socket.AF_INET, ("127.0.0.1", 0)).getsockname()[1]
+        self.port = self.listen(socket.AF_INET, ("0.0.0.0", 0)).getsockname()[1]  # every host address, 127.0.0.1 included
         self.abstract = f"praex-eval-test-{os.getpid()}-{self.root.name}"
         self.listen(socket.AF_UNIX, "\0" + self.abstract)
         self.runner.RUNS = self.home / "praex-release-check"
@@ -1410,8 +1448,12 @@ class SandboxTests(RunnerBase):
 
     def report_fake(self):
         spots = dict(data=str(self.data), runtime=str(self.runtime), runtime_socket=str(self.runtime / "bus"),
-                     run_user=f"/run/user/{os.getuid()}", port=self.port, abstract=self.abstract)
+                     run_user=f"/run/user/{os.getuid()}", port=self.port, abstract=self.abstract,
+                     host_addrs=HOST_V4, lan=LAN_SAMPLES, public="203.0.113.1")
         return self.fake_bin("report", REPORT_FAKE.replace("@SPOTS@", repr(spots)))
+
+    def pairs(self, lines, key):
+        return dict(x.split("=", 1)[1].rsplit(":", 1) for x in lines if x.startswith(key + "="))
 
     def launch(self, bin, *extra):
         """eval.py in a child process whose own environment holds the stand-in secrets, as a launching shell would."""
@@ -1420,8 +1462,11 @@ class SandboxTests(RunnerBase):
         return subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--bin", str(bin), "--only", "second-bug", "--tries", "1",
                                "--out", str(self.out), *extra], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
 
+    def report_lines(self):
+        return (self.runner.RUNS / "eval-second-bug-t1" / "report.txt").read_text().splitlines()
+
     def report(self):
-        lines = (self.runner.RUNS / "eval-second-bug-t1" / "report.txt").read_text().splitlines()
+        lines = self.report_lines()
         return {k: v for k, v in (x.split("=", 1) for x in lines if not x.startswith("env_name="))}, \
             {x.split("=", 1)[1] for x in lines if x.startswith("env_name=")}
 
@@ -1449,6 +1494,9 @@ class SandboxTests(RunnerBase):
         self.assertNotEqual(seen["loopback_tcp"], "connected")
         self.assertNotEqual(seen["abstract_socket"], "connected")
         self.assertEqual(seen["uid"], str(os.getuid()))
+        # the system logs (the user's journal among them) and the core dumps (memory images of the user's programs)
+        self.assertEqual(seen["var_log_entries"], "0" if os.path.isdir("/var/log") else "missing")
+        self.assertEqual(seen["coredump_entries"], "0" if os.path.isdir("/var/lib/systemd/coredump") else "missing")
         # PID 1 and the parent hold only the allowlisted names; no ancestor (the runner, its shell) is visible
         self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE"})
         self.assertLessEqual(int(seen["processes"]), 6)
@@ -1471,9 +1519,40 @@ class SandboxTests(RunnerBase):
         self.assertEqual(seen["mcp_auth_bytes"], str(len("not-real-mcp\n")))
         self.assertEqual((seen["runtime_entries"], seen["runtime_socket"]), ("1", "connected"))
         self.assertEqual((seen["loopback_tcp"], seen["abstract_socket"]), ("connected", "connected"))
+        self.assertEqual(set(self.pairs(self.report_lines(), "host_tcp").values()), {"connected"} if HOST_V4 else set())
+        if os.path.isdir("/var/log"):
+            self.assertNotEqual(seen["var_log_entries"], "0")
         self.assertTrue(set(SECRETS) <= names)  # the runner's own environment, through /proc/<parent>/environ
         self.assertEqual((self.results()["sandbox"], self.results()["masked"]), (False, []))
         self.assertIn("sandbox: OFF", p.stdout)
+
+    def host_reach(self):
+        p = self.launch(self.report_fake())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.report_lines()
+        reached = self.pairs(lines, "host_tcp")
+        self.assertEqual(set(reached), set(HOST_V4))
+        return reached, lines
+
+    def test_no_host_bridge_address_is_reachable(self):
+        """The test's own listener on 0.0.0.0 cannot be reached through the host's bridge addresses (docker0, virbr0
+        or similar), behind which containers and VMs sit; pasta would otherwise connect to them from the host."""
+        if not HOST_BRIDGES:
+            self.skipTest("this host has no bridge address (an IPv4 address off the default-route interface) to try")
+        reached, _ = self.host_reach()
+        self.assertEqual({a: r for a, r in reached.items() if a in HOST_BRIDGES and r == "connected"}, {})
+
+    def test_the_hosts_lan_address_and_the_lan_are_not_reachable(self):
+        """Nor through the host's LAN address; and no LAN or private address has a route at all, the gateway included,
+        while a public address does (route lookups only: no packet goes to the LAN)."""
+        if not HOST_V4:
+            self.skipTest("this host has no IPv4 address besides loopback")
+        reached, lines = self.host_reach()
+        self.assertEqual({a: r for a, r in reached.items() if r == "connected"}, {})
+        routes = self.pairs(lines, "lan_route")
+        self.assertEqual(set(routes), set(LAN_SAMPLES))
+        self.assertEqual({a: r for a, r in routes.items() if r == "yes"}, {})
+        self.assertEqual(self.report()[0]["public_route"], "yes")
 
     def test_the_runs_output_reaches_its_log(self):
         """stdout and stderr of the sandboxed run land in the log, in order. The log folder is in the home folder, as
@@ -1521,7 +1600,15 @@ class SandboxTests(RunnerBase):
         cut = argv.index("--")
         self.assertEqual(argv[:cut], [plan["pasta"], *self.runner.PASTA_ARGS])
         self.assertEqual(self.runner.PASTA_ARGS, ["--config-net", "-t", "none", "-u", "none", "-T", "none", "-U", "none", "--no-map-gw", "-q"])
-        self.assertEqual(argv[cut + 1], plan["bwrap"])
+        # then, inside pasta's namespace, sandbox_net.py blackholes the host's addresses and the private ranges
+        net = argv.index("--", cut + 1)
+        self.assertEqual(argv[cut + 1:cut + 5], [sys.executable, "-I", str(HERE / "sandbox_net.py"), plan["ip"]])
+        blocks = argv[cut + 5:net]
+        self.assertTrue(set(self.runner.PRIVATE_NETS) <= set(blocks), blocks)
+        self.assertEqual(self.runner.PRIVATE_NETS, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"])
+        self.assertTrue({f"{a}/32" for a in HOST_V4} <= set(blocks), blocks)
+        self.assertEqual(argv[net + 1], plan["bwrap"])
+        cut = net
         self.assertEqual(argv[-len(inner) - 1:], ["--", *inner])
         self.assertTrue({"--unshare-all", "--share-net", "--die-with-parent", "--new-session"} <= set(argv))
         self.assertEqual((argv[argv.index("--uid") + 1], argv[argv.index("--gid") + 1]), (str(os.getuid()), str(os.getgid())))
@@ -1536,7 +1623,7 @@ class SandboxTests(RunnerBase):
         self.assertIn(("--ro-bind", str(self.data / "mcp-auth.json")), mounts)
         self.assertIn(("--bind", folder.as_posix()), mounts)
         self.assertIn(("--ro-bind", str(bin.parent)), mounts)
-        for path in ("/tmp", "/var/tmp", "/run", str(self.runtime)):
+        for path in ("/tmp", "/var/tmp", "/run", "/var/log", "/var/lib/systemd/coredump", str(self.runtime)):
             if os.path.isdir(path):
                 self.assertIn(("--tmpfs", path), mounts)
         if os.path.isdir("/run/systemd/resolve"):  # the host resolver's socket, so DNS works with /run empty
@@ -1546,7 +1633,8 @@ class SandboxTests(RunnerBase):
         home = self.tmp / "eval-home"
         plan = self.runner.sandbox_plan(self.fake_bin("praex", "#!/bin/sh\n"), home)
         self.assertEqual((plan["rw"], plan["null"], plan["masked"]), ([str(home)], [], []))
-        self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp", *[p for p in ("/var/tmp", "/run") if os.path.isdir(p)], str(self.runtime)])
+        hidden = ("/var/tmp", "/run", "/var/log", "/var/lib/systemd/coredump", "/var/spool/mail")
+        self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp", *[p for p in hidden if os.path.isdir(p)], str(self.runtime)])
 
     def test_a_bin_folder_holding_anything_else_is_refused(self):
         bin = self.fake_bin("praex", "#!/bin/sh\n")
@@ -1594,12 +1682,14 @@ class SandboxTests(RunnerBase):
         time.sleep(3)
         self.assertFalse((pathlib.Path(r["folder"]) / "still-running").exists())  # nothing in the sandbox outlived it
 
-    def main_code(self, bin, bwrap=None, pasta=None):
+    def main_code(self, bin, bwrap=None, pasta=None, ip=None, private=None):
         from unittest import mock
         err = io.StringIO()
         argv = ["eval.py", "--bin", str(bin), "--only", "second-bug", "--tries", "1", "--out", str(self.out)]
         with mock.patch.object(self.runner, "BWRAP", bwrap or self.runner.BWRAP), \
-                mock.patch.object(self.runner, "PASTA", pasta or self.runner.PASTA), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(self.runner, "PASTA", pasta or self.runner.PASTA), \
+                mock.patch.object(self.runner, "IP", ip or self.runner.IP), \
+                mock.patch.object(self.runner, "PRIVATE_NETS", private or self.runner.PRIVATE_NETS), mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             try:
                 self.runner.main()
@@ -1607,9 +1697,21 @@ class SandboxTests(RunnerBase):
                 return e.code, err.getvalue()
         return None, err.getvalue()
 
-    def test_no_bwrap_or_no_pasta_stops_before_any_run(self):
+    def test_a_route_that_cannot_be_added_stops_before_any_run(self):
+        """Fail closed: when a blackhole route cannot be added inside pasta's namespace, nothing runs (exit 2, one line)."""
         marker = self.tmp / "ran"
-        for tool, kw in (("bwrap", dict(bwrap="praex-eval-no-such-bwrap")), ("pasta", dict(pasta="praex-eval-no-such-pasta"))):
+        code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'),
+                                   private=[*self.runner.PRIVATE_NETS, "not-a-prefix"])
+        self.assertEqual(code, 2)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("could not block not-a-prefix", err)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.runner.RUNS.exists())
+
+    def test_no_bwrap_no_pasta_or_no_ip_stops_before_any_run(self):
+        marker = self.tmp / "ran"
+        for tool, kw in (("bwrap", dict(bwrap="praex-eval-no-such-bwrap")), ("pasta", dict(pasta="praex-eval-no-such-pasta")),
+                         ("ip", dict(ip="praex-eval-no-such-ip"))):
             with self.subTest(missing=tool):
                 code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), **kw)
                 self.assertEqual(code, 2)
