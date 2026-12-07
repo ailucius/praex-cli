@@ -60,8 +60,9 @@ const isPlan = (target: string, ctx: GuardContext) =>
 const inConfig = (target: string, ctx: GuardContext) =>
   (ctx.config ?? []).some((dir) => inside(target.toLowerCase(), dir.toLowerCase()))
 
-// subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands
-type Word = { text: string; dynamic: boolean; subs?: string[] }
+// subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands. split:
+// the word has an expansion outside double quotes, whose value bash splits at spaces and globs.
+type Word = { text: string; dynamic: boolean; subs?: string[]; split?: boolean }
 // writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
 // ("<", "<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as input;
 // `closed` is false when the delimiter line never came and the body ran to the end of the input.
@@ -324,6 +325,7 @@ function parse(input: string): Pipeline[] {
     if (char === "$" && next === "(") {
       current().text += "$"
       i = nested(i + 1)
+      current().split = true
       continue
     }
     // "$[ ... ]" is the old arithmetic form, where "<<" is a shift and starts no heredoc
@@ -334,6 +336,7 @@ function parse(input: string): Pipeline[] {
     }
     if (char === "$" && next === "{") {
       i = parameter(i)
+      current().split = true
       continue
     }
     // "$'...'": a backslash can escape its closing quote ("$'it\'s'")
@@ -352,10 +355,12 @@ function parse(input: string): Pipeline[] {
     }
     if (char === "`") {
       i = nested(i)
+      current().split = true
       continue
     }
     if (char === "$") {
       current().dynamic = true
+      current().split = true
       current().text += char
       continue
     }
@@ -927,9 +932,11 @@ function writtenFiles(words: Command): Word[] {
   return []
 }
 
-// Why deleting (or recursively changing) this path needs a look, if it does.
+// Why deleting (or recursively changing) this path needs a look, if it does. A word that took a glob's match unquoted
+// (see bind) is not known either: a match with a space in its name splits, and a part like ".." can name any folder.
 function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
-  if (word.dynamic) return `${verb === "delete" ? "Deletes" : "Changes"} a path built from a variable that may be empty`
+  if (word.dynamic || word.split)
+    return `${verb === "delete" ? "Deletes" : "Changes"} a path built from a variable that may be empty`
   for (const text of braces(word.text)) {
     const reason = riskyPath(text, ctx, verb)
     if (reason) return reason
@@ -1250,12 +1257,136 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
   return checkInstall(words, ctx)
 }
 
+// A loop the script is inside: "for NAME in WORDS" gives NAME each of `values` in turn; other loops ("while",
+// "select", "for x" over the arguments, "for ((...))") give no values.
+type Loop = { name: string; values?: string[] }
+
+// Follows the loops that a command's leading reserved words open and close: "done" closes the innermost one; "while",
+// "until", "select" and "for" open one. Only fixed words are values: a word with an expansion can be empty or split,
+// and "" is empty. A loop over the same name inside a loop ends its values (the name keeps the inner loop's last one).
+function loops(command: Command, open: Loop[]) {
+  for (let i = 0; i < command.length; i++) {
+    const text = command[i]!.text
+    if (text === "done") open.pop()
+    else if (text === "while" || text === "until") open.push({ name: "" })
+    else if (text === "for" || text === "select") {
+      const name = command[i + 1]?.text ?? ""
+      for (const loop of open) if (loop.name === name) loop.values = undefined
+      const list = command.slice(i + 3)
+      const fixed =
+        text === "for" &&
+        command[i + 2]?.text === "in" &&
+        list.length > 0 &&
+        list.every((word) => !word.dynamic && word.text !== "")
+      open.push({ name, values: fixed ? list.map((word) => word.text) : undefined })
+      // "for x do cmd": the header ends at its "do" (see reserved)
+      if (command[i + 2]?.text !== "do") return
+      i += 2
+    } else if (!KEYWORDS.has(text)) return
+  }
+}
+
+// Commands that set the variables they are given by name ("read -r d", "unset d", "local d", "mapfile d")
+const SETTERS = new Set([
+  "read",
+  "unset",
+  "local",
+  "declare",
+  "typeset",
+  "export",
+  "readonly",
+  "mapfile",
+  "readarray",
+  "getopts",
+])
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=/
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+// The variables a script sets: "NAME=...", "NAME+=...", "NAME[i]=...", the names given to a setter, and every name in
+// arithmetic ("(( d = 0 ))", let). Undefined when it may set any variable in a way not followed here: eval, source
+// and "." run text not seen here, a name built from a variable can be any name, "declare -n" makes a name stand for
+// another, printf -v; or when it sets IFS, which splits words in other places.
+function assigned(pipelines: Pipeline[]): Set<string> | undefined {
+  const names = new Set<string>()
+  for (const command of pipelines.flat()) {
+    const { words } = unwrap(command)
+    const head = name(words[0])
+    const args = words.slice(1)
+    if (head === "eval" || head === "source" || head === ".") return
+    if (head === "printf" && args.some((word) => word.text.startsWith("-v"))) return
+    if (SETTERS.has(head))
+      for (const word of args) {
+        if ((word.dynamic && !ASSIGNMENT.test(word.text)) || /^-[A-Za-z]*n/.test(word.text)) return
+        if (NAME.test(word.text)) names.add(word.text)
+      }
+    for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])]) {
+      const assignment = word.text.match(ASSIGNMENT)
+      if (assignment) names.add(assignment[1]!)
+      if (head === "let" || /\(\(|\$\[/.test(word.text))
+        for (const match of word.text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) names.add(match[0])
+    }
+  }
+  return names.has("IFS") ? undefined : names
+}
+
+const REFERENCE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g
+const MAX_BINDINGS = 64
+
+// The command with the loop variables in `bound` replaced by their values ("$d", "${d}"; other forms stay as they
+// are): one command for each combination of values, or the command itself when it uses none or has more than
+// MAX_BINDINGS. Unquoted, bash splits a value at spaces and globs it: a value with a space is left out there, and a
+// glob's value keeps `split`, since its matches can hold spaces.
+function bind(command: Command, bound: Map<string, string[]>): Command[] {
+  const all = [...command, ...(command.writes ?? []), ...(command.reads ?? [])]
+  const used = new Set<string>()
+  for (const word of all)
+    if (word.dynamic)
+      for (const match of word.text.matchAll(REFERENCE))
+        if (bound.has(match[1] ?? match[2]!)) used.add(match[1] ?? match[2]!)
+  if (!used.size) return [command]
+  let combinations: Map<string, string>[] = [new Map()]
+  for (const variable of used) {
+    combinations = combinations.flatMap((values) =>
+      bound.get(variable)!.map((value) => new Map(values).set(variable, value)),
+    )
+    if (combinations.length > MAX_BINDINGS) return [command]
+  }
+  return combinations.map((values) => {
+    const put = (word: Word): Word => {
+      if (!word.dynamic) return word
+      let spaced = false
+      let glob = false
+      const text = word.text.replace(REFERENCE, (reference, braced?: string, plain?: string) => {
+        const value = values.get(braced ?? plain!)
+        if (value === undefined) return reference
+        spaced ||= /\s/.test(value)
+        glob ||= /[*?[]/.test(value)
+        return value
+      })
+      if (text === word.text || (word.split && spaced)) return word
+      const rest = word.text.replace(REFERENCE, (reference, braced?: string, plain?: string) =>
+        values.has(braced ?? plain!) ? "" : reference,
+      )
+      const dynamic = rest.includes("$") || !!word.subs?.length
+      return { text, dynamic, subs: word.subs, split: !!word.split && (dynamic || glob) }
+    }
+    return Object.assign(command.map(put), {
+      writes: command.writes?.map(put),
+      reads: command.reads?.map(put),
+      heredocs: command.heredocs,
+    })
+  })
+}
+
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
 // as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
 export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
   let ctx = context
   const pipelines = parseShell(input)
   if (pipelines.deep) return TOO_DEEP
+  // the loops around the current command, and the variables set other than by a loop (see loops, bind)
+  const open: Loop[] = []
+  const set = assigned(pipelines)
   for (const pipeline of pipelines) {
     let downloaded = false
     const heads = pipeline.map((command) => name(unwrap(command).words[0]))
@@ -1267,8 +1398,16 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
       // what this command prints runs: the output of the whole input does, or a later command of the pipeline runs
       // what it reads ("cat <<EOF | bash")
       const fed = output || heads.slice(index + 1).some((later) => RUNNERS.has(later))
-      const reason = checkCommand(command, ctx, depth, fed)
-      if (reason) return reason
+      // a loop variable over fixed words is checked with each of its values: "for f in *.log; do rm -f $f; done"
+      loops(command, open)
+      const bound = new Map<string, string[]>()
+      for (const loop of set ? open : [])
+        if (loop.values && !set!.has(loop.name)) bound.set(loop.name, loop.values)
+        else bound.delete(loop.name)
+      for (const variant of bind(command, bound)) {
+        const reason = checkCommand(variant, ctx, depth, fed)
+        if (reason) return reason
+      }
       // A heredoc body is text ("cat > notes.md <<EOF") unless something may run it: a shell, eval, source or "."
       // that receives it, or whatever runs this command's output (a later command of the pipeline, a substitution
       // given to a shell). Then it gets the checks of bash -c '<body>'. A body whose delimiter line never came

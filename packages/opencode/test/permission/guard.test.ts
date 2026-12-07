@@ -1073,3 +1073,50 @@ describe("a quoted heredoc in a substitution is a script only where its output r
     expect(asks(command)).toBe(HOME)
   })
 })
+
+// 7 Dec: inside "for NAME in WORDS; do ...; done" NAME takes each of the words in turn. With fixed words it is not a
+// variable that may be empty: each value is checked where the variable stands. Fix C made the body's commands visible,
+// and "for f in *.log; do rm -f $f; done" asked.
+describe("a loop variable over fixed words is checked with its values", () => {
+  const EMPTY = "Deletes a path built from a variable that may be empty"
+  const HOME = "Deletes your home folder or a folder above it"
+  const PROJECT = "Deletes the project folder or a folder above it"
+
+  test.each([
+    "for f in *.log; do rm -f $f; done",
+    'for d in packages/*; do rm -rf "$d/dist"; done',
+    'for d in dist build; do rm -rf "${d}"; done',
+    'for d in a b; do for e in x y; do rm -rf "$d/$e"; done; done',
+    'for f in *.tmp\ndo\n  rm -f "$f"\ndone',
+    'for d in "my dir" build; do rm -rf "$d"; done',
+    'export NODE_ENV=production; for d in dist build; do rm -rf "$d"; done',
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test.each([
+    // the words can be empty, or are not known
+    ['for d in "$EMPTY"; do rm -rf "$d/"; done', EMPTY],
+    ["for d in ''; do rm -rf \"$d/\"; done", EMPTY],
+    ['for d in $(ls); do rm -rf "$d"; done', EMPTY],
+    // outside the loop, or set again inside it
+    ['rm -rf "$d/"', EMPTY],
+    ['for d in a; do :; done; rm -rf "$d/"', EMPTY],
+    ['for d in a; do d=; rm -rf "$d/"; done', EMPTY],
+    ['for d in a; do read -r d; rm -rf "$d/"; done', EMPTY],
+    ['for d in a; do for d in "$X"; do :; done; rm -rf "$d/"; done', EMPTY],
+    ['for d in a; do (( d = 0 )); rm -rf "$d/../.."; done', EMPTY],
+    ['for d in a; do v=d; export "$v="; rm -rf "$d/"; done', EMPTY],
+    ['for d in a; do source ./env.sh; rm -rf "$d/"; done', EMPTY],
+    ['for d in a; do let d=0; rm -rf "$d/../.."; done', EMPTY],
+    // unquoted, a value is split at spaces and a glob's match can hold spaces ("x .." leaves "..")
+    ["for d in build/*; do rm -rf $d; done", EMPTY],
+    ["for d in 'x /'; do rm -rf $d; done", EMPTY],
+    ["IFS=a; for d in xa..; do rm -rf $d; done", EMPTY],
+    // each value is checked
+    ['for d in build ~; do rm -rf "$d"; done', HOME],
+    ['for d in a; do rm -rf "$d/../.."; done', PROJECT],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+})
