@@ -1,5 +1,6 @@
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
+import { Global } from "@opencode-ai/core/global"
 import { describe, test, expect } from "bun:test"
 import os from "os"
 import path from "path"
@@ -1103,6 +1104,52 @@ it.instance(
       expect((yield* waitForPending(1))[0]?.metadata.guard).toContain("git's own files")
       yield* rejectAll()
       yield* Fiber.await(afterAlways)
+    }),
+  { git: true },
+)
+
+it.instance(
+  "ask - a change in the user's own config folder asks in auto mode, also in the folder OPENCODE_CONFIG_DIR names",
+  () =>
+    Effect.gen(function* () {
+      const AGENT = (file: string) =>
+        `Changes an agent's own settings, which can run commands or loosen permissions (${file})`
+      const auto = PERMISSION_MODE_RULES.auto as PermissionV1.Ruleset
+      const edit = (filepath: string) => ({
+        sessionID: SessionID.make("session_config"),
+        permission: "edit",
+        patterns: [filepath],
+        metadata: { filepath, diff: "" },
+        always: ["*"],
+        ruleset: auto,
+      })
+      const expectAsks = (filepath: string) =>
+        Effect.gen(function* () {
+          const pending = yield* ask(edit(filepath)).pipe(Effect.forkScoped)
+          expect((yield* waitForPending(1))[0]?.metadata.guard).toBe(AGENT(filepath))
+          yield* rejectAll()
+          yield* Fiber.await(pending)
+        })
+
+      // the global config folder (in a temp folder during tests, which is otherwise scratch)
+      yield* expectAsks(path.join(Global.Path.config, "plugin", "p.ts"))
+
+      // a folder in the temp folder is scratch until OPENCODE_CONFIG_DIR names it (only a path: nothing is written)
+      const custom = path.join(os.tmpdir(), "praex-guard-config-" + Math.random().toString(36).slice(2))
+      const agent = path.join(custom, "agent", "a.md")
+      expect(yield* ask(edit(agent))).toBeUndefined()
+      const previous = process.env.OPENCODE_CONFIG_DIR
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          process.env.OPENCODE_CONFIG_DIR = custom
+        }),
+        () => expectAsks(agent),
+        () =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_CONFIG_DIR
+            else process.env.OPENCODE_CONFIG_DIR = previous
+          }),
+      )
     }),
   { git: true },
 )

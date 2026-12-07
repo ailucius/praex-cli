@@ -1,6 +1,8 @@
 import os from "os"
 import path from "path"
 import { Effect } from "effect"
+import { Flag } from "@opencode-ai/core/flag/flag"
+import { Global } from "@opencode-ai/core/global"
 import { Wildcard } from "@opencode-ai/core/util/wildcard"
 import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { InstanceRef } from "@/effect/instance-ref"
@@ -31,6 +33,10 @@ export type GuardContext = {
   // 4 Dec: a Python virtual environment is active (the CLI was started in one, or the command activates one):
   // `pip install` then lands in it and is ordinary work
   venv?: boolean
+  // Praex's own user config folders (the global config folder and the one OPENCODE_CONFIG_DIR names). They load
+  // plugins, tools, agents and commands for every project without a trust prompt, so a write inside one asks, inside
+  // the project or not.
+  config?: readonly string[]
 }
 
 export function scratchDirs(home = os.homedir()): string[] {
@@ -42,6 +48,10 @@ export function scratchDirs(home = os.homedir()): string[] {
 // Strictly inside a temp folder (the folder itself does not count).
 const inScratch = (target: string, ctx: GuardContext) =>
   (ctx.scratch ?? []).some((dir) => target !== dir && inside(target, dir))
+
+// Inside one of Praex's own user config folders, or the folder itself. Case is ignored, as in the list below.
+const inConfig = (target: string, ctx: GuardContext) =>
+  (ctx.config ?? []).some((dir) => inside(target.toLowerCase(), dir.toLowerCase()))
 
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands
 type Word = { text: string; dynamic: boolean; subs?: string[] }
@@ -79,9 +89,16 @@ const DISK = /^(mkfs(\..+)?|mke2fs|mkswap|wipefs|fdisk|sfdisk|cfdisk|parted|sgdi
 // folder opens, an agent's own settings at its next start. A change to one asks even inside the project, so a
 // poisoned page or file cannot plant code that then runs outside the permission prompts. A path matches by its
 // segments wherever it is (a subfolder, a nested repository), ignoring case: a folder name anywhere in the path, a
-// file name, or a file name inside the named folder.
+// file name, or the last segments of the path (a file inside the named folders).
+const AGENT_SETTINGS = "Changes an agent's own settings, which can run commands or loosen permissions"
 const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?: string[] }[] = [
-  { reason: "Changes git's own files, which can run commands", folders: [".git"], names: [".gitconfig"] },
+  {
+    reason: "Changes git's own files, which can run commands",
+    folders: [".git"],
+    names: [".gitconfig"],
+    // the user's git config in its other place, as powerful as ~/.gitconfig
+    pairs: [".config/git/config"],
+  },
   {
     reason: "Changes git hooks, which run on commit or push",
     folders: [".husky", ".githooks"],
@@ -115,7 +132,7 @@ const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?
     pairs: [".vscode/tasks.json", ".vscode/settings.json"],
   },
   {
-    reason: "Changes an agent's own settings, which can run commands or loosen permissions",
+    reason: AGENT_SETTINGS,
     folders: [".praex", ".opencode"],
     names: ["praex.json", "praex.jsonc", "opencode.json", "opencode.jsonc", ".mcp.json"],
     pairs: [
@@ -406,40 +423,40 @@ function segments(file: string) {
     .filter((part) => part && part !== ".")
 }
 
-// Why a write to this resolved path needs a look because the file runs code by itself (see CODE_FILES). Inside the
-// project the path is matched from the project folder down, so a project that itself sits in such a folder does not
-// ask for every edit. `located` is false when the path was relative to a folder that is not known (after "cd $DIR").
+// Why a write to this resolved path needs a look because the file runs code by itself (see CODE_FILES), or because it
+// lands in one of Praex's own config folders. Inside the project the path is matched from the outermost project
+// folder (the worktree) down, so a project that itself sits in such a folder does not ask for every edit, while a
+// session started inside a folder that loads (cwd .praex/command) still sees that folder. `located` is false when the
+// path was relative to a folder that is not known (after "cd $DIR").
 function runsCode(target: string, ctx: GuardContext, located = true): string | undefined {
+  if (inConfig(target, ctx)) return AGENT_SETTINGS
   const roots = ctx.roots.filter((root) => inside(target, root))
-  const parts = segments(roots.length ? path.relative(roots[0]!, target) : target)
+  const outer = roots.length ? roots.reduce((a, b) => (inside(a, b) ? b : a)) : undefined
+  const parts = segments(outer ? path.relative(outer, target) : target)
   const file = parts.at(-1) ?? ""
-  const pair = parts.slice(-2).join("/")
   // The plan agent writes its plan to <worktree>/.praex/plans/<name>.md by itself (session.ts plan(); older plans sit
-  // in .opencode/plans), and nothing loads that folder. Only that exact place is left alone, matched from the
-  // outermost project folder (the worktree): the same names deeper down can sit in a folder that loads, as in
-  // .praex/command/.praex/plans/x.md, which is a command.
-  if (located && roots.length) {
-    const outer = roots.reduce((a, b) => (inside(a, b) ? b : a))
-    const plan = segments(path.relative(outer, target))
-    const folder = plan[0] === ".praex" || plan[0] === ".opencode"
-    if (plan.length === 3 && folder && plan[1] === "plans" && plan[2]!.endsWith(".md")) return
+  // in .opencode/plans), and nothing loads that folder. Only that exact place is left alone: the same names deeper
+  // down can sit in a folder that loads, as in .praex/command/.praex/plans/x.md, which is a command.
+  if (located && outer) {
+    const folder = parts[0] === ".praex" || parts[0] === ".opencode"
+    if (parts.length === 3 && folder && parts[1] === "plans" && parts[2]!.endsWith(".md")) return
   }
   return CODE_FILES.find(
     (entry) =>
       entry.folders?.some((folder) => parts.includes(folder)) ||
       entry.names?.includes(file) ||
-      entry.pairs?.includes(pair),
+      entry.pairs?.some((pair) => parts.slice(-pair.split("/").length).join("/") === pair),
   )?.reason
 }
 
-// A shell write to a file that runs code by itself. A target built from a variable is left alone (the guard stays
-// narrow), and so is scratch work in a temp folder outside the project.
+// A shell write to a file that runs code by itself, or into one of Praex's own config folders. A target built from a
+// variable is left alone (the guard stays narrow), and so is scratch work in a temp folder outside the project.
 function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | undefined {
   for (const word of targets) {
     if (word.dynamic) continue
     for (const text of braces(word.text)) {
       const target = path.resolve(ctx.cwd, expandHome(text, ctx.home))
-      if (!ctx.roots.some((root) => inside(target, root)) && inScratch(target, ctx)) continue
+      if (!inConfig(target, ctx) && !ctx.roots.some((root) => inside(target, root)) && inScratch(target, ctx)) continue
       const reason = runsCode(target, ctx, !ctx.unknownCwd || path.isAbsolute(text) || text.startsWith("~"))
       if (reason) return `${reason} (${text})`
     }
@@ -884,11 +901,11 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
 
 // Returns a reason when a file edit or write lands outside the project folder, or changes a file inside it that runs
 // code by itself (see CODE_FILES). Scratch work in a temp folder outside the project runs, whatever the name; a
-// project that lives in a temp folder is still a project.
+// project that lives in a temp folder is still a project. Praex's own config folders ask wherever they are.
 export function checkWritePaths(paths: readonly string[], ctx: GuardContext): string | undefined {
   for (const file of paths) {
     const target = path.resolve(ctx.cwd, expandHome(file, ctx.home))
-    if (!ctx.roots.some((root) => inside(target, root))) {
+    if (!inConfig(target, ctx) && !ctx.roots.some((root) => inside(target, root))) {
       if (inScratch(target, ctx)) continue
       return `Writes outside the project folder (${file})`
     }
@@ -945,7 +962,17 @@ export const evaluate = Effect.fn("Permission.guard")(function* (
   // the shell tool runs commands in the CLI's own environment: an active virtual environment is where pip installs
   const venv =
     Boolean(process.env.VIRTUAL_ENV) || (Boolean(process.env.CONDA_PREFIX) && process.env.CONDA_DEFAULT_ENV !== "base")
-  const verdict = check(request, { cwd: instance.directory, roots, home: os.homedir(), scratch: scratchDirs(), venv })
+  // the user-level folders the config loader reads for every project (config/paths.ts); ~/.praex and ~/.opencode
+  // already match the list by name
+  const config = [Global.Path.config, ...(Flag.OPENCODE_CONFIG_DIR ? [path.resolve(Flag.OPENCODE_CONFIG_DIR)] : [])]
+  const verdict = check(request, {
+    cwd: instance.directory,
+    roots,
+    home: os.homedir(),
+    scratch: scratchDirs(),
+    venv,
+    config,
+  })
   if (!verdict) return
   const rule = rules.findLast((rule) => Wildcard.match(verdict.pattern, rule.pattern))
   if (!rule || rule.action === "allow") return

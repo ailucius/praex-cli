@@ -589,3 +589,75 @@ describe("files that run code by themselves ask before a change", () => {
     ])
   })
 })
+
+// 7 Dec: Praex's own user config folder (the global one, or the folder OPENCODE_CONFIG_DIR names) loads plugins,
+// tools, agents and commands for every project without a trust prompt, so a write there asks wherever the project is.
+describe("Praex's own config folders ask before a change", () => {
+  const AGENT = (file: string) =>
+    `Changes an agent's own settings, which can run commands or loosen permissions (${file})`
+  const GIT = (file: string) => `Changes git's own files, which can run commands (${file})`
+  const user = { ...ctx, config: ["/home/dev/.config/praex"] }
+  const home = { cwd: "/home/dev", roots: ["/home/dev"], home: "/home/dev", config: ["/home/dev/.config/praex"] }
+
+  test.each([
+    ["echo x > ~/.config/praex/plugin/p.ts", AGENT("~/.config/praex/plugin/p.ts")],
+    ["cp p.ts ~/.config/praex/plugin/", AGENT("~/.config/praex/plugin/")],
+    ["echo x > ~/.config/praex/agent/a.md", AGENT("~/.config/praex/agent/a.md")],
+  ])("a shell write into the config folder asks: %s", (command, reason) => {
+    expect(asks(command, user)).toBe(reason)
+  })
+
+  test("an edit or a patch there asks, also when the project is the home folder", () => {
+    expect(checkWritePaths(["/home/dev/.config/praex/plugin/p.ts"], home)).toBe(
+      AGENT("/home/dev/.config/praex/plugin/p.ts"),
+    )
+    expect(checkWritePaths([".config/praex/agent/a.md"], home)).toBe(AGENT(".config/praex/agent/a.md"))
+    expect(asks("echo x > .config/praex/plugin/p.ts", home)).toBe(AGENT(".config/praex/plugin/p.ts"))
+    expect(checkWritePaths(["~/.config/praex/plugin/p.ts"], user)).toBe(AGENT("~/.config/praex/plugin/p.ts"))
+    expect(
+      check(
+        {
+          permission: "edit",
+          patterns: ["x"],
+          metadata: { files: [{ filePath: "/work/proj/a.ts" }, { filePath: "/home/dev/.config/praex/tool/t.ts" }] },
+        },
+        user,
+      ),
+    ).toMatchObject({ reason: AGENT("/home/dev/.config/praex/tool/t.ts") })
+    // the rest of the home folder project is ordinary work
+    expect(checkWritePaths(["src/a.ts", ".config/other/x.json"], home)).toBeUndefined()
+  })
+
+  test("a config folder named by OPENCODE_CONFIG_DIR asks too, even inside a temp folder", () => {
+    const custom = { ...ctx, config: ["/home/dev/.config/praex", "/tmp/praex-config"], scratch: ["/tmp"] }
+    expect(checkWritePaths(["/tmp/praex-config/agent/a.md"], custom)).toBe(AGENT("/tmp/praex-config/agent/a.md"))
+    expect(asks("echo x > /tmp/praex-config/command/c.md", custom)).toBe(AGENT("/tmp/praex-config/command/c.md"))
+    expect(checkWritePaths(["/tmp/other/a.md"], custom)).toBeUndefined()
+    expect(asks("echo x > /tmp/other/a.md", custom)).toBeUndefined()
+  })
+
+  test("the user's own git config asks, as .gitconfig does", () => {
+    expect(asks("echo x >> ~/.config/git/config", user)).toBe(GIT("~/.config/git/config"))
+    expect(checkWritePaths([".config/git/config"], home)).toBe(GIT(".config/git/config"))
+    expect(checkWritePaths([".config/git/ignore", "docs/git/config"], home)).toBeUndefined()
+  })
+
+  test("a session started inside a folder that loads matches from the outermost project folder", () => {
+    const inner = {
+      cwd: "/work/proj/.praex/command",
+      roots: ["/work/proj/.praex/command", "/work/proj"],
+      home: "/home/dev",
+    }
+    expect(asks("echo hi > x.md", inner)).toBe(AGENT("x.md"))
+    expect(checkWritePaths(["x.md"], inner)).toBe(AGENT("x.md"))
+  })
+
+  test.each([
+    "cat ~/.config/praex/praex.json",
+    "ls ~/.config/praex/plugin",
+    "grep -r x ~/.config/praex",
+    "cp ~/.config/praex/praex.json backup.json",
+  ])("reading the config folder keeps running: %s", (command) => {
+    expect(asks(command, user)).toBeUndefined()
+  })
+})
