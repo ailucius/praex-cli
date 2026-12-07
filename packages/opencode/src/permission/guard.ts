@@ -695,13 +695,16 @@ const KEYWORDS = new Set([
 
 // Drops the reserved words in front of a command, and time with its options ("time -p", "time ! cmd"). A loop
 // header ("for x in ...", "select x in ...") is not a command: its words are what the loop goes over, so nothing is
-// left.
+// left. A header without a word list ("for x", "select x", "for ((...))") can take its "do" on the same line, and
+// what follows that "do" is the body's first command ("for x do rm ...; done"); after "in" a "do" is a list word.
 function reserved(command: Command): Command {
   let words = command
   while (words.length) {
     const text = words[0]!.text
-    if (text === "for" || text === "select") return []
-    if (KEYWORDS.has(text)) words = words.slice(1)
+    if (text === "for" || text === "select") {
+      if (words[2]?.text !== "do") return []
+      words = words.slice(3)
+    } else if (KEYWORDS.has(text)) words = words.slice(1)
     else if (text === "time") {
       words = words.slice(1)
       while (words.length && words[0]!.text.startsWith("-"))

@@ -985,3 +985,28 @@ describe("a nesting too deep to follow asks for the whole command", () => {
     expect(asks(command)).toBeUndefined()
   })
 })
+
+// 7 Dec: a loop header without a word list ("for x", "select x", "for ((...))") can take its "do" on the same line,
+// and the command after that "do" is the loop's body.
+describe("a do on the line of a loop header starts the body", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+
+  test.each([
+    ["for x do rm -rf ~; done", HOME],
+    ["for ((i=0;i<1;i++)) do rm -rf ~; done", HOME],
+    ["for ((;;)) do sudo reboot; done", "Runs a command as root (sudo)"],
+    ["select x do rm -rf ~; done", HOME],
+    ["for x do if true; then rm -rf ~; fi; done", HOME],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    // after "in" every word up to ";" is a word of the list, "do" too
+    "for w in rm do; do echo $w; done",
+    "for x do echo $x; done",
+    "for ((i=0;i<3;i++)) do echo $i; done",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+})
