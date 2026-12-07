@@ -604,7 +604,8 @@ function hit(url: string, body: unknown) {
   } satisfies Hit
 }
 
-function isTitleRequest(body: unknown): boolean {
+// Session title requests are answered automatically and still counted in hits/inputs; filter them with this.
+export function isTitleRequest(body: unknown): boolean {
   if (!body || typeof body !== "object") return false
   return JSON.stringify(body).includes("Generate a title for this conversation")
 }

@@ -1,12 +1,15 @@
 // Shared provider config for tests that need opencode to talk to a fake LLM
 // over a real HTTP endpoint. Registers a single provider `test` with a single
 // model `test-model` (i.e. `--model test/test-model`), pointed at the URL the
-// caller supplies (typically a TestLLMServer instance).
+// caller supplies (typically a TestLLMServer instance). `modelID` registers that
+// id instead; the system prompt family is chosen by model id (session/system.ts),
+// so e.g. `faber-test` gets the Praex prompt through the same fake server.
 //
 // Used by:
-//   - test/lib/run-process.ts          (subprocess CLI tests)
-//   - test/server/httpapi-sdk.test.ts  (in-process SDK tests)
-export function testProviderConfig(llmUrl: string) {
+//   - test/lib/run-process.ts           (subprocess CLI tests)
+//   - test/server/httpapi-sdk.test.ts   (in-process SDK tests)
+//   - test/session/model-view.test.ts   (request snapshots per prompt family)
+export function testProviderConfig(llmUrl: string, modelID = "test-model") {
   return {
     formatter: false,
     lsp: false,
@@ -17,8 +20,8 @@ export function testProviderConfig(llmUrl: string) {
         env: [],
         npm: "@ai-sdk/openai-compatible",
         models: {
-          "test-model": {
-            id: "test-model",
+          [modelID]: {
+            id: modelID,
             name: "Test Model",
             attachment: false,
             reasoning: false,
