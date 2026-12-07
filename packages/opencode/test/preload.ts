@@ -20,8 +20,8 @@ afterAll(async () => {
   await AppRuntime.dispose()
 
   // The data folder is removed below, so a non-empty host log is moved next to it before the path is printed.
-  // Lines read "<host>" (reached, not blocked) or "refused <host>" (a production host the guard refused; the guard's
-  // own tests refuse some on purpose).
+  // Lines read "<host>" (reached, not blocked) or "refused <host>" (a production host the guard refused). Tests that
+  // do either on purpose log to their own file, so a clean run prints nothing here.
   const hosts = guard.finish(path.join(os.tmpdir(), "opencode-test-network-hosts-" + process.pid + ".txt"))
   if (hosts) console.log(`network guard: non-local hosts reached or refused in this run: ${hosts}`)
 
@@ -49,7 +49,8 @@ process.env["XDG_CONFIG_HOME"] = path.join(dir, "config")
 process.env["XDG_STATE_HOME"] = path.join(dir, "state")
 process.env["OPENCODE_MODELS_PATH"] = path.join(import.meta.dir, "tool", "fixtures", "models-api.json")
 // The catalogue comes from the fixture above; without this every ModelsDev layer also starts a background refresh
-// from the network. A test of the refresh itself turns the flag off for itself.
+// from the network. Core's Flag reads this once at import, so a test of the refresh itself must assign
+// Flag.OPENCODE_DISABLE_MODELS_FETCH and restore it (as packages/core/test/models.test.ts does), not change the env.
 process.env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
 // The praex-cloud plugin fetches its model lineup from the Praex gateway at config time and quietly falls back to
 // the built-in lineup on failure. This points it at the discard port, refused at once, so no test reaches the real

@@ -6,6 +6,8 @@ export * as NetworkGuard from "./network-guard"
 //   no connection. Point such a test at a local fake server instead (test/lib/llm-server.ts). Each refusal is also
 //   logged as "refused <host>", because code under test often catches the error and carries on silently.
 // - Every other non-local host is logged, once per host, so a later deny-all can be sized.
+// - A test that reaches or refuses hosts on purpose sends those lines to a log of its own (divert, or the child's
+//   logEnv), so the run's log, and the line test/preload.ts prints at the end, show only what nobody meant to send.
 // Matching is on the parsed hostname only, never on a substring of the whole URL.
 import fs from "fs"
 import path from "path"
@@ -23,7 +25,7 @@ export function bunArgs(entry: string, ...flags: string[]) {
 }
 // Carries the parent's log path to guarded children, which append their hosts to it.
 export const logEnv = "OPENCODE_TEST_NETWORK_LOG"
-// Set on globalThis by install, so a spawned script can refuse to run unguarded.
+// Set on globalThis by install (to the guard), so a spawned script can refuse to run unguarded.
 export const marker = Symbol.for("opencode.test.network-guard")
 
 export class BlockedError extends Error {
@@ -56,20 +58,40 @@ export async function install(options: { log?: string }) {
   const ws = await import("ws")
   const socket = wrapSocket(ws.default, guard, "ws")
   mock.module("ws", () => ({ __esModule: true, ...ws, default: socket, WebSocket: socket }))
-  Reflect.set(globalThis, marker, true)
+  Reflect.set(globalThis, marker, guard)
   return guard
+}
+
+// The guard install() put on this process, if any.
+export function installed(): Guard | undefined {
+  const guard = Reflect.get(globalThis, marker)
+  return typeof guard === "object" && guard !== null ? (guard as Guard) : undefined
 }
 
 // Without a log, blocked hosts are still refused and nothing is logged.
 export function create(options: { log?: string }) {
-  const seen = new Set<string>()
+  let log = options.log
+  // Lines already written, per log file: a line written while diverted must not keep it out of the run's log later.
+  const seen = new Map<string, Set<string>>()
   const record = (line: string) => {
-    if (!options.log || seen.has(line)) return
-    seen.add(line)
-    fs.mkdirSync(path.dirname(options.log), { recursive: true })
-    fs.appendFileSync(options.log, line + "\n")
+    if (!log) return
+    const written = seen.get(log) ?? new Set<string>()
+    seen.set(log, written)
+    if (written.has(line)) return
+    written.add(line)
+    fs.mkdirSync(path.dirname(log), { recursive: true })
+    fs.appendFileSync(log, line + "\n")
   }
   return {
+    // Writes this process's log lines to target instead until the returned function is called. For tests that reach
+    // or refuse hosts on purpose: the run's log then shows only what nobody meant to send.
+    divert(target: string) {
+      const previous = log
+      log = target
+      return () => {
+        log = previous
+      }
+    },
     // Returns the error for a blocked host and logs it as "refused <host>", since the caller may catch the error
     // silently; logs any other non-local host as "<host>". Each line once per process.
     check(kind: string, input: unknown) {

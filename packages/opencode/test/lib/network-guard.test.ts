@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import WebSocket, { WebSocketServer } from "ws"
@@ -8,27 +8,65 @@ import { NetworkGuard } from "./network-guard"
 
 // Fail closed: the tests below name production hosts and rely on test/preload.ts having installed the guard. Run
 // any other way (an explicit path from the repo root skips the package bunfig), the file must not run at all.
-if (!Reflect.get(globalThis, NetworkGuard.marker)) {
+function installedGuard() {
+  const guard = NetworkGuard.installed()
+  if (guard) return guard
   throw new Error("network guard not installed: run this file from packages/opencode so test/preload.ts loads")
 }
+const guard = installedGuard()
 
 // Hosts below are never reached: the guard refuses them before any DNS lookup or connection.
 const gateway = "https://praex-gateway-000000000000.us-central1.run.app/v1/models"
 // packages/opencode: its bunfig.toml preload is what makes `bun run --preload` drop the guard.
 const packageDir = path.resolve(import.meta.dir, "../..")
 
+// The run's own host log (test/preload.ts), which children inherit through NetworkGuard.logEnv. Every host this file
+// names on purpose must stay out of it: it keeps one line per host, so a deliberate "refused praex.ai" here would
+// swallow a real silent refusal of praex.ai anywhere else in the run, and the end-of-run line would print every time.
+const runLog = process.env[NetworkGuard.logEnv] ?? ""
+const deliberate = [
+  "praex.ai",
+  "api.praex.ai",
+  "chat.praex.ai",
+  "praex-gateway-000000000000.us-central1.run.app",
+  "praex-relay-000000000000.us-central1.run.app",
+  "child.example.invalid",
+]
+// What the run's log held before this file, so the last test reads only what this file added.
+let runLogBefore = 0
+beforeAll(async () => {
+  runLogBefore = (await Bun.file(runLog).exists()) ? (await Bun.file(runLog).text()).length : 0
+})
+
 describe("installed by test/preload.ts", () => {
+  // Each test's lines go to a log of its own, removed with its temp folder, never to the run's log.
+  let tmp: Awaited<ReturnType<typeof tmpdir>>
+  let log = ""
+  let restore = () => {}
+  beforeEach(async () => {
+    tmp = await tmpdir()
+    log = path.join(tmp.path, "network-hosts.txt")
+    restore = guard.divert(log)
+  })
+  afterEach(async () => {
+    restore()
+    await tmp[Symbol.asyncDispose]()
+  })
+  const logged = async () => ((await Bun.file(log).exists()) ? Bun.file(log).text() : "")
+
   test("fetch to praex.ai rejects with the guard error naming the rule and the host", async () => {
     const error = await fetch("https://praex.ai/x").catch((error: unknown) => error)
     expect(error).toBeInstanceOf(NetworkGuard.BlockedError)
     expect(error).toMatchObject({ host: "praex.ai", rule: "praex.ai" })
     expect(String(error)).toContain('"praex.ai"')
+    expect(await logged()).toBe("refused praex.ai\n")
   })
 
   test("fetch to a run.app host rejects with the guard error", async () => {
     const error = await fetch(gateway).catch((error: unknown) => error)
     expect(error).toBeInstanceOf(NetworkGuard.BlockedError)
     expect(error).toMatchObject({ host: "praex-gateway-000000000000.us-central1.run.app", rule: "*.run.app" })
+    expect(await logged()).toBe("refused praex-gateway-000000000000.us-central1.run.app\n")
   })
 
   test("fetch refuses every input form: string, URL and Request", async () => {
@@ -37,12 +75,14 @@ describe("installed by test/preload.ts", () => {
     await expect(fetch(new Request("https://praex.ai/cli-auth", { method: "POST" }))).rejects.toMatchObject({
       rule: "praex.ai",
     })
+    expect(await logged()).toBe("refused api.praex.ai\nrefused praex.ai\n")
   })
 
-  test("fetch refuses asynchronously, like a network failure", () => {
+  test("fetch refuses asynchronously, like a network failure", async () => {
     const pending = fetch("https://praex.ai/x")
     expect(pending).toBeInstanceOf(Promise)
-    return expect(pending).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
+    await expect(pending).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
+    expect(await logged()).toBe("refused praex.ai\n")
   })
 
   test("fetch keeps its own properties", () => {
@@ -54,6 +94,7 @@ describe("installed by test/preload.ts", () => {
     using server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") })
     expect(await fetch(`http://127.0.0.1:${server.port}/`).then((response) => response.text())).toBe("ok")
     expect(await fetch(`http://localhost:${server.port}/`).then((response) => response.text())).toBe("ok")
+    expect(await logged()).toBe("")
   })
 
   test("global WebSocket refuses production hosts and still reaches loopback", async () => {
@@ -79,6 +120,7 @@ describe("installed by test/preload.ts", () => {
     expect(message).toBe("hello")
     expect(socket).toBeInstanceOf(globalThis.WebSocket)
     expect(globalThis.WebSocket.OPEN).toBe(1)
+    expect(await logged()).toBe("refused praex.ai\nrefused praex-relay-000000000000.us-central1.run.app\n")
   })
 
   test("the ws package refuses production hosts through every export and still reaches loopback", async () => {
@@ -100,6 +142,7 @@ describe("installed by test/preload.ts", () => {
     expect(WebSocket.OPEN).toBe(1)
     client.terminate()
     await new Promise((resolve) => server.close(resolve))
+    expect(await logged()).toBe("refused praex.ai\nrefused chat.praex.ai\n")
   })
 })
 
@@ -196,6 +239,22 @@ describe("logging", () => {
     expect(await fs.readFile(target, "utf8")).toBe("refused praex.ai\n")
   })
 
+  test("divert sends lines to another log until restored; a host logged there still reaches the first log", async () => {
+    await using tmp = await tmpdir()
+    const main = path.join(tmp.path, "network-hosts.txt")
+    const side = path.join(tmp.path, "deliberate.txt")
+    const guard = NetworkGuard.create({ log: main })
+
+    const restore = guard.divert(side)
+    expect(guard.check("fetch", "https://praex.ai/x")).toBeInstanceOf(NetworkGuard.BlockedError)
+    guard.check("fetch", "https://example.com/")
+    restore()
+    expect(guard.check("fetch", "https://praex.ai/y")).toBeInstanceOf(NetworkGuard.BlockedError)
+
+    expect(await Bun.file(side).text()).toBe("refused praex.ai\nexample.com\n")
+    expect(await Bun.file(main).text()).toBe("refused praex.ai\n")
+  })
+
   test("finish keeps one line per host when several processes appended the same host", async () => {
     await using tmp = await tmpdir()
     const log = path.join(tmp.path, "network-hosts.txt")
@@ -229,17 +288,23 @@ describe("logging", () => {
 
 // Spawned CLI processes skip test/preload.ts; they get the guard through `bun --preload <NetworkGuard.preload>`.
 describe("spawned processes", () => {
+  // Children refused on purpose log to a file of the test's own, not to the run's log they would inherit.
   test("a child started with the guard preload refuses praex.ai and names the rule", async () => {
-    const result = await child(["https://praex.ai/x"], undefined, packageDir)
+    await using tmp = await tmpdir()
+    const log = path.join(tmp.path, "network-hosts.txt")
+    const result = await child(["https://praex.ai/x"], { [NetworkGuard.logEnv]: log }, packageDir)
     expect(result.output).toContain('network guard refused fetch to "praex.ai": rule "praex.ai"')
     expect(result.code).toBe(1)
+    expect(await Bun.file(log).text()).toBe("refused praex.ai\n")
   })
 
   test("a child started from a folder without bunfig.toml is guarded too", async () => {
     await using tmp = await tmpdir()
-    const result = await child([gateway], undefined, tmp.path)
+    const log = path.join(tmp.path, "network-hosts.txt")
+    const result = await child([gateway], { [NetworkGuard.logEnv]: log }, tmp.path)
     expect(result.output).toContain('rule "*.run.app"')
     expect(result.code).toBe(1)
+    expect(await Bun.file(log).text()).toBe("refused praex-gateway-000000000000.us-central1.run.app\n")
   })
 
   test("a child started with the guard preload still reaches a loopback server", async () => {
@@ -296,6 +361,17 @@ describe("fail closed", () => {
     ])
     expect(stdout + stderr).toContain("network guard not installed")
     expect(code).not.toBe(0)
+  })
+})
+
+// Last in the file, so every test above (and every child it spawned) has finished.
+describe("the run's own log", () => {
+  test("gains none of the hosts this file reaches or refuses on purpose", async () => {
+    expect(runLog).toEndWith("network-hosts.txt")
+    const file = Bun.file(runLog)
+    const added = (await file.exists()) ? (await file.text()).slice(runLogBefore).split("\n").filter(Boolean) : []
+    const ours = added.filter((line) => deliberate.includes(line.replace(/^refused /, "")))
+    expect(ours).toEqual([])
   })
 })
 
