@@ -184,7 +184,7 @@ function LazyLoadNoticeHost() {
           persistent: true,
           actions: [{ label: notice.actionLabel, onClick: notice.onAction }],
         }),
-      { message: language.t("error.lazyLoad.message"), actionLabel: language.t("error.lazyLoad.reload") },
+      () => ({ message: language.t("error.lazyLoad.message"), actionLabel: language.t("error.lazyLoad.reload") }),
     )
     onCleanup(stop)
   })

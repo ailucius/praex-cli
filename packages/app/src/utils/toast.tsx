@@ -1,4 +1,6 @@
 import { Icon, type IconProps } from "@opencode-ai/ui/icon"
+import { onCleanup } from "solid-js"
+import { markToastRegionMounted } from "./lazy-load-notice"
 import { Toast, showToast as showLegacyToast, type ToastOptions, type ToastVariant } from "@opencode-ai/ui/toast"
 import { ToastV2, showToastV2 } from "@opencode-ai/ui/v2/toast-v2"
 
@@ -9,6 +11,7 @@ export function setV2Toast(value: boolean) {
 }
 
 export function ToastRegion(props: { v2: boolean }) {
+  onCleanup(markToastRegionMounted())
   if (props.v2) return <ToastV2.Region />
   return <Toast.Region />
 }
