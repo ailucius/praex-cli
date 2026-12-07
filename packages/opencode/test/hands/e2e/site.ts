@@ -117,6 +117,17 @@ addEventListener("pageshow", (e) => { if (e.persisted) fetch("/echo?restored:" +
   // The /record page in a frame from another site, out of process (www.embed.test is mapped by the test).
   "/framemove": ({ b }) => `<!doctype html><title>Frame move</title>
 <iframe id="f" title="Moving frame" src="http://www.embed.test:${b.port}/record" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></iframe>`,
+  // A frame page that sends itself elsewhere when told "go:<address>" by message: its src in the page stays the same.
+  "/selfmove": `<!doctype html><title>Self move</title><p>Self move frame.</p>
+<script>addEventListener("message", (e) => { if (typeof e.data === "string" && e.data.startsWith("go:")) location.href = e.data.slice(3) })</script>`,
+  // /selfmove framed from another site (www.embed.test, out of process) and from the page's own origin (in process).
+  "/framego": ({ b }) => `<!doctype html><title>Frame go</title>
+<iframe id="f" title="Going frame" src="http://www.embed.test:${b.port}/selfmove" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></iframe>`,
+  // The /record page from another site, held by an object element instead of an iframe.
+  "/objectframe": ({ b }) => `<!doctype html><title>Object frame</title>
+<object id="f" type="text/html" data="http://www.embed.test:${b.port}/record" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></object>`,
+  "/framegosame": `<!doctype html><title>Frame go same</title>
+<iframe id="f" title="Going frame" src="/selfmove" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></iframe>`,
 }
 
 /** Server redirects: a to b to a. Both servers answer every path, so the chain starts on whichever origin the page came from. */

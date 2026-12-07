@@ -254,8 +254,10 @@ const FACTS = `function () {
   const by = attr("aria-labelledby")
   if (by) for (const id of by.split(/\\s+/)) parts.push(doc.getElementById(id)?.textContent)
   const frame = tag === "iframe" || tag === "frame"
+  // Elements that can hold a frame of their own; the caller asks the browser whether one does and where it is.
+  const owner = frame || tag === "object" || tag === "embed"
   let inspectable
-  if (frame) { try { inspectable = !!el.contentDocument } catch { inspectable = false } }
+  if (owner) { try { inspectable = !!el.contentDocument } catch { inspectable = false } }
   const type = typeof el.type === "string" ? el.type : undefined
   const textual = tag === "textarea" || (tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color", "hidden"].includes(type))
   let submitName
@@ -267,9 +269,9 @@ const FACTS = `function () {
   return {
     tag, type, autocomplete: attr("autocomplete"), name: attr("name"), id: el.id || undefined,
     label: parts.filter(Boolean).join(" ").trim() || undefined,
-    frameUrl: frame ? el.src : doc.location ? doc.location.href : undefined,
+    frameUrl: owner ? (tag === "object" ? el.data : el.src) : doc.location ? doc.location.href : undefined,
     connected: el.isConnected, origin: doc.location ? doc.location.origin : "", inspectable,
-    editable: el.isContentEditable || textual, submitName,
+    editable: el.isContentEditable || textual, submitName, owner,
   }
 }`
 
@@ -377,54 +379,76 @@ const urlsUnder = (n: FrameNode): string[] => [
   ...(n.childFrames ?? []).flatMap(urlsUnder),
 ]
 
-/** What the frame tree says is in the frame this owner element holds, whichever process it lives in. */
-async function frameInfo(tabId: number, objectId: string): Promise<{ url: string; origin: string; urls: string[] } | undefined> {
-  const frameId = await cdp<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { objectId }).then(
-    (r) => r.node.frameId,
-    (error) => {
-      if ((error as { code?: string }).code === "tab_closed") throw error
-      return undefined
-    },
-  )
-  if (!frameId) return undefined
-  const { frameTree } = await cdp<{ frameTree: FrameNode }>(tabId, "Page.getFrameTree")
-  const hit = findFrame(frameTree, frameId)
-  if (!hit || !hit.frame.url) return undefined
+type FrameNow = { url: string; origin: string; urls: string[] }
+
+/** A lookup that failed for any reason but a closed tab answers nothing: the caller then treats the frame as unknown. */
+const unlessClosed = (error: unknown) => {
+  if ((error as { code?: string }).code === "tab_closed") throw error
+  return undefined
+}
+
+/**
+ * Where the frame with this id is now, from the browser, never from the page's own attributes. The tab's frame tree holds
+ * the frames in the top page's process. A frame in another process (a frame from another site) is not in that tree, but
+ * it is a debug target of its own: its id is the frame's id and its url is the address of the document it shows now,
+ * also after the frame navigated itself. Undefined when neither has it, or the lookup fails.
+ */
+async function frameNow(tabId: number, frameId: string): Promise<FrameNow | undefined> {
+  const tree = await cdp<{ frameTree: FrameNode }>(tabId, "Page.getFrameTree").catch(unlessClosed)
+  if (!tree) return undefined
+  const hit = findFrame(tree.frameTree, frameId)
+  if (hit) {
+    if (!hit.frame.url) return undefined
+    let origin = ""
+    try {
+      origin = new URL(hit.frame.url).origin
+    } catch {}
+    if (!origin || origin === "null") origin = hit.frame.securityOrigin ?? ""
+    return { url: hit.frame.url, origin, urls: urlsUnder(hit) }
+  }
+  const targets = await chrome.debugger.getTargets().catch(() => [] as chrome.debugger.TargetInfo[])
+  const url = targets.find((t) => t.id === frameId)?.url ?? ""
   let origin = ""
   try {
-    origin = new URL(hit.frame.url).origin
+    origin = new URL(url).origin
   } catch {}
-  if (!origin || origin === "null") origin = hit.frame.securityOrigin ?? ""
-  return { url: hit.frame.url, origin, urls: urlsUnder(hit) }
+  if (!origin || origin === "null") return undefined
+  return { url, origin, urls: [url] }
 }
 
 async function factsOf(tabId: number, target: Target): Promise<Facts> {
   noDialog(tabId)
-  const r = await cdp<{ result: { value: Facts } }>(tabId, "Runtime.callFunctionOn", {
+  const r = await cdp<{ result: { value: Facts & { owner?: boolean } } }>(tabId, "Runtime.callFunctionOn", {
     objectId: target.objectId,
     functionDeclaration: FACTS,
     returnByValue: true,
   })
-  const facts = r.result.value
-  if (facts.tag === "iframe" || facts.tag === "frame") {
-    // Judge the frame by the document it holds now, not by the src it was given.
-    const inner = await frameInfo(tabId, target.objectId)
-    if (inner) {
-      facts.frameUrl = inner.url
-      facts.origin = inner.origin
-      facts.frameUrls = inner.urls
-    } else {
-      // Not in the tab's frame tree (an out-of-process embed): all we know is its src. That is enough to refuse a CAPTCHA host
-      // and to name the origin; what it navigated to since is invisible until out-of-process frames are attached.
-      try {
-        facts.origin = new URL(facts.frameUrl ?? "").origin
-      } catch {}
-    }
+  const { owner, ...facts } = r.result.value
+  if (!owner) return facts
+  // An element that holds a frame (iframe, frame, object, embed): judge it by the document the frame holds now.
+  const frameId = await cdp<{ node: { frameId?: string } }>(tabId, "DOM.describeNode", { objectId: target.objectId }).then(
+    (d) => d.node.frameId,
+    unlessClosed,
+  )
+  // An object or embed showing no document (an image, a plugin) is an element of the page like any other.
+  if (!frameId && facts.tag !== "iframe" && facts.tag !== "frame") return { ...facts, inspectable: undefined }
+  const inner = frameId ? await frameNow(tabId, frameId) : undefined
+  if (inner) {
+    facts.frameUrl = inner.url
+    facts.origin = inner.origin
+    facts.frameUrls = inner.urls
+  } else {
+    // Where the frame is cannot be confirmed: no site matches an empty origin, so input aimed at it is refused. Its src
+    // still serves to refuse a CAPTCHA host, which only errs on the side of refusing.
+    facts.origin = ""
   }
   return facts
 }
 
-/** Which kind of field, if any, an element is. A frame missing from the tree is judged by its src, as far as that goes. */
+/**
+ * Which kind of field, if any, an element is. A frame is judged by where it is now and, for a frame in the tab's frame
+ * tree, every frame under it; a frame whose place cannot be confirmed is judged by its src (and refused input anyway).
+ */
 function classify(f: Facts): FieldKind | null {
   const own = classifyField(f)
   if (own) return own

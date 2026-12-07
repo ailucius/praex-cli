@@ -25,7 +25,7 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     )
 
   beforeAll(async () => {
-    browser = await startBrowser({ hostRules: "MAP www.recaptcha.net 127.0.0.1, MAP www.embed.test 127.0.0.1" })
+    browser = await startBrowser({ hostRules: "MAP www.recaptcha.net 127.0.0.1, MAP www.embed.test 127.0.0.1, MAP www.gee.test 127.0.0.1" })
   }, 60_000)
 
   afterAll(async () => {
@@ -207,6 +207,71 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     await expect(call("ses_fmove", "click", { tabId: tab.tabId, x: 100, y: 200, frameOrigin: embed })).rejects.toMatchObject({
       code: "site_changed",
     })
+    await new Promise((r) => setTimeout(r, 500))
+    expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
+  }, 60_000)
+
+  /** The addresses of the frames the tab's own frame tree holds (frames in the top page's process). */
+  const treeFrames = async (tabId: number) =>
+    (await browser.evalInWorker(
+      `chrome.debugger.sendCommand({ tabId: ${tabId} }, "Page.getFrameTree").then((r) => (r.frameTree.childFrames ?? []).map((c) => c.frame.url))`,
+    )) as string[]
+  /** The frame sends itself to `url` (a script in the frame sets its location); the page's src attribute stays as it was. */
+  const sendFrame = async (tabId: number, url: string) => {
+    const from = hits.length
+    await pageEval(tabId, `document.getElementById("f").contentWindow.postMessage(${JSON.stringify(`go:${url}`)}, "*"); true`)
+    await waitFor(`the frame to reach ${url}`, async () => hits.slice(from).includes(url))
+    await new Promise((r) => setTimeout(r, 500)) // its field is laid out and focused
+  }
+
+  test("a click by position into a frame from another site that sent itself to a third site is refused, and that site gets nothing", async () => {
+    const embed = `http://www.embed.test:${browser.site.b.port}`
+    const gee = `http://www.gee.test:${browser.site.b.port}`
+    const from = hits.length
+    const tab = await open("ses_fself", "framego")
+    await waitFor("the frame to load", async () => hits.slice(from).includes(`${embed}/selfmove`))
+    // Out of process: the tab's own frame tree does not hold it, so only the browser knows where it is.
+    expect(await treeFrames(tab.tabId)).toEqual([])
+    // what the question named: the frame's own site
+    const seen = await call<Inspect>("ses_fself", "inspect", { tabId: tab.tabId, x: 100, y: 200 })
+    expect(seen.origin).toBe(embed)
+    // while the question is open, the frame sends itself to a third site; the page's src for it does not change
+    await sendFrame(tab.tabId, `${gee}/record`)
+    expect(await pageEval(tab.tabId, `document.getElementById("f").src`)).toBe(`${embed}/selfmove`)
+    echoes.length = 0
+    await expect(call("ses_fself", "click", { tabId: tab.tabId, x: 100, y: 200, frameOrigin: embed })).rejects.toMatchObject({
+      code: "site_changed",
+    })
+    await new Promise((r) => setTimeout(r, 500))
+    expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
+  }, 60_000)
+
+  test("a frame of the page's own origin that sent itself to another site is named by where it is now, and a click by position there is refused", async () => {
+    const gee = `http://www.gee.test:${browser.site.b.port}`
+    const from = hits.length
+    const tab = await open("ses_fsame", "framegosame")
+    await waitFor("the frame to load", async () => hits.slice(from).includes(`${browser.site.a.origin}/selfmove`))
+    expect(await treeFrames(tab.tabId)).toEqual([`${browser.site.a.origin}/selfmove`])
+    await sendFrame(tab.tabId, `${gee}/record`)
+    // inspect names the site the frame shows now, not the page's (which its src still points at)
+    const seen = await call<Inspect>("ses_fsame", "inspect", { tabId: tab.tabId, x: 100, y: 200 })
+    expect(seen.origin).toBe(gee)
+    echoes.length = 0
+    // a click asked about the page's own site does not reach the frame's new site
+    await expect(call("ses_fsame", "click", { tabId: tab.tabId, x: 100, y: 200 })).rejects.toMatchObject({ code: "site_changed" })
+    await new Promise((r) => setTimeout(r, 500))
+    expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
+  }, 60_000)
+
+  test("a frame held by an object element is named by its own site, and a click there asked about the page's site is refused", async () => {
+    const embed = `http://www.embed.test:${browser.site.b.port}`
+    const from = hits.length
+    const tab = await open("ses_object", "objectframe")
+    await waitFor("the frame to load", async () => hits.slice(from).includes(`${embed}/record`))
+    await new Promise((r) => setTimeout(r, 500))
+    expect((await call<Inspect>("ses_object", "inspect", { tabId: tab.tabId, x: 100, y: 200 })).origin).toBe(embed)
+    echoes.length = 0
+    await expect(call("ses_object", "click", { tabId: tab.tabId, x: 100, y: 200 })).rejects.toMatchObject({ code: "site_changed" })
     await new Promise((r) => setTimeout(r, 500))
     expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
   }, 60_000)
