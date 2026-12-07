@@ -52,6 +52,8 @@ def praex_argv(bin, prompt, model, folder):
 
 
 def run_env():
+    # OPENCODE_DISABLE_CLAUDE_CODE=1: no ~/.claude/CLAUDE.md and no ~/.claude skills, so the eval measures the shipped
+    # defaults (not the notes on this machine) and those notes are not sent with every eval request.
     return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION}), OPENCODE_DISABLE_CLAUDE_CODE="1")
 
 
