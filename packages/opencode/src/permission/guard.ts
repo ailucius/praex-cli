@@ -606,9 +606,10 @@ const ESCAPES: Record<string, string> = {
   "?": "?",
 }
 
-// The text of a $'...' string: bash replaces its backslash escapes; an unknown one keeps its backslash.
+// The text of a $'...' string: bash replaces its backslash escapes (an unknown one keeps its backslash), and the string
+// ends at the first NUL they make ("$'EO\0zz'F" is EOF).
 function ansi(raw: string): string {
-  return raw.replace(
+  const text = raw.replace(
     /\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g,
     (all, code: string) => {
       if (/^[xuU]./.test(code)) {
@@ -620,6 +621,7 @@ function ansi(raw: string): string {
       return ESCAPES[code] ?? all
     },
   )
+  return text.split("\0")[0]!
 }
 
 // A heredoc body from `at` (the start of the line after the heredoc's line) up to its delimiter line, read as bash

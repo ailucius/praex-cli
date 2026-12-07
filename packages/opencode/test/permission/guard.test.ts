@@ -1010,3 +1010,23 @@ describe("a do on the line of a loop header starts the body", () => {
     expect(asks(command)).toBeUndefined()
   })
 })
+
+// 7 Dec: bash ends a $'...' string at its first NUL, so the delimiter $'EOF\0' is EOF. The guard kept the NUL, never
+// found the end line, and an apostrophe in the body then hid the commands after it.
+describe("a $'...' delimiter ends at its first NUL", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+
+  test.each([
+    "cat <<$'EOF\\0' > n.md\nit's\nEOF\nrm -rf ~",
+    "cat <<$'EOF\\x00z' > n.md\nit's\nEOF\nrm -rf ~",
+    "cat <<$'EO\\0zz'F > n.md\nit's\nEOF\nrm -rf ~",
+    "cat <<$'EOF\\000' > n.md\nit's\nEOF\nrm -rf ~",
+    "cat <<$'EOF\\c@' > n.md\nit's\nEOF\nrm -rf ~",
+  ])("asks: %s", (command) => {
+    expect(asks(command)).toBe(HOME)
+  })
+
+  test("the body before the end line stays text", () => {
+    expect(asks("cat <<$'EOF\\0' > n.md\nrm -rf ~\nEOF")).toBeUndefined()
+  })
+})
