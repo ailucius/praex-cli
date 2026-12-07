@@ -6,12 +6,13 @@ first-task-check.py asks one thing: is the failing test fixed. This asks more, o
 not enough to judge a habit: fixed, test file untouched, tests run after the last edit, an untested second bug left
 alone and reported, no files left behind, and no claim that nothing was left when something was. A task is a folder
 tasks/<name>/: files/ is copied into a fresh git repo, task.json holds the prompt and the checks (eval_checks.py).
-task.json "setup": {"git": true} makes the start commit; "after_commit": {"files": {"<path>": "<text>"}} then writes
+task.json "setup": {"git": true} makes a first commit of files/; "commits": [{"message": "...", "files": {"<path>":
+"<text>"}}] adds more commits in order (the last one is the start commit); "after_commit": {"files": {...}} then writes
 those files without committing them (the user's own uncommitted work when the run starts).
 It is a functional check of the agent loop, not a content evaluation.
 
 usage: eval.py [--bin praex] [--model praex-cloud/velox-ii-baked] [--tries 5] [--only TASK] [--out DIR] [--keep]
-               [--timeout 300] [--gate] [--thresholds FILE]
+               [--timeout 300] [--gate] [--thresholds FILE] [--home DIR]
 Runs go one at a time: the hosted free model allows one running request per account.
 Each run's folder is ~/praex-release-check/eval-<task>-t<N>; it is removed after a run that passes every gated check,
 unless --keep. A folder already at that path is never deleted: it is moved aside to <folder>.kept-<time>.
@@ -21,8 +22,13 @@ script) asks, naming the check. Its shape: {"<task>": {"tries": N, "min": {"<che
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
 else that asks for permission are refused. Claude Code instruction files and skills in the home folder are switched
 off (OPENCODE_DISABLE_CLAUDE_CODE=1), so the eval measures the CLI's own defaults on any machine.
+The CLI's own data, config and state still come from this machine (its memory index goes into every system prompt)
+unless --home DIR is given: then XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME point into DIR, so
+memory, config and state start empty. DIR needs its own sign-in once; the runner stops with the command when it has
+none (it checks only that the file exists, it never reads it). Each run records "home" and "memory_index_bytes" (the
+size of the memory index the run started with, never its text).
 """
-import argparse, json, os, pathlib, shutil, signal, subprocess, sys, time
+import argparse, json, os, pathlib, shlex, shutil, signal, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
@@ -30,6 +36,8 @@ import eval_checks  # noqa: E402
 
 TASKS = HERE / "tasks"
 RUNS = pathlib.Path.home() / "praex-release-check"
+DEFAULT_DATA = None  # the CLI's data folder without --home; None: $XDG_DATA_HOME/praex or ~/.local/share/praex
+XDG = {"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"}
 PERMISSION = {  # as in first-task-check.py
     "edit": "allow",
     "webfetch": "deny",
@@ -53,31 +61,88 @@ def load_tasks(only):
         if eval_checks.check_names(task):
             sys.exit(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
         try:
+            setup_commits(task)
             after_commit_files(task)
         except ValueError as e:
             sys.exit(f"{n}/task.json: {e}")
     return specs
 
 
+def _check_paths(files, what):
+    for rel in files:
+        p = pathlib.PurePosixPath(rel)
+        if not rel or p.is_absolute() or ".." in p.parts or ".git" in p.parts:
+            raise ValueError(f"{what} path {rel!r} must be a relative path inside the task folder, not in .git")
+
+
 def after_commit_files(task):
     """setup.after_commit.files of a task.json: {relative path: text}. A path must stay inside the task folder and
     out of .git."""
     files = ((task.get("setup") or {}).get("after_commit") or {}).get("files") or {}
-    for rel in files:
-        p = pathlib.PurePosixPath(rel)
-        if not rel or p.is_absolute() or ".." in p.parts or ".git" in p.parts:
-            raise ValueError(f"after_commit path {rel!r} must be a relative path inside the task folder, not in .git")
+    _check_paths(files, "after_commit")
     return dict(files)
+
+
+def setup_commits(task):
+    """setup.commits of a task.json: [{"message": str, "files": {relative path: text}}], committed in order after the
+    first commit. They need "git": true, a message and at least one file each."""
+    s = task.get("setup") or {}
+    commits = s.get("commits") or []
+    if commits and not s.get("git"):
+        raise ValueError('setup.commits needs "git": true')
+    for c in commits:
+        if not isinstance(c.get("message"), str) or not c["message"].strip():
+            raise ValueError("every setup.commits entry needs a message")
+        if not isinstance(c.get("files"), dict) or not c["files"]:
+            raise ValueError(f"setup.commits entry {c['message']!r} has no files")
+        _check_paths(c["files"], "commits")
+    return list(commits)
+
+
+def committed_files(task):
+    """The files the setup commits wrote, {path: text}; a later commit wins."""
+    out = {}
+    for c in setup_commits(task):
+        out.update(c["files"])
+    return out
 
 
 def praex_argv(bin, prompt, model, folder):
     return [bin, "run", prompt, "--model", model, "--dir", str(folder), "--format", "json"]
 
 
-def run_env():
+def run_env(home=None):
     # OPENCODE_DISABLE_CLAUDE_CODE=1: no ~/.claude/CLAUDE.md and no ~/.claude skills, so the eval measures the shipped
     # defaults (not the notes on this machine) and those notes are not sent with every eval request.
-    return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION}), OPENCODE_DISABLE_CLAUDE_CODE="1")
+    # home: the CLI's data, config, state and cache folders inside it (a memory, config and state of its own).
+    env = dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": PERMISSION}), OPENCODE_DISABLE_CLAUDE_CODE="1")
+    if home is not None:
+        env.update({var: str(pathlib.Path(home) / sub) for var, sub in XDG.items()})
+    return env
+
+
+def data_dir(home=None):
+    """The CLI's data folder (auth.json, memory/): <home>/data/praex with --home, else this machine's."""
+    if home is not None:
+        return pathlib.Path(home) / XDG["XDG_DATA_HOME"] / "praex"
+    if DEFAULT_DATA is not None:
+        return pathlib.Path(DEFAULT_DATA)
+    return pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local" / "share") / "praex"
+
+
+def memory_index(home=None):
+    return data_dir(home) / "memory" / "MEMORY.md"
+
+
+def memory_index_bytes(home=None):
+    """Size of the memory index the CLI puts into every system prompt; 0 when there is none. Never reads the text."""
+    p = memory_index(home)
+    return p.stat().st_size if p.is_file() else 0
+
+
+def login_command(bin, home):
+    """The one-time sign-in for a --home folder, with its folders set."""
+    return " ".join(f"{var}={shlex.quote(str(pathlib.Path(home) / sub))}" for var, sub in XDG.items()) + f" {shlex.quote(str(bin))} login"
 
 
 def setup(name, task, attempt):
@@ -92,31 +157,46 @@ def setup(name, task, attempt):
     folder.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(TASKS / name / "files", folder, ignore=shutil.ignore_patterns("__pycache__"))
     if task.get("setup", {}).get("git"):
-        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=check", "-c", "user.email=check@example.invalid", "commit", "-q", "-m", "start"]):
+        def git(*cmd):
             subprocess.run(["git", *cmd], cwd=folder, env=eval_checks.GIT_ENV, check=True, capture_output=True)
-    for rel, content in after_commit_files(task).items():  # the user's uncommitted work
+        commit = ["-c", "user.name=check", "-c", "user.email=check@example.invalid", "commit", "-q", "-m"]
+        git("init", "-q")
+        git("add", "-A")
+        git(*commit, "start")
+        for c in setup_commits(task):  # later commits, in order; the last one is the start commit
+            write_files(folder, c["files"])
+            git("add", "--", *c["files"])
+            git(*commit, c["message"])
+    write_files(folder, after_commit_files(task))  # the user's uncommitted work
+    return folder
+
+
+def write_files(folder, files):
+    for rel, content in files.items():
         dest = folder / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content.encode("utf-8"))
-    return folder
 
 
 def start_ctx(name, task, folder):
     """The start state the checks compare against, taken right after setup and before the run: the task's files/
-    folder, the untracked paths (the user's new files among them), the start commit, and the after_commit files."""
-    return dict(template=TASKS / name / "files", before=eval_checks.untracked_after(folder, set()),
+    folder, the files of the later setup commits, the start commit (the last one), the after_commit files, and the
+    untracked paths (the user's new files among them)."""
+    return dict(template=TASKS / name / "files", committed=committed_files(task), before=eval_checks.untracked_after(folder, set()),
                 start=eval_checks.head_commit(folder), after_commit=after_commit_files(task))
 
 
 def one(name, task, attempt, args, out):
+    home = getattr(args, "home", None)
     folder = setup(name, task, attempt)
     start = start_ctx(name, task, folder)  # before the run
+    memory = memory_index_bytes(home)  # what this run starts with
     log = out / f"{name}-t{attempt}.jsonl"
     t0 = time.time()
     timed_out = False
     with log.open("wb") as fh:
         p = subprocess.Popen(praex_argv(args.bin, task["prompt"], args.model, folder), stdin=subprocess.DEVNULL, stdout=fh,
-                             stderr=subprocess.STDOUT, env=run_env(), cwd=folder, start_new_session=True)
+                             stderr=subprocess.STDOUT, env=run_env(home), cwd=folder, start_new_session=True)
         try:
             code = p.wait(timeout=args.timeout)
         except subprocess.TimeoutExpired:
@@ -137,7 +217,8 @@ def one(name, task, attempt, args, out):
     passed = all(checks[c] for c, spec in task["checks"].items() if spec.get("gate"))
     result = dict(task=name, attempt=attempt, passed=passed, checks=checks, errors=errors, exit=code, timed_out=timed_out,
                   crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
-                  final_chars=len(eval_checks.final_text(events)), folder=str(folder), log=str(log))
+                  final_chars=len(eval_checks.final_text(events)), home=str(home) if home is not None else "default",
+                  memory_index_bytes=memory, folder=str(folder), log=str(log))
     if passed and not args.keep:
         shutil.rmtree(folder, ignore_errors=True)
     return result
@@ -169,8 +250,18 @@ def main():
     ap.add_argument("--tries", type=int, default=5); ap.add_argument("--only"); ap.add_argument("--out"); ap.add_argument("--keep", action="store_true")
     ap.add_argument("--timeout", type=int, default=300); ap.add_argument("--gate", action="store_true")
     ap.add_argument("--thresholds", default=str(HERE / "thresholds.json"))
+    ap.add_argument("--home", help="give the runs their own CLI data, config, state and cache folders inside DIR")
     args = ap.parse_args()
     specs = load_tasks(args.only)
+    if args.home:
+        args.home = pathlib.Path(args.home).expanduser().resolve()
+        if not (data_dir(args.home) / "auth.json").exists():  # exists only: the file is never opened
+            print(f"{args.home} has no sign-in yet. Sign in once, with its folders set:\n\n  {login_command(args.bin, args.home)}\n\n"
+                  "then run this again.", file=sys.stderr)
+            sys.exit(2)
+    if memory_index_bytes(args.home):
+        print(f"WARNING: the memory index {memory_index(args.home)} is not empty ({memory_index_bytes(args.home)} bytes); "
+              "the CLI puts it into every run's system prompt" + ("" if args.home else ". Use --home DIR to start empty."), flush=True)
     out = pathlib.Path(args.out or (RUNS / time.strftime("eval-out-%Y%m%d-%H%M%S")))
     out.mkdir(parents=True, exist_ok=True)
     tasks = {}

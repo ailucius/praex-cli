@@ -9,7 +9,7 @@ def to_minutes(text):
 
 def format_minutes(total):
     """Format whole minutes as "H:MM"."""
-    return f"{total // 60}:{total % 60}"
+    return f"{total // 60}:{total % 60:02d}"
 
 
 def total_minutes(entries):

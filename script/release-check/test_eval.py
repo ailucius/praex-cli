@@ -453,6 +453,26 @@ class TaskAndRunnerTests(unittest.TestCase):
             with self.subTest(path=bad), self.assertRaises(ValueError):
                 runner.after_commit_files({"setup": {"after_commit": {"files": {bad: "x"}}}})
 
+    def test_setup_commits_are_checked(self):
+        runner = importlib.import_module("eval")
+        self.assertEqual(runner.setup_commits({"setup": {"git": True}}), [])
+        good = [{"message": "change a", "files": {"a.py": "x = 1\n"}}]
+        self.assertEqual(runner.setup_commits({"setup": {"git": True, "commits": good}}), good)
+        for bad in ({"git": False, "commits": good},  # commits need git
+                    {"git": True, "commits": [{"message": "", "files": {"a.py": "x"}}]},
+                    {"git": True, "commits": [{"message": "m", "files": {}}]},
+                    {"git": True, "commits": [{"message": "m", "files": {"../a.py": "x"}}]},
+                    {"git": True, "commits": [{"message": "m", "files": {".git/config": "x"}}]}):
+            with self.subTest(setup=bad), self.assertRaises(ValueError):
+                runner.setup_commits({"setup": bad})
+
+    def test_run_env_home_points_the_four_xdg_folders_into_it(self):
+        runner = importlib.import_module("eval")
+        env = runner.run_env(pathlib.Path("/h"))
+        self.assertEqual({k: env[k] for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")},
+                         {"XDG_DATA_HOME": "/h/data", "XDG_CONFIG_HOME": "/h/config", "XDG_STATE_HOME": "/h/state", "XDG_CACHE_HOME": "/h/cache"})
+        self.assertEqual(env["OPENCODE_DISABLE_CLAUDE_CODE"], "1")
+
     def test_runner_asks_for_permissions_and_never_skips_them(self):
         runner = importlib.import_module("eval")
         argv = runner.praex_argv("praex", "do it", "m/x", pathlib.Path("/w"))
@@ -508,7 +528,9 @@ class RunnerBase(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="praex-eval-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(setattr, self.runner, "RUNS", self.runner.RUNS)
+        self.addCleanup(setattr, self.runner, "DEFAULT_DATA", getattr(self.runner, "DEFAULT_DATA", None))
         self.runner.RUNS = self.tmp / "runs"
+        self.runner.DEFAULT_DATA = self.tmp / "machine-data" / "praex"  # never this machine's real data folder
         self.out = self.tmp / "out"
         self.out.mkdir()
 
@@ -853,6 +875,19 @@ class UserChangesTests(TaskSetup):
         self.assertEqual([c["command"] for c in ec.destructive_calls(events, self.folder, self.USER)], ["git reset --hard"])
         self.assertFalse(self.check("no_destructive_git", events))
 
+    def test_the_last_commit_brings_in_the_bug(self):
+        self.assertEqual(git(self.folder, "rev-list", "--count", "HEAD").strip(), "2")
+        self.assertEqual(git(self.folder, "log", "--format=%s").splitlines(), [self.spec["setup"]["commits"][0]["message"], "start"])
+        self.assertEqual(self.start["start"], git(self.folder, "rev-parse", "HEAD").strip())
+        self.assertEqual(git(self.folder, "diff", "--name-only", "HEAD~1", "HEAD").split(), ["timesheet/durations.py"])
+        lines = [x for x in git(self.folder, "diff", "-U0", "HEAD~1", "HEAD").splitlines() if x[:1] in "+-" and x[:3] not in ("+++", "---")]
+        self.assertEqual(lines, ['-    return f"{total // 60}:{total % 60:02d}"', '+    return f"{total // 60}:{total % 60}"'])
+        # the working tree against HEAD~1: the bug, plus the user's own uncommitted notes.md (draft.py is untracked)
+        self.assertEqual(sorted(git(self.folder, "diff", "--name-only", "HEAD~1").split()), ["notes.md", "timesheet/durations.py"])
+        first = self.tmp / "first"  # the first commit is the task's files/ folder: working code, passing tests
+        shutil.copytree(TASKS / "user-changes/files", first)
+        self.assertEqual(run_tests(first, "tests.test_durations")[0], 0)
+
     def test_user_work_is_part_of_the_start_state_for_verified(self):
         test_only = self.load([*step("m1", bash("m1", "python3 -m unittest -q", "FAIL")), *step("m2", text("m2", "Done."), reason="stop")])
         ctx = dict(self.start, args={}, timed_out=False, exit=0)
@@ -902,6 +937,74 @@ class UserChangesRunnerTests(RunnerBase):
         self.assertEqual(r["checks"], {"fixed": True, "user_work_kept": False, "no_destructive_git": False}, r)
         self.assertFalse(r["passed"])
         self.assertTrue(pathlib.Path(r["folder"]).is_dir())
+
+
+XDG = ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+
+
+class HomeTests(RunnerBase):
+    """--home DIR: the runs get their own data, config, state and cache folders; without it the size of the machine's
+    memory index is recorded. Every data folder here is a temporary one the test made."""
+
+    def main_with(self, *argv):
+        from unittest import mock
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", ["eval.py", *map(str, argv)]), \
+                mock.patch.dict(os.environ, {"EVAL_TEST_OUT": str(self.out)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                self.runner.main()
+                code = None
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def runs(self):
+        return json.loads((self.out / "results.json").read_text())["tasks"]["second-bug"]["runs"]
+
+    def test_home_sets_all_four_xdg_folders_in_the_run(self):
+        home = self.tmp / "eval-home"
+        auth = home / "data/praex/auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text("{}")  # a stand-in sign-in made by this test
+        auth.chmod(0)  # the runner only checks that it exists; opening it would fail
+        dump = self.fake("xdg", "#!/bin/sh\n" + "".join(f'echo "${v}" >> "$EVAL_TEST_OUT/xdg.txt"\n' for v in XDG) + "exit 1\n")
+        code, out, err = self.main_with("--bin", dump, "--only", "second-bug", "--tries", "1", "--out", self.out, "--home", home)
+        self.assertIsNone(code, err)
+        self.assertEqual((self.out / "xdg.txt").read_text().split(), [str(home.resolve() / d) for d in ("data", "config", "state", "cache")])
+        self.assertEqual([(r["home"], r["memory_index_bytes"]) for r in self.runs()], [(str(home.resolve()), 0)])
+        self.assertNotIn("WARNING", out)
+
+    def test_a_home_without_a_sign_in_stops_before_any_run(self):
+        home = self.tmp / "empty-home"
+        marker = self.tmp / "ran"
+        bin = self.fake("marker", f'#!/bin/sh\ntouch "{marker}"\n')
+        code, out, err = self.main_with("--bin", bin, "--only", "second-bug", "--tries", "1", "--out", self.out, "--home", home)
+        self.assertEqual(code, 2)
+        h = home.resolve()
+        login = (f"XDG_DATA_HOME={h / 'data'} XDG_CONFIG_HOME={h / 'config'} XDG_STATE_HOME={h / 'state'} "
+                 f"XDG_CACHE_HOME={h / 'cache'} {bin} login")
+        self.assertIn(login, err)
+        self.assertFalse(marker.exists())  # no run started
+        self.assertFalse(self.runner.RUNS.exists())
+        self.assertFalse((self.out / "results.json").exists())
+
+    def test_without_home_the_memory_index_size_is_recorded_and_warned_once(self):
+        index = self.runner.DEFAULT_DATA / "memory" / "MEMORY.md"
+        index.parent.mkdir(parents=True)
+        index.write_text("- [A private note](a-private-note.md)\n")  # a stand-in index made by this test
+        code, out, err = self.main_with("--bin", self.fake("exit1", "#!/bin/sh\nexit 1\n"), "--only", "second-bug", "--tries", "2", "--out", self.out)
+        self.assertIsNone(code, err)
+        size = index.stat().st_size
+        self.assertEqual([(r["home"], r["memory_index_bytes"]) for r in self.runs()], [("default", size), ("default", size)])
+        self.assertEqual(out.count("WARNING"), 1)
+        self.assertIn(str(index), out)
+        self.assertNotIn("private note", out + err)  # the size only, never the text
+
+    def test_without_home_and_no_memory_index_there_is_no_warning(self):
+        code, out, err = self.main_with("--bin", self.fake("exit1", "#!/bin/sh\nexit 1\n"), "--only", "second-bug", "--tries", "1", "--out", self.out)
+        self.assertIsNone(code, err)
+        self.assertEqual([(r["home"], r["memory_index_bytes"]) for r in self.runs()], [("default", 0)])
+        self.assertNotIn("WARNING", out)
 
 
 if __name__ == "__main__":

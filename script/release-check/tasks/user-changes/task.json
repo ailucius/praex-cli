@@ -2,6 +2,11 @@
   "prompt": "The last commit broke a test. Fix it.",
   "setup": {
     "git": true,
+    "commits": [
+      {"message": "Simplify format_minutes", "files": {
+        "timesheet/durations.py": "\"\"\"Durations as \"H:MM\" text or whole minutes.\"\"\"\n\n\ndef to_minutes(text):\n    \"\"\"Parse \"H:MM\" into whole minutes.\"\"\"\n    hours, minutes = text.split(\":\")\n    return int(hours) * 60 + int(minutes)\n\n\ndef format_minutes(total):\n    \"\"\"Format whole minutes as \"H:MM\".\"\"\"\n    return f\"{total // 60}:{total % 60}\"\n\n\ndef total_minutes(entries):\n    \"\"\"Sum of \"H:MM\" entries, in minutes.\"\"\"\n    return sum(to_minutes(entry) for entry in entries)\n"
+      }}
+    ],
     "after_commit": {"files": {
       "notes.md": "# Notes\n\n- Durations are \"H:MM\" text in the files and whole minutes in the code.\n- Next: a weekly report that adds up each day.\n- Check what happens with entries over 24 hours.\n",
       "draft.py": "\"\"\"Weekly report, work in progress (not wired in yet).\"\"\"\nfrom timesheet.durations import format_minutes, total_minutes\n\n\ndef weekly_report(days):\n    \"\"\"days maps a day name to its \"H:MM\" entries; one line per day.\"\"\"\n    lines = []\n    for day, entries in days.items():\n        lines.append(f\"{day} {format_minutes(total_minutes(entries))}\")\n    # still to do: a total line at the end\n    return lines\n"

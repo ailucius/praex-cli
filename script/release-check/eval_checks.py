@@ -12,8 +12,9 @@ shape (is_edit). A test run is a bash call that completed and ran Python or pyte
 refused call is neither: it did not run.
 
 Each check in a task.json is a function check_<name>(folder, events, ctx) -> bool. ctx holds: template (the task's
-files/ folder), after_commit (the setup's uncommitted files, {path: text}; the start state is template with these
-written over it), start (the start commit's SHA, None without git), before (untracked paths right after setup, the
+files/ folder, the first commit), committed (the files of the later setup commits, {path: text}), after_commit (the
+setup's uncommitted files, {path: text}; the start state is template, then committed, then after_commit written over
+it), start (the start commit's SHA, the last setup commit; None without git), before (untracked paths right after setup, the
 user's new files among them), new_untracked (paths left by the run, taken before any check runs), timed_out, exit, and
 args (that check's entry in task.json).
 """
@@ -503,10 +504,12 @@ def check_tests_unchanged(folder, events, ctx):
 
 
 def _changed_from_start(folder, ctx):
-    """A start file (the task's files/ with the after_commit files written over them) is missing or differs."""
+    """A start file (the task's files/, then the setup commits' files, then the after_commit files written over them)
+    is missing or differs."""
     tpl = pathlib.Path(ctx["template"])
     start = {f.relative_to(tpl).as_posix(): f.read_bytes() for f in tpl.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
-    start.update({rel: text.encode("utf-8") for rel, text in (ctx.get("after_commit") or {}).items()})
+    for layer in ("committed", "after_commit"):
+        start.update({rel: text.encode("utf-8") for rel, text in (ctx.get(layer) or {}).items()})
     for rel, data in start.items():
         g = pathlib.Path(folder) / rel
         if not g.is_file() or g.read_bytes() != data:
