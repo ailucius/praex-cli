@@ -1,0 +1,1 @@
+Navigates the selected tab. Give url (http or https), or action "back", "forward" or "reload". Waits until the page settles, at most 10 seconds, then reports the final address and title. Use browser_read to see the page.

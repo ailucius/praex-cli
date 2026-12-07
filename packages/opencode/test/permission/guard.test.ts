@@ -1120,3 +1120,29 @@ describe("a loop variable over fixed words is checked with its values", () => {
     expect(asks(command)).toBe(reason)
   })
 })
+
+describe("browser permissions: the guard reason comes from metadata.risk", () => {
+  test("browser_act with a risk returns it, pattern is the origin", () => {
+    const risk = 'Clicks "Place order" on shop.test'
+    expect(check({ permission: "browser_act", patterns: ["https://shop.test"], metadata: { risk } }, ctx)).toEqual({
+      pattern: "https://shop.test",
+      reason: risk,
+    })
+  })
+  test("browser with a risk returns it", () => {
+    const risk = "First time Praex uses a.test in your browser this session"
+    expect(check({ permission: "browser", patterns: ["https://a.test"], metadata: { risk } }, ctx)?.reason).toBe(risk)
+  })
+  test("no risk, an empty risk or a non-string risk is not flagged", () => {
+    expect(check({ permission: "browser_act", patterns: ["https://shop.test"] }, ctx)).toBeUndefined()
+    expect(check({ permission: "browser_act", patterns: ["https://shop.test"], metadata: { risk: "" } }, ctx)).toBeUndefined()
+    expect(check({ permission: "browser", patterns: ["https://a.test"], metadata: { risk: 5 } }, ctx)).toBeUndefined()
+  })
+  test("other permissions ignore risk, bash is unchanged", () => {
+    expect(check({ permission: "webfetch", patterns: ["https://a.test"], metadata: { risk: "x" } }, ctx)).toBeUndefined()
+    expect(check({ permission: "bash", patterns: ["ls"], metadata: { command: "ls", risk: "x" } }, ctx)).toBeUndefined()
+    expect(check({ permission: "bash", patterns: ["rm -rf ~"], metadata: { command: "rm -rf ~" } }, ctx)?.reason).toContain(
+      "home folder",
+    )
+  })
+})

@@ -1484,6 +1484,12 @@ export function check(
     const reason = checkWritePaths(paths, ctx)
     return reason ? { pattern: paths.join(", "), reason } : undefined
   }
+  // Browser tools (see ../hands/access): the tool sets metadata.risk for a site's first use in a session and
+  // for a click on a control that reads as a final step; the pattern is the page's origin.
+  if (request.permission === "browser" || request.permission === "browser_act") {
+    const risk = metadata.risk
+    return typeof risk === "string" && risk ? { pattern: request.patterns[0] ?? "*", reason: risk } : undefined
+  }
   return
 }
 

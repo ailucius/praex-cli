@@ -1,0 +1,4 @@
+Marcellus, Hanken Grotesk and Geist Mono are licensed under the SIL Open Font
+License, Version 1.1 (https://openfontlicense.org). The .woff2 files here are
+Latin and Latin Extended subsets of the Fontsource builds of those families.
+Copyright remains with the original authors of each family.

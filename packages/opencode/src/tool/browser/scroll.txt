@@ -1,0 +1,1 @@
+Scrolls the selected tab. Give ref to bring an element into view, or direction "up" or "down" to scroll the part of the page in the middle of the viewport by most of its height. Read the page again afterwards: refs and text can change.

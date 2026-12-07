@@ -18,6 +18,14 @@ import { WriteTool } from "./write"
 import { MemoryTool } from "./memory"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
+import { BrowserTabsTool } from "./browser/tabs"
+import { BrowserNavigateTool } from "./browser/navigate"
+import { BrowserReadTool } from "./browser/read"
+import { BrowserScrollTool } from "./browser/scroll"
+import { BrowserScreenshotTool } from "./browser/screenshot"
+import { BrowserClickTool } from "./browser/click"
+import { BrowserTypeTool } from "./browser/type"
+import { BrowserKeyTool } from "./browser/key"
 import * as Tool from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@opencode-ai/plugin"
@@ -113,6 +121,16 @@ export const layer = Layer.effect(
     const greptool = yield* GrepTool
     const patchtool = yield* ApplyPatchTool
     const skilltool = yield* SkillTool
+    const browser = {
+      tabs: yield* BrowserTabsTool,
+      navigate: yield* BrowserNavigateTool,
+      read: yield* BrowserReadTool,
+      scroll: yield* BrowserScrollTool,
+      screenshot: yield* BrowserScreenshotTool,
+      click: yield* BrowserClickTool,
+      type: yield* BrowserTypeTool,
+      key: yield* BrowserKeyTool,
+    }
     const agent = yield* Agent.Service
 
     const state = yield* InstanceState.make<State>(
@@ -225,6 +243,20 @@ export const layer = Layer.effect(
           plan: Tool.init(plan),
         })
 
+        // Browser control: the eight tools exist only when the config turns Hands on, so nobody else pays prompt tokens.
+        const hands = cfg.hands?.enabled
+          ? yield* Effect.all([
+              Tool.init(browser.tabs),
+              Tool.init(browser.navigate),
+              Tool.init(browser.read),
+              Tool.init(browser.scroll),
+              Tool.init(browser.screenshot),
+              Tool.init(browser.click),
+              Tool.init(browser.type),
+              Tool.init(browser.key),
+            ])
+          : []
+
         return {
           custom,
           builtin: [
@@ -248,6 +280,7 @@ export const layer = Layer.effect(
             // 10-28: the LSP tool comes with LSP itself ("lsp": true in the config); without a language server it can only fail
             ...(flags.experimentalLspTool || cfg.lsp ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),
+            ...hands,
           ],
           task: tool.task,
           read: tool.read,

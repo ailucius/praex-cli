@@ -1855,3 +1855,88 @@ it.instance(
     }),
   { git: true },
 )
+
+// Browser tools (Hands): manual mode asks, auto mode runs, the guard's first-use and final-control asks hold in both.
+test("browser permissions: manual mode asks for browser and browser_act, auto mode is unchanged", () => {
+  const manual = PERMISSION_MODE_RULES.manual
+  for (const permission of ["browser", "browser_act"])
+    expect(manual).toContainEqual({ permission, pattern: "*", action: "ask" })
+  expect(PERMISSION_MODE_RULES.auto).toEqual([
+    { permission: "*", pattern: "*", action: "allow" },
+    { permission: "destructive", pattern: "*", action: "ask" },
+  ])
+})
+
+const BROWSER_MANUAL: PermissionV1.Rule[] = [...(PERMISSION_MODE_RULES.manual as PermissionV1.Ruleset)]
+const BROWSER_AUTO: PermissionV1.Rule[] = [...(PERMISSION_MODE_RULES.auto as PermissionV1.Ruleset)]
+const A_ORIGIN = { patterns: ["https://a.test"], always: ["https://a.test", "https://a.test/*"] }
+
+it.instance(
+  "browser: in auto mode a guard-flagged ask stays pending and an always reply does not answer a second one",
+  () =>
+    Effect.gen(function* () {
+      const session = SessionID.make("session_browser_auto")
+      // an unflagged read runs without asking
+      yield* ask({ sessionID: session, permission: "browser", ...A_ORIGIN, metadata: {}, ruleset: BROWSER_AUTO })
+      const risk = "First time Praex uses a.test in your browser this session"
+      const a = yield* ask({
+        id: PermissionV1.ID.make("per_bra"),
+        sessionID: session,
+        permission: "browser",
+        ...A_ORIGIN,
+        metadata: { risk },
+        ruleset: BROWSER_AUTO,
+      }).pipe(Effect.forkScoped)
+      const b = yield* ask({
+        id: PermissionV1.ID.make("per_brb"),
+        sessionID: session,
+        permission: "browser",
+        ...A_ORIGIN,
+        metadata: { risk },
+        ruleset: BROWSER_AUTO,
+      }).pipe(Effect.forkScoped)
+      const pending = yield* waitForPending(2)
+      expect(pending[0]?.metadata.guard).toBe(risk)
+      yield* reply({ requestID: PermissionV1.ID.make("per_bra"), reply: "always" })
+      yield* Fiber.join(a)
+      expect((yield* list()).map((item) => item.id)).toEqual([PermissionV1.ID.make("per_brb")])
+      yield* rejectAll()
+      yield* Fiber.await(b)
+    }),
+  { git: true },
+)
+
+it.instance(
+  "browser: in manual mode an always reply on reads does not approve clicks on the same site",
+  () =>
+    Effect.gen(function* () {
+      const session = SessionID.make("session_browser_manual")
+      const first = yield* ask({
+        id: PermissionV1.ID.make("per_brm1"),
+        sessionID: session,
+        permission: "browser",
+        ...A_ORIGIN,
+        metadata: {},
+        ruleset: BROWSER_MANUAL,
+      }).pipe(Effect.forkScoped)
+      yield* waitForPending(1)
+      yield* reply({ requestID: PermissionV1.ID.make("per_brm1"), reply: "always" })
+      yield* Fiber.join(first)
+      // more reads on that site: no question
+      yield* ask({ sessionID: session, permission: "browser", ...A_ORIGIN, metadata: {}, ruleset: BROWSER_MANUAL })
+      // a click on that site: asked
+      const click = yield* ask({
+        id: PermissionV1.ID.make("per_brm2"),
+        sessionID: session,
+        permission: "browser_act",
+        ...A_ORIGIN,
+        metadata: {},
+        ruleset: BROWSER_MANUAL,
+      }).pipe(Effect.forkScoped)
+      const items = yield* waitForPending(1)
+      expect(items[0]?.permission).toBe("browser_act")
+      yield* rejectAll()
+      yield* Fiber.await(click)
+    }),
+  { git: true },
+)

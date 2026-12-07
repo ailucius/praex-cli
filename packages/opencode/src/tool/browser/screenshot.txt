@@ -1,0 +1,1 @@
+Takes a PNG screenshot of the visible part of the selected tab and returns it as an image. Models that cannot see images get a note to use browser_read instead.

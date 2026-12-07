@@ -64,6 +64,29 @@ const withoutBackground = testEffect(
     ],
   }),
 )
+const handsConfigLayer = (enabled: boolean | undefined) =>
+  TestConfig.layer({
+    directories: () => InstanceState.directory.pipe(Effect.map((dir) => [path.join(dir, ".opencode")])),
+    get: () => Effect.succeed(enabled === undefined ? {} : { hands: { enabled } }),
+  })
+const handsRegistry = (enabled: boolean | undefined) =>
+  testEffect(
+    LayerNode.buildLayer(root, {
+      replacements: [LayerNode.replace(Config.node, handsConfigLayer(enabled)), LayerNode.replace(RuntimeFlags.node, RuntimeFlags.layer())],
+    }),
+  )
+const withHandsOn = handsRegistry(true)
+const withHandsOff = handsRegistry(false)
+const BROWSER_IDS = [
+  "browser_tabs",
+  "browser_navigate",
+  "browser_read",
+  "browser_scroll",
+  "browser_screenshot",
+  "browser_click",
+  "browser_type",
+  "browser_key",
+]
 const withBrokenPlugin = testEffect(
   LayerNode.buildLayer(root, {
     replacements: [...replacements, LayerNode.replace(Plugin.node, brokenPluginLayer)],
@@ -75,6 +98,33 @@ afterEach(async () => {
 })
 
 describe("tool.registry", () => {
+  it.instance("has no browser tools when hands.enabled is unset", () =>
+    Effect.gen(function* () {
+      const ids = yield* (yield* ToolRegistry.Service).ids()
+      expect(ids.filter((id) => id.startsWith("browser_"))).toEqual([])
+    }),
+  )
+
+  withHandsOff.instance("has no browser tools when hands.enabled is false", () =>
+    Effect.gen(function* () {
+      const ids = yield* (yield* ToolRegistry.Service).ids()
+      expect(ids.filter((id) => id.startsWith("browser_"))).toEqual([])
+    }),
+  )
+
+  withHandsOn.instance("has all eight browser tools when hands.enabled is true", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const ids = yield* registry.ids()
+      for (const id of BROWSER_IDS) expect(ids).toContain(id)
+      expect(ids.filter((id) => id.startsWith("browser_")).toSorted()).toEqual([...BROWSER_IDS].toSorted())
+      const build = yield* (yield* Agent.Service).get("build")
+      const tools = yield* registry.tools({ providerID: ProviderV2.ID.opencode, modelID: ModelV2.ID.make("test"), agent: build! })
+      const click = tools.find((tool) => tool.id === "browser_click")
+      expect(click?.description.length).toBeGreaterThan(0)
+    }),
+  )
+
   it.instance("does not expose task_status", () =>
     Effect.gen(function* () {
       const registry = yield* ToolRegistry.Service

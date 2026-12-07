@@ -1,0 +1,3 @@
+Types text into the field with the given ref. Characters of any language and emoji are typed exactly. clear selects the existing text first and replaces it; submit presses Enter afterwards.
+Praex refuses password fields, card fields, CAPTCHAs and embedded frames it cannot check, and tells you to ask the user to do that step. Submitting through a button named like a final step (send, buy, pay, order, delete, publish, submit, confirm) asks the user every time.
+By default the result ends with the page text afterwards (about 3,000 tokens); set snapshot false to skip it.

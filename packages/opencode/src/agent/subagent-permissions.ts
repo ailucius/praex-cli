@@ -9,7 +9,8 @@ import type { Agent } from "./agent"
  *    guard rules (auto mode keeps stopping for `rm -rf ~` inside a subagent).
  *    Parent agent restrictions only govern that agent; the subagent's own
  *    permissions determine its capabilities.
- * 2. Default `todowrite` and `task` denies if the subagent's own ruleset
+ * 2. A deny of both browser permissions: only the main session drives the browser.
+ * 3. Default `todowrite` and `task` denies if the subagent's own ruleset
  *    doesn't already permit them.
  */
 export function deriveSubagentSessionPermission(input: {
@@ -22,6 +23,8 @@ export function deriveSubagentSessionPermission(input: {
     ...input.parentSessionPermission.filter(
       (rule) => rule.permission === "external_directory" || rule.permission === "destructive" || rule.action === "deny",
     ),
+    { permission: "browser" as const, pattern: "*" as const, action: "deny" as const },
+    { permission: "browser_act" as const, pattern: "*" as const, action: "deny" as const },
     ...(canTodo ? [] : [{ permission: "todowrite" as const, pattern: "*" as const, action: "deny" as const }]),
     ...(canTask ? [] : [{ permission: "task" as const, pattern: "*" as const, action: "deny" as const }]),
   ]
