@@ -1030,3 +1030,46 @@ describe("a $'...' delimiter ends at its first NUL", () => {
     expect(asks("cat <<$'EOF\\0' > n.md\nrm -rf ~\nEOF")).toBeUndefined()
   })
 })
+
+// 7 Dec: a heredoc with a quoted delimiter is literal text. Inside a substitution it is checked as a script only when
+// the substitution's output runs: in command position, or given to a shell, eval, source, ".", xargs or an
+// interpreter's -c/-e. A commit message or PR body that names a command in backticks asked.
+describe("a quoted heredoc in a substitution is a script only where its output runs", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+  const message = (body: string) => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`
+
+  test.each([
+    message("docs: add `brew install praex` to the README"),
+    message("docs: say to run `pip install -e .` first"),
+    message("fix: stop calling `sudo` in install.sh"),
+    message("docs: explain when `git reset --hard` is safe"),
+    message("test: the guard asks for `rm -rf ~`"),
+    'gh pr create --title "Docs" --body "$(cat <<\'EOF\'\n## Summary\n- Document `npm install -g praex` and `brew install praex`\nEOF\n)"',
+    "body=$(cat <<'EOF'\nRun `sudo make install` after.\nEOF\n)",
+    // an argument of the script, not the script
+    "perl script.pl \"$(cat <<'EOF'\n`rm -rf ~`\nEOF\n)\"",
+    "diff <(cat <<'EOF'\nrm -rf ~\nEOF\n) notes.txt",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test.each([
+    "bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+    "env bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+    "eval \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+    "$(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+    "\"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\" --now",
+    "timeout 5 \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+    "if $(cat <<'EOF'\nrm -rf ~\nEOF\n); then :; fi",
+    "source <(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+    "xargs -I{} sh -c {} < <(cat <<'EOF'\nrm -rf ~\nEOF\n)",
+    "perl -e \"$(cat <<'EOF'\n`rm -rf ~`\nEOF\n)\"",
+    "echo \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\" | bash",
+    // the inner substitution is part of the output that runs
+    'bash -c "$(echo "$(cat <<\'EOF\'\nrm -rf ~\nEOF\n)")"',
+    // with an unquoted delimiter bash runs the body's backticks wherever the substitution stands
+    'git commit -m "$(cat <<EOF\n`rm -rf ~`\nEOF\n)"',
+  ])("asks: %s", (command) => {
+    expect(asks(command)).toBe(HOME)
+  })
+})

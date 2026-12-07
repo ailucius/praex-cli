@@ -75,6 +75,8 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 // Commands that run what they read as commands: a heredoc fed to one, directly or through a later command of the
 // pipeline, is a script. xargs builds commands from what it reads ("xargs -I{} bash -c {}").
 const RUNNERS = new Set([...SHELLS, "eval", "source", ".", "xargs"])
+// interpreters that take a script as an argument: python -c, node -e, perl -ne, ruby -e
+const INTERPRETERS = /^(python(\d+(\.\d+)?)?|node|bun|ruby|perl)$/
 const DOWNLOADERS = new Set(["curl", "wget"])
 const WRAPPERS = new Set(["env", "nice", "nohup", "time", "command", "builtin", "exec", "stdbuf", "ionice", "timeout"])
 // wrapper options that take the next word as their value ("env -u NAME", "nice -n 10", "timeout -s KILL")
@@ -1166,17 +1168,24 @@ function checkInstall(words: Command, ctx: GuardContext): string | undefined {
   return
 }
 
-function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | undefined {
+// `output`: what the command prints runs as commands ("echo "$(...)" | bash").
+function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = false): string | undefined {
   if (depth > MAX_DEPTH) return TOO_DEEP
-  // what runs inside $(...), `...` and <(...) runs too, in redirect targets as well
+  const { words, sudo } = unwrap(command)
+  const head = name(words[0])
+  // What runs inside $(...), `...` and <(...) runs too, in redirect targets as well. What it prints runs as commands
+  // only where the word is the command itself, or goes to a command that runs what it is given (a shell, eval,
+  // source, ".", xargs, an interpreter's -c or -e script); elsewhere ("git commit -m "$(cat <<'EOF' ...)"") a quoted
+  // heredoc in it stays text.
+  const flag = words.findIndex((word, index) => index > 0 && /^(-[A-Za-z]*[ceE]|--eval)$/.test(word.text))
+  const script = INTERPRETERS.test(head) && flag !== -1 ? words[flag + 1] : undefined
   for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
     for (const sub of word.subs ?? []) {
-      const reason = checkShellCommand(sub, ctx, depth + 1, true)
+      const runs = output || word === words[0] || word === script || RUNNERS.has(head)
+      const reason = checkShellCommand(sub, ctx, depth + 1, runs)
       if (reason) return reason
     }
-  const { words, sudo } = unwrap(command)
   if (sudo) return "Runs a command as root (sudo)"
-  const head = name(words[0])
   const args = words.slice(1)
   if (ROOT_RUNNERS[head]) return ROOT_RUNNERS[head]
   const written = checkCodeWrites([...(command.writes ?? []), ...writtenFiles(words)], ctx)
@@ -1241,14 +1250,9 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
   return checkInstall(words, ctx)
 }
 
-// Returns a one-line reason when a shell command is destructive or hard to undo. `substituted`: the input is the
-// inside of a command or process substitution, whose output can become a command ("bash -c "$(cat <<EOF ...)"").
-export function checkShellCommand(
-  input: string,
-  context: GuardContext,
-  depth = 0,
-  substituted = false,
-): string | undefined {
+// Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
+// as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
+export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
   let ctx = context
   const pipelines = parseShell(input)
   if (pipelines.deep) return TOO_DEEP
@@ -1260,15 +1264,18 @@ export function checkShellCommand(
       const head = heads[index]!
       if (downloaded && SHELLS.has(head)) return "Runs a script downloaded from the internet"
       if (DOWNLOADERS.has(head)) downloaded = true
-      const reason = checkCommand(command, ctx, depth)
+      // what this command prints runs: the output of the whole input does, or a later command of the pipeline runs
+      // what it reads ("cat <<EOF | bash")
+      const fed = output || heads.slice(index + 1).some((later) => RUNNERS.has(later))
+      const reason = checkCommand(command, ctx, depth, fed)
       if (reason) return reason
       // A heredoc body is text ("cat > notes.md <<EOF") unless something may run it: a shell, eval, source or "."
-      // that receives it, a later command of the pipeline that runs what it reads ("cat <<EOF | bash"), or a
-      // substitution around it. Then it gets the checks of bash -c '<body>'. A body whose delimiter line never came
+      // that receives it, or whatever runs this command's output (a later command of the pipeline, a substitution
+      // given to a shell). Then it gets the checks of bash -c '<body>'. A body whose delimiter line never came
       // is checked that way too: where the parser and bash disagree on the end, it asks rather than hide the rest.
       // "ssh host bash <<EOF" runs the body on another machine, outside what this guard models: its receiver is ssh,
       // so the body stays text.
-      const runs = substituted || RUNNERS.has(head) || heads.slice(index + 1).some((later) => RUNNERS.has(later))
+      const runs = fed || RUNNERS.has(head)
       for (const body of command.heredocs ?? []) {
         if (!runs && body.closed) continue
         const reason = checkShellCommand(body.text, ctx, depth + 1)
