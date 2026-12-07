@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { HandsClient } from "../../../src/hands/client"
 import { EXTENSION_IDS, HOST_NAME } from "../../../src/hands/install"
+import { NetworkGuard } from "../../lib/network-guard"
 import { startSite, type Site } from "./site"
 
 const repo = path.resolve(import.meta.dir, "../../../../..")
@@ -106,9 +107,14 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
   fs.mkdirSync(hosts, { recursive: true })
   const launcher = path.join(hosts, "praex-hands-host.sh")
   const quote = (s: string) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`
+  // Chrome starts this host, so the guard preload and the parent's log path are written into the launcher
+  // instead of relying on what Chrome passes through.
+  const guardLog = process.env[NetworkGuard.logEnv]
   fs.writeFileSync(
     launcher,
-    `#!/bin/sh\nexport PRAEX_HANDS_SOCKET=${quote(socket)}\nexec ${quote(process.execPath)} run ${quote(entry)} hands host "$@"\n`,
+    `#!/bin/sh\nexport PRAEX_HANDS_SOCKET=${quote(socket)}\n` +
+      (guardLog ? `export ${NetworkGuard.logEnv}=${quote(guardLog)}\n` : "") +
+      `exec ${quote(process.execPath)} --preload ${quote(NetworkGuard.preload)} ${quote(entry)} hands host "$@"\n`,
     { mode: 0o755 },
   )
   fs.chmodSync(launcher, 0o755)

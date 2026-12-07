@@ -27,8 +27,11 @@ import path from "node:path"
 import { TestLLMServer } from "./llm-server"
 import { testProviderConfig } from "./test-provider"
 import { it } from "./effect"
+import { NetworkGuard } from "./network-guard"
 
 const opencodeRoot = path.resolve(import.meta.dir, "../../")
+// Every spawn runs `bun --preload <NetworkGuard.preload>` (not `bun run --preload`, see network-guard.ts): the
+// child skips test/preload.ts, so this is what keeps it off production hosts. It inherits the log path.
 const cliEntry = path.join(opencodeRoot, "src/index.ts")
 
 export const testModelID = "test/test-model"
@@ -199,12 +202,16 @@ export function withCliFixture<A, E>(
       // on `Bun.stdin.text()` (see src/cli/cmd/run.ts — non-TTY stdin is
       // consumed as the prompt). The old Process.run wrapper defaulted to
       // ignore; ChildProcess.make defaults to pipe, so we set it explicitly.
-      const command = ChildProcess.make("bun", ["run", "--conditions=browser", cliEntry, ...args], {
-        cwd: home,
-        env: { ...env, ...opts?.env },
-        extendEnv: true,
-        stdin: "ignore",
-      })
+      const command = ChildProcess.make(
+        "bun",
+        ["--preload", NetworkGuard.preload, "--conditions=browser", cliEntry, ...args],
+        {
+          cwd: home,
+          env: { ...env, ...opts?.env },
+          extendEnv: true,
+          stdin: "ignore",
+        },
+      )
       // Pass timeout to appProc.run rather than wrapping with
       // Effect.timeoutOrElse externally: AppProcess.run is itself scoped, so
       // its built-in timeout triggers the acquireRelease kill finalizer
@@ -261,7 +268,7 @@ export function withCliFixture<A, E>(
       // as a finalizer error during test teardown.
       const proc = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...argv], {
+          Bun.spawn(["bun", "--preload", NetworkGuard.preload, "--conditions=browser", cliEntry, ...argv], {
             cwd: home,
             env: { ...process.env, ...env, ...opts?.env },
             stdout: "pipe",
@@ -332,7 +339,7 @@ export function withCliFixture<A, E>(
       // Either way we await proc.exited so the test scope doesn't leak.
       const proc = yield* Effect.acquireRelease(
         Effect.sync(() =>
-          Bun.spawn(["bun", "run", "--conditions=browser", cliEntry, ...argv], {
+          Bun.spawn(["bun", "--preload", NetworkGuard.preload, "--conditions=browser", cliEntry, ...argv], {
             cwd: opts?.cwd ?? home,
             env: { ...process.env, ...env, ...opts?.env },
             stdin: "pipe",

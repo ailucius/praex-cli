@@ -119,11 +119,12 @@ describe("matching", () => {
     expect(NetworkGuard.host("not a url")).toBeUndefined()
   })
 
-  test("loopback is 127.0.0.0/8, ::1 and localhost", () => {
-    expect(["127.0.0.1", "127.5.6.7", "::1", "localhost"].every(NetworkGuard.loopback)).toBe(true)
-    expect(["128.0.0.1", "0.0.0.0", "10.0.0.1", "example.com", "localhost.example.com"].some(NetworkGuard.loopback)).toBe(
-      false,
-    )
+  test("local is 127.0.0.0/8, ::1, localhost and the any-addresses 0.0.0.0 and ::", () => {
+    expect(NetworkGuard.host("http://[::]:4096/")).toBe("::")
+    expect(["127.0.0.1", "127.5.6.7", "::1", "localhost", "0.0.0.0", "::"].every(NetworkGuard.local)).toBe(true)
+    expect(
+      ["128.0.0.1", "0.0.0.1", "10.0.0.1", "::2", "example.com", "localhost.example.com"].some(NetworkGuard.local),
+    ).toBe(false)
   })
 })
 
@@ -148,10 +149,12 @@ describe("logging", () => {
     await guarded("http://127.0.0.1:4096/")
     await guarded("http://localhost:4096/")
     await guarded("http://[::1]:4096/")
+    await guarded("http://0.0.0.0:4096/")
+    await guarded("http://[::]:4096/")
     await expect(guarded("https://praex.ai/x")).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
     await expect(guarded(gateway)).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
 
-    expect(calls).toHaveLength(6)
+    expect(calls).toHaveLength(8)
     expect(await Bun.file(log).text()).toBe("example.com\nexample.org\n")
     expect(guarded.preconnect).toBe(original.preconnect)
   })
@@ -171,6 +174,22 @@ describe("logging", () => {
     expect(await Bun.file(log).exists()).toBe(false)
   })
 
+  test("finish keeps one line per host when several processes appended the same host", async () => {
+    await using tmp = await tmpdir()
+    const log = path.join(tmp.path, "network-hosts.txt")
+    const target = path.join(tmp.path, "network-hosts-kept.txt")
+    const parent = NetworkGuard.create({ log })
+    const child = NetworkGuard.create({ log })
+
+    parent.check("fetch", "https://example.net/")
+    child.check("fetch", "https://example.net/other")
+    child.check("ws", "wss://example.org/")
+    expect(await Bun.file(log).text()).toBe("example.net\nexample.net\nexample.org\n")
+
+    expect(parent.finish(target)).toBe(target)
+    expect(await fs.readFile(target, "utf8")).toBe("example.net\nexample.org\n")
+  })
+
   test("wrapSocket refuses blocked hosts, logs others and keeps the class shape", async () => {
     await using tmp = await tmpdir()
     const log = path.join(tmp.path, "network-hosts.txt")
@@ -185,3 +204,65 @@ describe("logging", () => {
     expect(await Bun.file(log).text()).toBe("socket.example.com\n")
   })
 })
+
+// Spawned CLI processes skip test/preload.ts; they get the guard through `bun --preload <NetworkGuard.preload>`.
+describe("spawned processes", () => {
+  test("a child started with the guard preload refuses praex.ai and names the rule", async () => {
+    // packages/opencode has a bunfig.toml preload, which makes `bun run --preload` drop the flag.
+    const result = await child(["https://praex.ai/x"])
+    expect(result.output).toContain('network guard refused fetch to "praex.ai": rule "praex.ai"')
+    expect(result.code).toBe(1)
+  })
+
+  test("a child started from a folder without bunfig.toml is guarded too", async () => {
+    await using tmp = await tmpdir()
+    const result = await child([gateway], undefined, tmp.path)
+    expect(result.output).toContain('rule "*.run.app"')
+    expect(result.code).toBe(1)
+  })
+
+  test("a child started with the guard preload still reaches a loopback server", async () => {
+    using server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("child ok") })
+    const result = await child([`http://127.0.0.1:${server.port}/`])
+    expect(result.output).toContain("child ok")
+    expect(result.code).toBe(0)
+  })
+
+  test("other hosts a child reaches go into the log named by the parent", async () => {
+    await using tmp = await tmpdir()
+    const log = path.join(tmp.path, "network-hosts.txt")
+    // "abort" cancels the request before it starts, so the host only reaches the guard's log.
+    await child(["https://child.example.com/x", "abort"], { [NetworkGuard.logEnv]: log })
+    await child(["http://0.0.0.0:1/", "abort"], { [NetworkGuard.logEnv]: log })
+    expect(await Bun.file(log).text()).toBe("child.example.com\n")
+  })
+
+  test("the child script refuses to fetch when started without the guard preload", async () => {
+    const fixture = path.join(import.meta.dir, "../fixture/network-guard-child.ts")
+    const proc = Bun.spawn([process.execPath, fixture, "http://127.0.0.1:1/"], { stdout: "pipe", stderr: "pipe" })
+    expect(await new Response(proc.stderr).text()).toContain("network guard not installed")
+    expect(await proc.exited).toBe(3)
+  })
+
+  test("test/preload.ts hands its log path to children", () => {
+    expect(process.env[NetworkGuard.logEnv]).toEndWith("network-hosts.txt")
+  })
+})
+
+// The fixture itself exits 3 without sending anything when the guard is not installed in the child.
+async function child(args: string[], env?: Record<string, string>, cwd?: string) {
+  if (!(await Bun.file(NetworkGuard.preload).exists())) throw new Error("guard preload missing")
+  const fixture = path.join(import.meta.dir, "../fixture/network-guard-child.ts")
+  const proc = Bun.spawn([process.execPath, "--preload", NetworkGuard.preload, fixture, ...args], {
+    cwd,
+    env: { ...process.env, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { code, output: stdout + stderr }
+}

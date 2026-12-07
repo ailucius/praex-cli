@@ -7,6 +7,7 @@ import yargs from "yargs"
 import { HandsCommand, installLines, runStatus, statusLines } from "../../../src/cli/cmd/hands"
 import { install, type RegistryWriter } from "../../../src/hands/install"
 import { PROTOCOL_VERSION } from "../../../src/hands/protocol"
+import { NetworkGuard } from "../../lib/network-guard"
 
 const roots: string[] = []
 const tmp = () => {
@@ -59,7 +60,7 @@ describe("hands command", () => {
 
   test("praex --help does not mention hands", () => {
     const home = tmp()
-    const proc = Bun.spawnSync([process.execPath, "run", "src/index.ts", "--help"], {
+    const proc = Bun.spawnSync([process.execPath, "--preload", NetworkGuard.preload, "src/index.ts", "--help"], {
       cwd: path.resolve(import.meta.dir, "../../.."),
       env: {
         ...process.env,

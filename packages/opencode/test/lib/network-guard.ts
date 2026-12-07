@@ -1,13 +1,23 @@
 export * as NetworkGuard from "./network-guard"
 
-// Test-only network guard, installed first thing by test/preload.ts.
+// Test-only network guard, installed first thing by test/preload.ts, and by test/lib/network-guard-preload.ts in
+// the CLI processes tests spawn.
 // - Requests to production hosts (praex.ai, *.praex.ai, *.run.app) fail at once with BlockedError: no DNS lookup,
 //   no connection. Point such a test at a local fake server instead (test/lib/llm-server.ts).
-// - Every other non-loopback host is logged, once per host, so a later deny-all can be sized.
+// - Every other non-local host is logged, once per host, so a later deny-all can be sized.
 // Matching is on the parsed hostname only, never on a substring of the whole URL.
 import fs from "fs"
 import path from "path"
 import { mock } from "bun:test"
+
+// Spawn the CLI as `bun --preload <preload> <entry> ...` so the child gets the guard without test/preload.ts.
+// Not `bun run --preload`: Bun 1.4.5 silently drops that flag when the working folder's bunfig.toml has its
+// own top-level preload, as packages/opencode does. `bun --preload` runs the bunfig preload and then this one.
+export const preload = path.join(import.meta.dir, "network-guard-preload.ts")
+// Carries the parent's log path to guarded children, which append their hosts to it.
+export const logEnv = "OPENCODE_TEST_NETWORK_LOG"
+// Set on globalThis by install, so a spawned script can refuse to run unguarded.
+export const marker = Symbol.for("opencode.test.network-guard")
 
 export class BlockedError extends Error {
   override name = "BlockedError"
@@ -27,37 +37,46 @@ export class BlockedError extends Error {
 
 export type Guard = ReturnType<typeof create>
 
-export async function install(options: { log: string }) {
+// Guards this process and exports the log path to every child that inherits the environment.
+export async function install(options: { log?: string }) {
   const guard = create(options)
+  if (options.log) process.env[logEnv] = options.log
   globalThis.fetch = wrapFetch(globalThis.fetch, guard)
   globalThis.WebSocket = wrapSocket(globalThis.WebSocket, guard, "WebSocket")
   // Bun serves "ws" from a built-in client that connects natively, without globalThis.WebSocket or fetch, and
-  // src/plugin/openai/ws.ts uses it. __esModule makes require("ws") return the guarded class, as the real one does.
+  // src/plugin/openai/ws.ts uses it. __esModule makes require("ws") return the guarded class, as the real one does
+  // (under bun test; in a spawned process the mock covers import, which is what src uses, but not require).
   const ws = await import("ws")
   const socket = wrapSocket(ws.default, guard, "ws")
   mock.module("ws", () => ({ __esModule: true, ...ws, default: socket, WebSocket: socket }))
+  Reflect.set(globalThis, marker, true)
   return guard
 }
 
-export function create(options: { log: string }) {
+// Without a log, blocked hosts are still refused and nothing is logged.
+export function create(options: { log?: string }) {
   const seen = new Set<string>()
   return {
-    // Returns the error for a blocked host; logs any other non-loopback host the first time it is seen.
+    // Returns the error for a blocked host; logs any other non-local host the first time this process sees it.
     check(kind: string, input: unknown) {
       const name = host(input)
-      if (!name || loopback(name)) return undefined
+      if (!name || local(name)) return undefined
       const matched = rule(name)
       if (matched) return new BlockedError(kind, name, matched)
-      if (seen.has(name)) return undefined
+      if (!options.log || seen.has(name)) return undefined
       seen.add(name)
       fs.mkdirSync(path.dirname(options.log), { recursive: true })
       fs.appendFileSync(options.log, name + "\n")
       return undefined
     },
-    // Moves a non-empty log to target and returns target; returns undefined when no host was logged.
+    // Moves a non-empty log to target, one line per host (children append to the same log), and returns target;
+    // returns undefined when no host was logged.
     finish(target: string) {
-      if (!fs.statSync(options.log, { throwIfNoEntry: false })?.size) return undefined
-      fs.renameSync(options.log, target)
+      if (!options.log || !fs.existsSync(options.log)) return undefined
+      const hosts = new Set(fs.readFileSync(options.log, "utf8").split("\n").filter(Boolean))
+      fs.rmSync(options.log)
+      if (hosts.size === 0) return undefined
+      fs.writeFileSync(target, [...hosts].join("\n") + "\n")
       return target
     },
   }
@@ -101,8 +120,9 @@ export function rule(host: string) {
   return undefined
 }
 
-export function loopback(host: string) {
-  return host === "localhost" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+// Loopback plus the any-addresses 0.0.0.0 and ::, which a client reaches only on this machine.
+export function local(host: string) {
+  return ["localhost", "::1", "0.0.0.0", "::"].includes(host) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
 }
 
 // The hostname fetch or a WebSocket would connect to, as the URL parser sees it: lower case, without IPv6
@@ -110,5 +130,6 @@ export function loopback(host: string) {
 export function host(input: unknown) {
   const url = URL.parse(input instanceof Request ? input.url : String(input))
   if (!url || url.protocol === "file:") return undefined
-  return url.hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.+$/, "") || undefined
+  const name = url.hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1")
+  return name.replace(/\.+$/, "") || undefined
 }
