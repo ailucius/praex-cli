@@ -276,6 +276,28 @@ describe.skipIf(!chrome)(`e2e input (Chrome: ${chrome ?? "none found; set PRAEX_
     expect(echoes.filter((e) => e.startsWith("record-"))).toEqual([])
   }, 60_000)
 
+  test("a dialog that a frame of another site opens is not shown to the agent, and the key tool does not answer it", async () => {
+    const gee = `http://www.gee.test:${browser.site.b.port}`
+    const from = hits.length
+    const tab = await open("ses_framedlg", "framealert")
+    await waitFor("the widget to load", async () => hits.slice(from).includes(`${gee}/alerter`))
+    const ref = refOf(await read("ses_framedlg", tab.tabId), /button "Ask the widget"/)
+    const clicked = await call<Action>("ses_framedlg", "click", { tabId: tab.tabId, ref })
+    expect(JSON.stringify(clicked)).not.toContain("Secret")
+    expect(clicked.dialog).toBeUndefined()
+    for (const keys of ["Enter", "Escape"]) {
+      const error = (await call("ses_framedlg", "key", { tabId: tab.tabId, keys }).catch((e) => e)) as { code?: string; message?: string }
+      expect(error.code).toBe("site_changed")
+      expect(error.message).not.toContain("Secret")
+    }
+    // the widget's dialog is still open: nobody answered it
+    const stillOpen = await browser.evalInWorker(
+      `chrome.debugger.sendCommand({ tabId: ${tab.tabId} }, "Page.handleJavaScriptDialog", { accept: true }).then(() => true, () => false)`,
+    )
+    expect(stillOpen).toBe(true)
+    await browser.evalInWorker(`chrome.tabs.remove(${tab.tabId}).then(() => true)`)
+  }, 60_000)
+
   // Skipped: clicks into this out-of-process frame are unreliable on tabs navigated after the debugger attached (known gap, tracked separately).
   test.skip("an in-process frame is judged by where it is now; an out-of-process redirect is a known gap", async () => {
     echoes.length = 0

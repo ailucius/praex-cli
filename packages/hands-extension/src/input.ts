@@ -1,19 +1,23 @@
 import type { Request } from "../../opencode/src/hands/protocol"
 import { classifyField, type FieldFacts, type FieldKind } from "./fields"
 import { parseCombo, parseKeys, type Combo } from "./keys"
-import { approvedFor, holding, stillOn } from "./navigation"
+import { approvedFor, holding, shownOrigin, stillOn, webOrigin } from "./navigation"
 import { format } from "./snapshot"
 import { COVERED, MOVED_AFTER } from "../../opencode/src/hands/errors"
 import { attach, cdp, fail, fullTree, info, onAttach, owned, SETTLE_MS, siteChanged, stillShows } from "./tabs"
-import { keepRefs, newPage, pageOf, refDoc, refNode, type SessionState } from "./state"
+import { keepRefs, newPage, pageOf, refDoc, refNode, sessions, type SessionState } from "./state"
 
 /** Action follow-up read cap, in characters (about 3,000 tokens). */
 export const ACTION_CAP = 12_000
 const FILE_PICKER = "A file picker opened. Ask the user to choose the file."
 const QUIET_MS = 150
 
-/** `page`: the tab's document number when the dialog opened, so its message is known to come from that document. */
-type Dialog = { type: string; message: string; defaultPrompt?: string; page: number }
+/**
+ * `page`: the tab's document number when the dialog opened, so its message is known to come from that document.
+ * `origin`: the site of the document that opened it (the top page or a frame), from the event's address; undefined
+ * when the event gives none.
+ */
+type Dialog = { type: string; message: string; defaultPrompt?: string; page: number; origin?: string }
 type Action = { text?: string; next?: number; dialog?: { type: string; message: string } }
 
 /** What the page-side function reports about one element. */
@@ -62,7 +66,13 @@ onAttach.push(async (tabId) => {
 export function onEvent(tabId: number, method: string, params: Record<string, any>) {
   const t = state(tabId)
   if (method === "Page.javascriptDialogOpening") {
-    t.dialog = { type: String(params.type), message: String(params.message ?? ""), defaultPrompt: params.defaultPrompt, page: pageOf(tabId) }
+    t.dialog = {
+      type: String(params.type),
+      message: String(params.message ?? ""),
+      defaultPrompt: params.defaultPrompt,
+      page: pageOf(tabId),
+      origin: typeof params.url === "string" ? webOrigin(params.url) : undefined,
+    }
     for (const wake of [...t.onDialog]) wake()
   } else if (method === "Page.javascriptDialogClosed") t.dialog = undefined
   else if (method === "Page.fileChooserOpened") t.chooser = true
@@ -103,13 +113,29 @@ function watchGone(tabId: number) {
 
 // ---------------------------------------------------------------- the action pipeline
 
-const dialogOpen = (d: Dialog) =>
-  fail("failed", `A ${d.type} dialog is open: ${JSON.stringify(d.message)}. Answer it with the key tool: Enter accepts, Escape dismisses.`)
+/**
+ * A dialog the agent may see and answer: opened by the document the tab shows now, on that document's own site, or by
+ * a frame of a site the tab's session approved (as an action's follow-up text may come from). A dialog that a frame of
+ * any other site opened, or whose event gives no address, carries that site's text: it is never shown, and the key tool
+ * does not answer it.
+ */
+function visible(tabId: number, d: Dialog): boolean {
+  if (d.origin === undefined || d.page !== pageOf(tabId)) return false
+  if (d.origin === shownOrigin(tabId)) return true
+  const owner = [...sessions.values()].find((s) => s.tabs.has(tabId))
+  return owner !== undefined && approvedFor(owner, tabId, d.origin)
+}
+
+/** The answer while a dialog is open: its text when the agent may see it, else the same answer as a tab that moved. */
+const dialogOpen = (tabId: number, d: Dialog) =>
+  visible(tabId, d)
+    ? fail("failed", `A ${d.type} dialog is open: ${JSON.stringify(d.message)}. Answer it with the key tool: Enter accepts, Escape dismisses.`)
+    : siteChanged()
 
 /** Page script cannot run while a dialog is open, so anything that needs it answers with the dialog instead of hanging. */
 function noDialog(tabId: number) {
   const open = tabInputs.get(tabId)?.dialog
-  if (open) throw dialogOpen(open)
+  if (open) throw dialogOpen(tabId, open)
 }
 
 /** Runs read-only page work: refused up front when a dialog is open, and cut short if one opens meanwhile. */
@@ -118,7 +144,7 @@ async function guarded<T>(tabId: number, work: () => Promise<T>): Promise<T> {
   noDialog(tabId)
   const t = state(tabId)
   let wake!: () => void
-  const opened = new Promise<never>((_, reject) => (wake = () => reject(dialogOpen(t.dialog!))))
+  const opened = new Promise<never>((_, reject) => (wake = () => reject(dialogOpen(tabId, t.dialog!))))
   opened.catch(() => {})
   t.onDialog.add(wake)
   try {
@@ -178,7 +204,7 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
   const { s, tabId } = owned(req)
   await attach(tabId)
   const t = state(tabId)
-  if (t.dialog && !answering) throw dialogOpen(t.dialog)
+  if (t.dialog && !answering) throw dialogOpen(tabId, t.dialog)
   const epoch = ++t.epoch
   t.chooser = false
   const started = Date.now()
@@ -206,9 +232,11 @@ async function act(req: Request, work: (tabId: number, t: TabInput) => Promise<v
   try {
     const first = await Promise.race([body, dialogOpened, watch.promise])
     if (first === "dialog") {
-      const { type, message, page } = t.dialog!
-      // A dialog's message is page text too: it comes back only while the tab still shows the document that opened it.
-      return (await resultSite(req, s, tabId, page)) ? { dialog: { type, message } } : { text: MOVED_AFTER }
+      const d = t.dialog!
+      // A dialog's message is page text too: it comes back only from a site the agent may see, while the tab still
+      // shows the document that was open when the dialog came.
+      const shown = visible(tabId, d) && (await resultSite(req, s, tabId, d.page))
+      return shown ? { dialog: { type: d.type, message: d.message } } : { text: MOVED_AFTER }
     }
     const note = t.chooser ? `${FILE_PICKER}\n` : ""
     return { ...first, text: `${note}${first?.text ?? ""}` }
@@ -623,10 +651,12 @@ export const key = async (req: Request) => {
   const open = state(tabId).dialog
   if (open) {
     const only = combos.length === 1 ? combos[0].def.key : ""
-    if (only !== "Enter" && only !== "Escape") throw dialogOpen(open)
+    // A dialog the agent may not see is not answered either: dialogOpen then gives the moved answer.
+    if (!visible(tabId, open) || (only !== "Enter" && only !== "Escape")) throw dialogOpen(tabId, open)
     return act(
       req,
       async (_id, t) => {
+        if (t.dialog && !visible(tabId, t.dialog)) throw siteChanged()
         await cdp(tabId, "Page.handleJavaScriptDialog", { accept: only === "Enter", promptText: open.defaultPrompt })
         for (let i = 0; i < 40 && t.dialog; i++) await sleep(50)
       },

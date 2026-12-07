@@ -123,6 +123,12 @@ addEventListener("pageshow", (e) => { if (e.persisted) fetch("/echo?restored:" +
   // /selfmove framed from another site (www.embed.test, out of process) and from the page's own origin (in process).
   "/framego": ({ b }) => `<!doctype html><title>Frame go</title>
 <iframe id="f" title="Going frame" src="http://www.embed.test:${b.port}/selfmove" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></iframe>`,
+  // A frame page that opens an alert when told to by message, and a page that embeds it from www.gee.test.
+  "/alerter": `<!doctype html><title>Alerter</title><p>Widget.</p>
+<script>addEventListener("message", (e) => { if (e.data === "alert") alert("Secret from gee") })</script>`,
+  "/framealert": ({ b }) => `<!doctype html><title>Frame alert</title>
+<button onclick="document.getElementById('f').contentWindow.postMessage('alert', '*')">Ask the widget</button>
+<iframe id="f" title="Widget" src="http://www.gee.test:${b.port}/alerter" style="width:300px;height:100px;border:0"></iframe>`,
   // The /record page from another site, held by an object element instead of an iframe.
   "/objectframe": ({ b }) => `<!doctype html><title>Object frame</title>
 <object id="f" type="text/html" data="http://www.embed.test:${b.port}/record" style="position:absolute;left:20px;top:80px;width:300px;height:200px;border:0"></object>`,

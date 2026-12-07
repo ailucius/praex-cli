@@ -57,7 +57,9 @@ const awayAndBack = () => {
   commit("https://b.test/secret")
   commit(`${A}/page`)
 }
-const dialogOpens = (message: string) => input.onEvent(TAB, "Page.javascriptDialogOpening", { type: "alert", message })
+/** A dialog opens in the document at `url` (the top page or a frame); the event names that frame's address. */
+const dialogOpens = (message: string, url?: string) =>
+  input.onEvent(TAB, "Page.javascriptDialogOpening", { type: "alert", message, ...(url === undefined ? {} : { url }) })
 /** Lets an action that a dialog ended early finish its own work, so it does not run into the next test. */
 const drain = () => new Promise((r) => setTimeout(r, 400))
 
@@ -175,7 +177,7 @@ describe("what a call collected while the tab's page changed is not returned", (
     await onA("ses_dlgb")
     replies["Input.dispatchKeyEvent"] = () => {
       commit("https://b.test/secret")
-      dialogOpens("Secret from b")
+      dialogOpens("Secret from b", "https://b.test/secret")
       return {}
     }
     const result = await input.key(req("ses_dlgb", "key", { keys: "a" }))
@@ -187,7 +189,7 @@ describe("what a call collected while the tab's page changed is not returned", (
     await onA("ses_dlgback")
     replies["Input.dispatchKeyEvent"] = () => {
       commit("https://b.test/secret")
-      dialogOpens("Secret from b")
+      dialogOpens("Secret from b", "https://b.test/secret")
       commit(`${A}/page`)
       return {}
     }
@@ -200,7 +202,7 @@ describe("what a call collected while the tab's page changed is not returned", (
     await onA("ses_inspdlg")
     replies["Runtime.callFunctionOn"] = () => {
       commit("https://b.test/secret")
-      dialogOpens("Secret from b")
+      dialogOpens("Secret from b", "https://b.test/secret")
       return new Promise(() => {}) // the page is blocked by the dialog
     }
     const error = (await input.inspect(req("ses_inspdlg", "inspect", { x: 50, y: 50 })).catch((e) => e)) as Error & { code?: string }
@@ -210,12 +212,92 @@ describe("what a call collected while the tab's page changed is not returned", (
 
   test("inspect's error: when the check itself fails, the dialog's message does not come back", async () => {
     await onA("ses_inspfail")
-    dialogOpens("Secret on the page")
+    dialogOpens("Secret on the page", `${A}/page`)
     tabUrl = () => {
       throw new Error("No tab with id: 7.")
     }
     const error = (await input.inspect(req("ses_inspfail", "inspect", { x: 50, y: 50 })).catch((e) => e)) as Error & { code?: string }
     expect(error.message).not.toContain("Secret")
     expect(error.code).toBe("tab_closed")
+  })
+
+  test("a click into a frame neither the tab's frame tree nor the browser's target list has is refused", async () => {
+    await onA("ses_unknown")
+    replies["Runtime.callFunctionOn"] = () => ({
+      result: { value: { tag: "iframe", connected: true, origin: A, editable: false, inspectable: false, owner: true, frameUrl: "https://f.test/embed" } },
+    })
+    replies["DOM.describeNode"] = () => ({ node: { frameId: "F9" } })
+    // its src names site f, which the question asked about; where the frame is now is unknown
+    const click = input.click(req("ses_unknown", "click", { x: 50, y: 50, frameOrigin: "https://f.test" }))
+    await expect(click).rejects.toMatchObject({ code: "site_changed" })
+    expect(inputs()).toEqual([])
+  })
+})
+
+describe("dialogs opened by an embedded frame", () => {
+  type Failure = Error & { code?: string }
+  /** The key press makes a dialog open in the document at `url`. */
+  const keyOpensDialog = (message: string, url?: string) => {
+    replies["Input.dispatchKeyEvent"] = () => {
+      dialogOpens(message, url)
+      return {}
+    }
+  }
+  /** Every way the dialog could reach the agent while it is open: none carries its text, and none answers it. */
+  async function hidden(session: string) {
+    calls.length = 0
+    for (const keys of ["Enter", "Escape", "a"]) {
+      const error = (await input.key(req(session, "key", { keys })).catch((e) => e)) as Failure
+      expect(error.code).toBe("site_changed")
+      expect(error.message).not.toContain("Secret")
+    }
+    for (const call of [input.inspect(req(session, "inspect", { x: 50, y: 50 })), input.click(req(session, "click", { x: 50, y: 50 }))]) {
+      const error = (await call.catch((e) => e)) as Failure
+      expect(error.code).toBe("site_changed")
+      expect(error.message).not.toContain("Secret")
+    }
+    expect(sent()).not.toContain("Page.handleJavaScriptDialog")
+    expect(inputs()).toEqual([])
+  }
+
+  test("from a frame of a site nobody approved: its message is not returned, and the key tool does not answer it", async () => {
+    await onA("ses_fdlg")
+    keyOpensDialog("Secret from g", "https://g.test/widget")
+    const result = await input.key(req("ses_fdlg", "key", { keys: "a" }))
+    expect(JSON.stringify(result)).not.toContain("Secret")
+    expect(result).toEqual({ text: MOVED_AFTER })
+    await drain()
+    await hidden("ses_fdlg")
+  })
+
+  test("with no address in the event: treated as another site's", async () => {
+    await onA("ses_nourl")
+    keyOpensDialog("Secret from nowhere")
+    const result = await input.key(req("ses_nourl", "key", { keys: "a" }))
+    expect(JSON.stringify(result)).not.toContain("Secret")
+    expect(result).toEqual({ text: MOVED_AFTER })
+    await drain()
+    await hidden("ses_nourl")
+  })
+
+  test("the top page's own dialog still comes back, and Enter answers it", async () => {
+    await onA("ses_owndlg")
+    keyOpensDialog("Saved", `${A}/page`)
+    expect(await input.key(req("ses_owndlg", "key", { keys: "a" }))).toEqual({ dialog: { type: "alert", message: "Saved" } })
+    await drain()
+    replies["Page.handleJavaScriptDialog"] = () => {
+      input.onEvent(TAB, "Page.javascriptDialogClosed", {})
+      return {}
+    }
+    await input.key(req("ses_owndlg", "key", { keys: "Enter" }))
+    expect(sent()).toContain("Page.handleJavaScriptDialog")
+  })
+
+  test("a frame of a site this session approved: its dialog comes back, as an action's follow-up text would", async () => {
+    const s = await onA("ses_okdlg")
+    s.origins.add("https://g.test")
+    keyOpensDialog("Hello from g", "https://g.test/widget")
+    expect(await input.key(req("ses_okdlg", "key", { keys: "a" }))).toEqual({ dialog: { type: "alert", message: "Hello from g" } })
+    await drain()
   })
 })
