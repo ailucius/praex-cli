@@ -80,9 +80,13 @@ in the home folder or talk to the user's sockets, so inside the sandbox:
 - The folder holding `--bin` may hold only the binary (and, for a link, the folder of its target only the target):
   the sandbox shows that folder whole, so anything else in it is refused with exit 2.
 - The CLI data folder is `DIR` with `--home DIR`. Without `--home` it is only `$XDG_DATA_HOME/praex` (default
-  `~/.local/share/praex`): the sign-in and the session database. In it, `mcp-auth.json` reads as an empty read-only
-  file (when it exists; a read-only bind of one empty file the runner makes and removes) and `memory/` is an empty
-  tmpfs, so no run carries the machine's memory index (`memory_index_bytes` is 0).
+  `~/.local/share/praex`), bound read-write. In it, `mcp-auth.json` reads as an empty read-only file (when it exists;
+  a read-only bind of one empty file the runner makes and removes), and `memory/` and the CLI's working folders
+  (`snapshot/`, `repos/`, `plans/`, `live/`, `tool-output/`, `log/`, and any other folder found there) are empty
+  tmpfs, so no run carries the machine's memory index (`memory_index_bytes` is 0) and nothing a run writes there
+  outlives it. `snapshot/` matters most: it holds a git folder for every project the CLI was used in, and a hook
+  planted in one of their configs would run in the user's next ordinary CLI session in that project. Only the files
+  at the folder's top are the real ones: the sign-in (`auth.json`) and the session databases.
 - The CLI's config, state and cache folders are not bound. They start empty on the tmpfs home folder, so the user's
   global CLI config (providers, MCP servers) is not loaded: `OPENCODE_CONFIG_CONTENT`, set by the runner, is the whole
   config.
@@ -117,8 +121,13 @@ The scoring sandbox is started once before any run, like the run's; if it cannot
 `results.json` records `scoring_sandbox`. With `--no-sandbox` the scoring runs as before: the tests directly, as the
 user, with the launching shell's environment, and git on the run folder's own `.git`.
 
-The agent's shell can still read what the CLI itself must use: the sign-in and past sessions in the bound data
-folder. A `--home DIR` with its own one-time sign-in leaves the machine's data folder out of the sandbox.
+The agent's shell can still read and write what the CLI itself must use: the sign-in and the session databases at
+the top of the bound data folder. They stay read-write on purpose: the CLI rewrites `auth.json` when it refreshes the
+hosted sign-in (`packages/opencode/src/plugin/praex-cloud.ts`, through `client.auth.set`), so a copy-on-write overlay
+that dropped the rewrite could leave the user's own CLI with a stale token. That is the residual: a run could still
+read every past session, and change the session databases and the sign-in file that the user's next CLI session
+loads. It remains until the gate runs with a `--home DIR` eval home (its own one-time `praex login`), which leaves the
+machine's data folder out of the sandbox entirely.
 
 ## Baseline and thresholds
 

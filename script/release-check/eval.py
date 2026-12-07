@@ -46,8 +46,9 @@ only: no forwarded port, no localhost or abstract socket of the host, and an nft
 (sandbox_net.py) for the host's own addresses, its LAN and the private ranges. So the CLI still reaches the hosted gateway, with DNS through
 the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
 --bin (read-only; it may hold only the binary), and the CLI data folder (read-write): DIR with --home, else only
-$XDG_DATA_HOME/praex (the sign-in and the session database), with mcp-auth.json masked (when it exists) and memory/
-an empty tmpfs, so memory_index_bytes is 0. Config, state and cache start empty (TMPDIR and the parent's
+$XDG_DATA_HOME/praex, with mcp-auth.json masked (when it exists) and memory/ and every working folder in it
+(DATA_MASKS: snapshot/ and the rest) an empty tmpfs, so memory_index_bytes is 0 and only its top-level files (the
+sign-in, which the CLI rewrites on a token refresh, and the session databases) are the real ones. Config, state and cache start empty (TMPDIR and the parent's
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
 OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, a route that cannot be added, or a sandbox
 that cannot start stops the runner (exit 2) before any run; --no-sandbox turns it off. results.json records "sandbox" and "masked" (names only).
@@ -86,6 +87,13 @@ IP = "ip"  # iproute2; looked up on PATH, then in /usr/sbin and /sbin, when the 
 NFT = "nft"  # nftables, the same way: the firewall layer, which socket options cannot get around
 NET_STEP = HERE / "sandbox_net.py"
 PRIVATE_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]
+# The CLI's working folders in its data folder, each an empty tmpfs in the sandbox without --home (and any other
+# folder found there): snapshot/ holds a git folder per project the CLI was used in, whose config a run could point
+# at a hook that the user's next ordinary CLI session in that project would run outside any sandbox; the others hold
+# cloned repos, plans, live state, tool output and logs. The data folder itself stays read-write, not an overlay: the
+# CLI rewrites auth.json when it refreshes the hosted sign-in (packages/opencode/src/plugin/praex-cloud.ts), and a
+# refreshed token lost with an overlay could sign the user's own CLI out.
+DATA_MASKS = ("snapshot", "repos", "plans", "live", "tool-output", "log")
 # Hidden like the home folder, when they exist: the system logs (the user's own journal among them), the core dumps
 # (memory images of the user's programs, browser and desktop app included, readable to the user by ACL) and the mail
 # spool.
@@ -244,8 +252,10 @@ def sandbox_plan(bin, home=None):
     /var/log; the core dumps; the mail spool), the user runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and
     without --home the data folder's memory/. The runtime
     folder holds the sockets of the session bus, the ssh and key agents and the user's service manager, any of which
-    could start a process outside the sandbox. null: without --home, the data folder's mcp-auth.json when it exists
-    (read as empty). No file is opened here. Raises SandboxError."""
+    could start a process outside the sandbox. Without --home, the data folder's DATA_MASKS and any other folder in it
+    are tmpfs too (each made first when missing), so only the files at its top (the sign-in and the session databases)
+    are the real ones. null: without --home, the data folder's mcp-auth.json when it exists (read as empty). No file is
+    opened here. Raises SandboxError."""
     bwrap = shutil.which(BWRAP)
     if not bwrap:
         raise SandboxError(f"{BWRAP} (bubblewrap) was not found; install it, or pass --no-sandbox to run without the sandbox")
@@ -295,6 +305,11 @@ def sandbox_plan(bin, home=None):
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
+        other = sorted(p.name for p in data.iterdir() if p.is_dir() and p.name not in ("memory", *DATA_MASKS))
+        for name in [*DATA_MASKS, *other]:
+            (data / name).mkdir(exist_ok=True)  # its mount point (the CLI makes these folders itself)
+            tmpfs.append(str(data / name))
+            masked.append(name + "/")
     return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked,
                 hide=hide)
 

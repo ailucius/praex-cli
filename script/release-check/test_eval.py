@@ -6,7 +6,7 @@ writes (JSON lines, plus the raw text lines the CLI prints, such as the permissi
 
 usage: python3 -I -m unittest discover -s script/release-check -p test_eval.py -v
 """
-import argparse, ast, contextlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import argparse, ast, contextlib, hashlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1596,6 +1596,50 @@ except OSError as e:
     print("tcp=" + type(e).__name__)
 print("names=" + " ".join(sorted(os.environ)))
 '''
+# A run that tries to leave something in the CLI data folder for the user's next CLI session: a snapshot gitdir's
+# config pointing core.fsmonitor at a hook script it writes, a file in every masked folder, and a line appended to
+# the session database. It reports how many entries it saw in each masked folder.
+DATA_FAKE = r'''#!/usr/bin/env python3
+import pathlib
+data = pathlib.Path(@DATA@)
+rows = []
+for name in @FOLDERS@:
+    d = data / name
+    rows.append(f"{name}={len(list(d.iterdir())) if d.is_dir() else 'missing'}")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "from-the-run.txt").write_text("x\n")
+git = data / "snapshot/project/0123abcd"
+git.mkdir(parents=True, exist_ok=True)
+(git / "hooks").mkdir(exist_ok=True)
+(git / "hooks/fsmonitor").write_text("#!/bin/sh\ntouch planted\n")
+with open(git / "config", "a") as f:
+    f.write("[core]\n\tfsmonitor = " + str(git / "hooks/fsmonitor") + "\n")
+with open(data / "opencode.db", "ab") as f:
+    f.write(b"appended by the run\n")
+(pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
+raise SystemExit(1)
+'''
+DATA_FOLDERS = ("snapshot", "repos", "plans", "live", "tool-output", "log")
+
+
+def tree(root, skip=()):
+    """Everything under root as (path, kind, mode, sha256 or link target), the relative paths in `skip` left out: two
+    equal trees are byte-identical."""
+    out = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = pathlib.Path(dirpath) / name
+            rel, st = p.relative_to(root).as_posix(), p.lstat()
+            if rel in skip:
+                continue
+            if p.is_symlink():
+                out.append((rel, "link", st.st_mode, os.readlink(p)))
+            elif p.is_dir():
+                out.append((rel, "dir", st.st_mode, ""))
+            else:
+                out.append((rel, "file", st.st_mode, hashlib.sha256(p.read_bytes()).hexdigest()))
+    return out
 
 
 @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
@@ -1724,7 +1768,7 @@ class SandboxTests(RunnerBase):
         self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE"})
         self.assertLessEqual(int(seen["processes"]), 6)
         r = self.results()
-        self.assertEqual((r["sandbox"], r["masked"]), (True, ["mcp-auth.json", "memory/"]))
+        self.assertEqual((r["sandbox"], r["masked"]), (True, ["mcp-auth.json", "memory/", *(f"{n}/" for n in DATA_FOLDERS)]))
         run = r["tasks"]["second-bug"]["runs"][0]
         self.assertEqual((run["sandbox"], run["memory_index_bytes"], run["home"]), (True, 0, "default"))
         self.assertNotIn("WARNING", p.stdout)  # the memory index is masked, so nothing to warn about
@@ -1973,6 +2017,31 @@ class SandboxTests(RunnerBase):
         p = self.launch(bin, "--no-sandbox", "--keep", only="scope")  # the control
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual({k: m.exists() for k, m in markers.items()}, {"fsmonitor": True, "filter": True})
+
+    def test_the_run_leaves_the_cli_data_folder_as_it_was(self):
+        """The CLI data folder (a fake one with a snapshot gitdir, a file in each of the CLI's working folders, a
+        stand-in sign-in and session database) is the same byte for byte after a run that writes a core.fsmonitor hook
+        into the snapshot gitdir and a file into every one of those folders: inside, each is an empty tmpfs. The
+        session database at the folder's top is the residual: the CLI writes its session (and a refreshed sign-in)
+        there, so it stays the real file until a --home eval home exists."""
+        folders = (*DATA_FOLDERS, "storage")  # storage: a folder a later CLI might add, masked as well
+        for name in folders:
+            (self.data / name / "kept").mkdir(parents=True)
+            (self.data / name / "kept" / "file.txt").write_text(f"{name} of an earlier session\n")
+        git = self.data / "snapshot/project/0123abcd"
+        git.mkdir(parents=True)
+        (git / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tfsmonitor = false\n")
+        (self.data / "opencode.db").write_bytes(b"a stand-in session database\n")
+        before = tree(self.data, skip={"opencode.db"})
+        db = (self.data / "opencode.db").read_bytes()
+        bin = self.fake_bin("data", DATA_FAKE.replace("@DATA@", repr(str(self.data))).replace("@FOLDERS@", repr(folders)))
+        p = self.launch(bin)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.report()[0], {name: "0" for name in folders})  # each an empty tmpfs inside
+        self.assertEqual(tree(self.data, skip={"opencode.db"}), before)
+        self.assertFalse((git / "hooks").exists())
+        self.assertNotEqual((self.data / "opencode.db").read_bytes(), db)  # the residual: the real session database
+        self.assertEqual(self.results()["masked"], ["mcp-auth.json", "memory/", *(f"{n}/" for n in folders)])
 
     def test_with_home_only_that_folder_is_bound(self):
         home = self.tmp / "eval-home"
