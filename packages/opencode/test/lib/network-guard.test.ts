@@ -75,7 +75,16 @@ describe("installed by test/preload.ts", () => {
     await expect(fetch(new Request("https://praex.ai/cli-auth", { method: "POST" }))).rejects.toMatchObject({
       rule: "praex.ai",
     })
-    expect(await logged()).toBe("refused api.praex.ai\nrefused praex.ai\n")
+    // Bun's fetch also takes a plain object with a url. Checked first through the installed guard around a stub, so
+    // a guard that let it through would hit the stub, not the network.
+    const sent: unknown[] = []
+    const stub = NetworkGuard.wrapFetch(async (input: unknown) => (sent.push(input), new Response("sent")), guard)
+    await expect(stub({ url: "https://chat.praex.ai/x" } as unknown as Request)).rejects.toMatchObject({
+      host: "chat.praex.ai",
+    })
+    expect(sent).toEqual([])
+    await expect(fetch({ url: "https://praex.ai/x" } as unknown as Request)).rejects.toMatchObject({ rule: "praex.ai" })
+    expect(await logged()).toBe("refused api.praex.ai\nrefused praex.ai\nrefused chat.praex.ai\n")
   })
 
   test("fetch refuses asynchronously, like a network failure", async () => {
@@ -164,6 +173,8 @@ describe("matching", () => {
     expect(NetworkGuard.host("HTTPS://PRAEX.AI./x")).toBe("praex.ai")
     expect(NetworkGuard.host(new URL("wss://Chat.Praex.AI/"))).toBe("chat.praex.ai")
     expect(NetworkGuard.host(new Request("http://[::1]:3000/"))).toBe("::1")
+    expect(NetworkGuard.host({ url: "https://praex.ai/x" })).toBe("praex.ai")
+    expect(NetworkGuard.host({ url: new URL("wss://Chat.Praex.AI/") })).toBe("chat.praex.ai")
     expect(NetworkGuard.host("http://127.1/")).toBe("127.0.0.1")
     expect(NetworkGuard.host("file:///etc/hosts")).toBeUndefined()
     expect(NetworkGuard.host("data:text/plain,praex.ai")).toBeUndefined()

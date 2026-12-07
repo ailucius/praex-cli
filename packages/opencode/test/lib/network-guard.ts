@@ -162,9 +162,11 @@ export function local(host: string) {
 }
 
 // The hostname fetch or a WebSocket would connect to, as the URL parser sees it: lower case, without IPv6
-// brackets or a trailing dot. Undefined for input that is not a URL (the original reports that) or has no host.
+// brackets or a trailing dot. A Request, or any object with a url (Bun's fetch also takes a plain { url }), is read
+// by its url. Undefined for input that is not a URL (the original reports that) or has no host.
 export function host(input: unknown) {
-  const url = URL.parse(input instanceof Request ? input.url : String(input))
+  const target = typeof input === "object" && input !== null && "url" in input && input.url != null ? input.url : input
+  const url = URL.parse(String(target))
   if (!url || url.protocol === "file:") return undefined
   const name = url.hostname.toLowerCase().replace(/^\[(.*)\]$/, "$1")
   return name.replace(/\.+$/, "") || undefined
