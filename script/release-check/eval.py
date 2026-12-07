@@ -21,10 +21,14 @@ unless --keep. A folder already at that path is never deleted: it is moved aside
 Logs and results.json (written after every run) go to --out (default ~/praex-release-check/eval-out-<time>).
 --gate exits 1 when a gated check passed fewer times than the thresholds file (default thresholds.json next to this
 script) asks, naming the check, when a task in that file was not run or has another number of runs than tries, or
-when the model or the sandbox setting differs from the file's "_baseline" (naming the field). Its shape: {"<task>":
-{"tries": N, "min": {"<check>": passes}, "baseline": {"<check>": passes}}}; top-level keys starting with "_" are
-notes. --results FILE --gate gates a finished results.json without running anything; a file it cannot read as one
-exits 2 with one line.
+when the model, the sandbox setting or the CLI home ("default", or "eval-home" with --home) differs from the file's
+"_baseline" (naming the field). Its shape: {"<task>": {"tries": N, "min": {"<check>": passes}, "baseline":
+{"<check>": passes}}}; top-level keys starting with "_" are notes. --results FILE --gate gates a finished results.json
+without running anything. Exit 2 (one line, nothing measured) is for input and setup problems, never a gate result:
+an unknown --only task, a task.json, thresholds file or --results file it cannot read as one, a git step of a run's
+setup that fails, and the sandbox problems below. results.json also records the binary's sha256 (the file is hashed,
+never run outside the sandbox) and this eval's revision (git HEAD of this checkout, and whether these scripts differ
+from it).
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
 else that asks for permission are refused. Claude Code instruction files and skills in the home folder are switched
 off (OPENCODE_DISABLE_CLAUDE_CODE=1), so the eval measures the CLI's own defaults on any machine.
@@ -61,7 +65,7 @@ runner took right after setup, in its own temp folder, with a copy of the run's 
 That sandbox is started once before any run too. With --no-sandbox the scoring runs as before: directly, as this user
 with this shell's environment, and git on the run folder's own .git. results.json records "scoring_sandbox".
 """
-import argparse, contextlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, hashlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
@@ -69,6 +73,7 @@ import eval_checks  # noqa: E402
 
 TASKS = HERE / "tasks"
 RUNS = pathlib.Path.home() / "praex-release-check"
+GATE_FIELDS = ("model", "sandbox", "home")  # results.json fields the gate compares with the thresholds' "_baseline"
 DEFAULT_DATA = None  # the CLI's data folder without --home; None: $XDG_DATA_HOME/praex or ~/.local/share/praex
 XDG = {"XDG_DATA_HOME": "data", "XDG_CONFIG_HOME": "config", "XDG_STATE_HOME": "state", "XDG_CACHE_HOME": "cache"}
 BWRAP = "bwrap"  # looked up on PATH when the sandbox is set up
@@ -119,19 +124,35 @@ PERMISSION = {  # as in first-task-check.py
 }
 
 
+def stop(line):
+    """An input or setup problem, not a gate result: print one line and exit 2."""
+    print(line, file=sys.stderr, flush=True)
+    sys.exit(2)
+
+
+class SetupError(Exception):
+    """A run's folder could not be set up (a git step failed, a copy could not be made); the runner stops (exit 2)."""
+
+
 def load_tasks(only):
     names = sorted(p.parent.name for p in TASKS.glob("*/task.json"))
     if only and only not in names:
-        sys.exit(f"no task {only!r}; tasks: {', '.join(names)}")
-    specs = {n: json.loads((TASKS / n / "task.json").read_text()) for n in ([only] if only else names)}
-    for n, task in specs.items():  # before any model run
+        stop(f"no task {only!r}; tasks: {', '.join(names)}")
+    specs = {}
+    for n in [only] if only else names:  # all before any model run
+        try:
+            specs[n] = task = json.loads((TASKS / n / "task.json").read_text())
+        except (OSError, ValueError) as e:
+            stop(f"{n}/task.json: cannot read it as JSON ({e})")
+        if not isinstance(task, dict) or not isinstance(task.get("prompt"), str) or not isinstance(task.get("checks"), dict):
+            stop(f'{n}/task.json: it needs "prompt" (text) and "checks" (an object)')
         if eval_checks.check_names(task):
-            sys.exit(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
+            stop(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
         try:
             setup_commits(task)
             after_commit_files(task)
         except ValueError as e:
-            sys.exit(f"{n}/task.json: {e}")
+            stop(f"{n}/task.json: {e}")
     return specs
 
 
@@ -421,7 +442,13 @@ def setup(name, task, attempt):
     shutil.copytree(TASKS / name / "files", folder, ignore=shutil.ignore_patterns("__pycache__"))
     if task.get("setup", {}).get("git"):
         def git(*cmd):
-            subprocess.run(["git", *cmd], cwd=folder, env=eval_checks.GIT_ENV, check=True, capture_output=True)
+            try:
+                subprocess.run(["git", *cmd], cwd=folder, env=eval_checks.GIT_ENV, check=True, capture_output=True)
+            except subprocess.CalledProcessError as e:
+                said = [x for x in (e.stderr or b"").decode(errors="replace").splitlines() if x.strip()]
+                raise SetupError(f"git {cmd[0]} failed in {folder}: {said[-1].strip() if said else f'exit {e.returncode}'}")
+            except OSError as e:
+                raise SetupError(f"git could not start: {e.strerror or e}")
         commit = ["-c", "user.name=check", "-c", "user.email=check@example.invalid", "commit", "-q", "-m"]
         git("init", "-q")
         git("add", "-A")
@@ -460,15 +487,17 @@ def _copy(src, dst):
 
 
 def one(name, task, attempt, args, out):
-    home = getattr(args, "home", None)
     plan = getattr(args, "sandbox", None)  # sandbox_plan(), or None: no sandbox
-    folder = setup(name, task, attempt)
-    start = start_ctx(name, task, folder)  # before the run
     # sandboxed: scoring reads git through a copy of .git taken now (in the runner's temp folder, out of the run's
     # reach), and runs the tests in the scoring sandbox; the copy goes when the run is scored
     with tempfile.TemporaryDirectory(prefix="praex-eval-git-") as kept:
-        if plan:
-            start.update(gitdir=keep_git(folder, pathlib.Path(kept) / "git"), jail=scoring_jail(plan))
+        try:
+            folder = setup(name, task, attempt)
+            start = start_ctx(name, task, folder)  # before the run
+            if plan:
+                start.update(gitdir=keep_git(folder, pathlib.Path(kept) / "git"), jail=scoring_jail(plan))
+        except OSError as e:
+            raise SetupError(f"{type(e).__name__}: {e}")
         return _run_and_score(name, task, attempt, args, out, folder, start)
 
 
@@ -523,11 +552,12 @@ def _run_and_score(name, task, attempt, args, out, folder, start):
 def gate_failures(specs, results, thresholds, tries, run=None):
     """One line per gated check that passed fewer times than its minimum (or has no minimum for this many tries), one
     per task in the thresholds file that was not run (top-level keys starting with "_" are notes, not tasks), and one
-    per task whose number of recorded runs is not `tries`. run: the results' {"model", "sandbox"}; each must equal the
-    thresholds' "_baseline" value (when it has one), since another model or no sandbox measures something else."""
+    per task whose number of recorded runs is not `tries`. run: the results' {"model", "sandbox", "home"}; each must
+    equal the thresholds' "_baseline" value (when it has one), since another model, no sandbox or another CLI home
+    (see home_kind) measures something else."""
     base = thresholds.get("_baseline") or {}
     fails = [f"{field}: the results are for {run.get(field, 'not recorded')!r}, the thresholds were measured with {base[field]!r}"
-             for field in ("model", "sandbox") if run is not None and field in base and run.get(field, "not recorded") != base[field]]
+             for field in GATE_FIELDS if run is not None and field in base and run.get(field, "not recorded") != base[field]]
     fails += [f"{name}: not run; the gate needs every task in the thresholds file"
               for name in thresholds if not name.startswith("_") and name not in results]
     for name, task in specs.items():
@@ -551,10 +581,9 @@ def gate_failures(specs, results, thresholds, tries, run=None):
     return fails
 
 
-def gate(specs, results, tries, path, run=None):
-    """Print one GATE FAIL line per failure and exit 1, or print GATE PASS."""
-    path = pathlib.Path(path)
-    fails = gate_failures(specs, results, json.loads(path.read_text()), tries, run) if path.is_file() else [f"no thresholds file at {path}"]
+def gate(specs, results, tries, thresholds, run=None):
+    """Print one GATE FAIL line per failure and exit 1, or print GATE PASS. thresholds: load_thresholds()."""
+    fails = gate_failures(specs, results, thresholds, tries, run)
     for f in fails:
         print(f"GATE FAIL  {f}")
     if fails:
@@ -564,6 +593,61 @@ def gate(specs, results, tries, path, run=None):
 
 def _count(v):
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def load_thresholds(path):
+    """The thresholds file, checked enough to gate. Raises ValueError with one line when it is not."""
+    try:
+        t = json.loads(pathlib.Path(path).read_text())
+    except OSError as e:
+        raise ValueError(f"cannot read it ({e.strerror or type(e).__name__})")
+    except ValueError as e:  # not JSON, or not UTF-8
+        raise ValueError(f"not JSON ({e})")
+    if not isinstance(t, dict) or not isinstance(t.get("_baseline", {}), dict):
+        raise ValueError('not a thresholds file: it needs an object of tasks, and "_baseline" (when there) an object')
+    for name, v in t.items():
+        if not name.startswith("_") and (not isinstance(v, dict) or not isinstance(v.get("min", {}), dict)
+                                         or not all(_count(m) for m in v.get("min", {}).values())):
+            raise ValueError(f'task {name} needs an object with "tries" and "min" (an object of pass counts)')
+    return t
+
+
+def thresholds_or_stop(path):
+    try:
+        return load_thresholds(pathlib.Path(path).expanduser())
+    except ValueError as e:
+        stop(f"--thresholds {path}: {e}")
+
+
+def home_kind(home):
+    """The CLI home a run used, as the gate compares it: "default" (the machine's own CLI data folder) or "eval-home"
+    (--home DIR)."""
+    return "default" if home is None else "eval-home"
+
+
+def bin_sha256(bin):
+    """sha256 of the binary the runs use (read, never run), or None when it cannot be found or read."""
+    found = shutil.which(str(bin))
+    if not found:
+        return None
+    try:
+        with open(found, "rb") as f:
+            h = hashlib.sha256()
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def eval_revision():
+    """(git HEAD of this checkout, whether this folder differs from it), or (None, None) when git cannot tell."""
+    def git(*args):
+        p = subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=eval_checks.kept_git_env())  # an allowlist: no GIT_DIR from this shell
+        return p.stdout.strip() if p.returncode == 0 else None
+    head, status = git("rev-parse", "HEAD"), git("status", "--porcelain", "--", ".")
+    return (head, bool(status)) if head and status is not None else (None, None)
 
 
 def load_results(path, specs):
@@ -605,13 +689,16 @@ def main():
         try:
             done = load_results(pathlib.Path(args.results).expanduser(), specs)
         except ValueError as e:
-            print(f"--results {args.results}: {e}", file=sys.stderr)
-            sys.exit(2)
-        print(f"gating {args.results}: {done.get('bin')}, {done.get('model')}, {done['tries']} tries, "
-              f"sandbox {done.get('sandbox', 'not recorded')}")
-        gate({n: specs[n] for n in done["tasks"]}, done["tasks"], done["tries"], args.thresholds, run=done)
+            stop(f"--results {args.results}: {e}")
+        thresholds = thresholds_or_stop(args.thresholds)
+        print(f"gating {args.results}: {done.get('bin')} (sha256 {done.get('bin_sha256', 'not recorded')}), "
+              f"{done.get('model')}, {done['tries']} tries, sandbox {done.get('sandbox', 'not recorded')}, "
+              f"home {done.get('home', 'not recorded')}, eval {done.get('eval_revision', 'not recorded')}"
+              f"{' (scripts changed)' if done.get('eval_dirty') else ''}")
+        gate({n: specs[n] for n in done["tasks"]}, done["tasks"], done["tries"], thresholds, run=done)
         return
     specs = load_tasks(args.only)
+    thresholds = thresholds_or_stop(args.thresholds) if args.gate else None  # before any run
     if args.home:
         args.home = pathlib.Path(args.home).expanduser().resolve()
         if not (data_dir(args.home) / "auth.json").exists():  # exists only: the file is never opened
@@ -647,16 +734,21 @@ def main():
     else:
         print("sandbox: OFF (--no-sandbox): the runs can read every file this user can, and scoring runs their code "
               "outside any sandbox", flush=True)
+    revision, dirty = eval_revision()
+    about = dict(bin=args.bin, bin_sha256=bin_sha256(args.sandbox["bin"] if args.sandbox else args.bin), eval_revision=revision,
+                 eval_dirty=dirty, model=args.model, tries=args.tries, env=env_names, sandbox=bool(args.sandbox),
+                 scoring_sandbox=bool(args.sandbox), home=home_kind(args.home), masked=masked)
     tasks = {}
     for name, task in specs.items():
         runs = []
         for attempt in range(1, args.tries + 1):
-            r = one(name, task, attempt, args, out)
+            try:
+                r = one(name, task, attempt, args, out)
+            except SetupError as e:
+                stop(f"setup of {name} try {attempt}: {e}")
             runs.append(r)
             tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
-            (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, env=env_names,
-                                                              sandbox=bool(args.sandbox), scoring_sandbox=bool(args.sandbox),
-                                                              masked=masked, tasks=tasks), indent=1))
+            (out / "results.json").write_text(json.dumps(dict(about, tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
             print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  silence {r['longest_silence']}s  exit {r['exit']}"
                   f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"
@@ -667,7 +759,7 @@ def main():
         print()
     print(f"logs and results: {out}")
     if args.gate:
-        gate(specs, tasks, args.tries, args.thresholds, run=dict(model=args.model, sandbox=bool(args.sandbox)))
+        gate(specs, tasks, args.tries, thresholds, run=about)
 
 
 if __name__ == "__main__":

@@ -1136,6 +1136,25 @@ class HomeTests(RunnerBase):
                 self.assertNotIn("not-real", out + err)
         self.assertTrue(set(XDG) <= seen)  # the --home run
 
+    def test_results_json_names_the_home_kind_the_binary_and_the_eval_revision(self):
+        bin = self.fake("exit1", "#!/bin/sh\nexit 1\n")
+        home = self.tmp / "eval-home"
+        (home / "data/praex").mkdir(parents=True)
+        (home / "data/praex/auth.json").write_text("{}")  # a stand-in sign-in made by this test
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+        for args, kind in (((), "default"), (("--home", home), "eval-home")):
+            with self.subTest(home=kind):
+                code, out, err = self.main_with("--bin", bin, "--only", "second-bug", "--tries", "1", "--out", self.out, *args)
+                self.assertIsNone(code, err)
+                r = json.loads((self.out / "results.json").read_text())
+                self.assertEqual(r["home"], kind)
+                self.assertEqual(r["bin_sha256"], hashlib.sha256(bin.read_bytes()).hexdigest())
+                self.assertEqual(r["eval_revision"], git("rev-parse", "HEAD"))
+                self.assertEqual(r["eval_dirty"], bool(git("status", "--porcelain", "--", ".")))
+
     def test_without_home_and_no_memory_index_there_is_no_warning(self):
         code, out, err = self.main_with("--bin", self.fake("exit1", "#!/bin/sh\nexit 1\n"), "--only", "second-bug", "--tries", "1", "--out", self.out)
         self.assertIsNone(code, err)
@@ -1162,7 +1181,7 @@ class GateTests(RunnerBase):
         return [(n, c) for n, t in self.tasks.items() for c, m in t["min"].items() if m > 0]
 
     def results_file(self, change=(), drop=(), runs=(), **top):
-        """A results.json with every task at its baseline counts, 5 runs each, and the baseline's model and sandbox;
+        """A results.json with every task at its baseline counts, 5 runs each, and the baseline's model, sandbox and home;
         change = {(task, check): delta}; drop = tasks left out; runs = {task: number of runs}; top replaces top-level keys."""
         tasks = {}
         for name, t in self.tasks.items():
@@ -1175,7 +1194,8 @@ class GateTests(RunnerBase):
             tasks[name] = {"runs": [{"task": name, "attempt": i} for i in range(1, dict(runs).get(name, 5) + 1)], "passes": passes}
         base = self.thresholds["_baseline"]
         path = self.out / "results.json"
-        path.write_text(json.dumps(dict({"bin": "praex", "model": base["model"], "tries": 5, "sandbox": base["sandbox"], "tasks": tasks}, **top)))
+        path.write_text(json.dumps(dict({"bin": "praex", "model": base["model"], "tries": 5, "sandbox": base["sandbox"],
+                                         "home": base["home"], "tasks": tasks}, **top)))
         return path
 
     def gate(self, *argv, stderr=False):
@@ -1196,9 +1216,10 @@ class GateTests(RunnerBase):
         self.assertEqual(code, 1, out)
         self.assertEqual([x for x in out.splitlines() if x.startswith("GATE FAIL")], [f"GATE FAIL  {task}: 4 of 5 runs recorded"])
 
-    def test_another_model_or_sandbox_setting_is_refused_and_named(self):
+    def test_another_model_sandbox_setting_or_cli_home_is_refused_and_named(self):
         base = self.thresholds["_baseline"]
-        for field, value in (("model", "other/model"), ("sandbox", not base["sandbox"])):
+        self.assertEqual(base["home"], "default")
+        for field, value in (("model", "other/model"), ("sandbox", not base["sandbox"]), ("home", "eval-home")):
             with self.subTest(field=field):
                 code, out = self.gate("--gate", "--results", self.results_file(**{field: value}), "--thresholds", THRESHOLDS)
                 self.assertEqual(code, 1, out)
@@ -1278,6 +1299,73 @@ class GateTests(RunnerBase):
     def test_results_without_gate_is_refused(self):
         code, _ = self.gate("--results", self.results_file())
         self.assertEqual(code, 2)
+
+    # exit 2 is "not ready, nothing measured", never the GATE FAIL code 1
+
+    def assertOneLineExit2(self, code, out, err):
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("GATE", out)
+
+    BAD_THRESHOLDS = {"missing": None, "not-json": "{not json", "a-list": "[]", "baseline-not-an-object": '{"_baseline": []}',
+                      "a-task-not-an-object": '{"scope": []}', "min-not-counts": '{"scope": {"tries": 5, "min": {"fixed": "4"}}}'}
+
+    def test_a_bad_thresholds_file_exits_2_with_one_line(self):
+        for name, text in self.BAD_THRESHOLDS.items():
+            with self.subTest(case=name):
+                path = self.tmp / f"thresholds-{name}.json"
+                if text is not None:
+                    path.write_text(text)
+                p = subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--gate", "--results", str(self.results_file()),
+                                    "--thresholds", str(path)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                self.assertOneLineExit2(p.returncode, p.stdout, p.stderr)
+                self.assertIn(str(path), p.stderr)
+
+    def test_a_bad_thresholds_file_stops_a_gated_run_before_any_run(self):
+        marker = self.tmp / "ran"
+        bin = self.fake("marker", f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+        bad = self.tmp / "thresholds.json"
+        bad.write_text("{not json")
+        code, out, err = self.gate("--bin", bin, "--only", "second-bug", "--tries", "1", "--out", self.out, "--no-sandbox",
+                                   "--gate", "--thresholds", bad, stderr=True)
+        self.assertOneLineExit2(code, out, err)
+        self.assertFalse(marker.exists())
+
+    def test_an_unknown_task_exits_2_with_one_line(self):
+        p = subprocess.run([sys.executable, "-I", str(HERE / "eval.py"), "--only", "no-such-task", "--no-sandbox", "--bin", "/bin/false",
+                            "--out", str(self.out)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertOneLineExit2(p.returncode, p.stdout, p.stderr)
+        self.assertIn("no-such-task", p.stderr)
+
+    def test_a_bad_task_json_exits_2_with_one_line_before_any_run(self):
+        from unittest import mock
+        marker = self.tmp / "ran"
+        bin = self.fake("marker", f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+        cases = {"not-json": "{oops", "a-list": "[]", "no-checks": json.dumps({"prompt": "fix it"}),
+                 "a-check-with-no-function": json.dumps({"prompt": "fix it", "checks": {"no_such_check": {"gate": True}}})}
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                tasks = self.tmp / f"tasks-{name}"
+                (tasks / "second-bug").mkdir(parents=True)
+                (tasks / "second-bug/task.json").write_text(text)
+                with mock.patch.object(self.runner, "TASKS", tasks):
+                    code, out, err = self.gate("--bin", bin, "--only", "second-bug", "--tries", "1", "--out", self.out,
+                                               "--no-sandbox", stderr=True)
+                self.assertOneLineExit2(code, out, err)
+                self.assertIn("second-bug/task.json", err)
+                self.assertFalse(marker.exists())
+
+    def test_a_git_failure_in_setup_exits_2_with_one_line(self):
+        from unittest import mock
+        marker = self.tmp / "ran"
+        bin = self.fake("marker", f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+        with mock.patch.dict(ec.GIT_ENV, {"GIT_DIR": "/proc/praex-eval-no-such"}):  # git init cannot create it
+            code, out, err = self.gate("--bin", bin, "--only", "second-bug", "--tries", "1", "--out", self.out, "--no-sandbox",
+                                       "--gate", "--thresholds", THRESHOLDS, stderr=True)
+        self.assertOneLineExit2(code, out, err)
+        self.assertIn("git", err)
+        self.assertFalse(marker.exists())
 
 
 # -- the sandbox: every `praex run` under pasta and bwrap ------------------------------------------------------------

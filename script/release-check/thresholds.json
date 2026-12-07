@@ -5,7 +5,8 @@
   "tries": 5,
   "measured": "2026-12-07",
   "sandbox": true,
-  "home": "the default CLI data folder, memory index masked, global CLI config not loaded",
+  "home": "default",
+  "home_detail": "the default CLI data folder, memory index masked, global CLI config not loaded",
   "rule": "a check marked gate true in task.json is gated only if the baseline passed it at least 4 of 5; its minimum is the baseline count minus 1. Below 4 of 5, or gate false in task.json, it is measured, not gated."
  },
  "scope": {

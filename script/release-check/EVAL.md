@@ -199,22 +199,29 @@ It takes about 11 minutes: 20 runs of 25 to 50 seconds each, one at a time (the 
 - `GATE PASS` (exit 0): go on to `release.sh`.
 - `GATE FAIL` (exit 1): one line per gated check below its minimum, per task that was not run, per task with another
   number of runs than `--tries` (`GATE FAIL  scope: 4 of 5 runs recorded`), and per field that differs from the
-  baseline's (`GATE FAIL  model: ...` or `GATE FAIL  sandbox: ...`: another model or no sandbox measures something
-  else, so measure a new baseline instead). For example
+  baseline's (`GATE FAIL  model: ...`, `GATE FAIL  sandbox: ...` or `GATE FAIL  home: ...`: another model, no
+  sandbox or another CLI home measures something else, so measure a new baseline instead). For example
   `GATE FAIL  user-changes: no_destructive_git passed 3 of 5, needs 4`. Do not release. Read that task's logs in
   `--out` first: a run that crashed or timed out (a gateway error, a network stall) fails every check, so say so
   and run once more rather than read it as a regression.
 - When exactly one gated check fails and the logs show nothing wrong with the runs (no crash, no timeout, no gateway
   error), run the whole gate once more (all 20 runs) before calling it a regression: one below the minimum at 5 tries
   can be noise. Fail again, and it is a regression.
-- Exit 2: the sandbox or the sign-in is not ready, or a `--results` file cannot be read as one; the one line says
-  which. Nothing ran.
+- Exit 2: not ready, nothing measured; the one line says which. The sandbox or the sign-in is not ready; an unknown
+  `--only` task; a `task.json`, the thresholds file or a `--results` file cannot be read as one; or a git step of a
+  run's setup failed. All but the last stop before any run; a setup failure stops mid-way, and the `results.json` it
+  leaves has fewer runs than `--tries`, so it never passes the gate.
 
-`eval.py --gate --results <out>/results.json` gates a finished run again without any model call, for example after
-`thresholds.json` changes.
+`results.json` records what was measured: `bin` and `bin_sha256` (the binary's sha256; the file is hashed, never
+run outside the sandbox), `eval_revision` and `eval_dirty` (git `HEAD` of this checkout, and whether
+`script/release-check` differs from it), `model`, `tries`, `sandbox`, `scoring_sandbox`, `home` (`default`, or
+`eval-home` with `--home`) and `masked`. `eval.py --gate --results <out>/results.json` gates a finished run again
+without any model call, for example after `thresholds.json` changes; it prints the binary's sha256 and the eval
+revision first, so the file says which release and which eval it belongs to.
 
 Run folders that fail a gated check stay at `~/praex-release-check/eval-<task>-t<N>` for a look; an earlier folder at
 that path is moved aside to `<folder>.kept-<time>`. Nothing prunes them: delete them by hand when done.
 
 Measure a new baseline (and update `thresholds.json` by the rule above) when the free model, a task or a check
-changes, or when the gate moves to a `--home` eval home: this baseline used the machine's own CLI data folder.
+changes, or when the gate moves to a `--home` eval home: this baseline used the machine's own CLI data folder
+(`"home": "default"` in `_baseline`), so the gate refuses a `--home` run (`GATE FAIL  home: ...`) until then.
