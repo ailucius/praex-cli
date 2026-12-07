@@ -63,8 +63,12 @@ const inConfig = (target: string, ctx: GuardContext) =>
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands
 type Word = { text: string; dynamic: boolean; subs?: string[] }
 // writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
-// ("<", "<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as input.
-type Command = Word[] & { writes?: Word[]; reads?: Word[]; heredocs?: string[] }
+// ("<", "<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as input;
+// `closed` is false when the delimiter line never came and the body ran to the end of the input.
+type Command = Word[] & { writes?: Word[]; reads?: Word[]; heredocs?: { text: string; closed: boolean }[] }
+// a heredoc's delimiter word, whether "<<-" takes tabs off its lines, and whether the word was quoted (then the shell
+// does not expand the body)
+type Delimiter = { delimiter: string; strip: boolean; quoted: boolean }
 type Pipeline = Command[]
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
@@ -161,6 +165,8 @@ const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?
 // redirect is not a word of its command: it goes to the command's writes or reads. A heredoc's
 // body is text, not commands of the script: it goes to the command's heredocs, and with an
 // unquoted delimiter the substitutions in it (which the shell runs) go to the delimiter word.
+// Where a heredoc starts and ends follows bash (see delimiter and readBody); "<<" inside "${...}",
+// arithmetic or quotes starts none.
 export function parseShell(input: string): Pipeline[] {
   const pipelines: Pipeline[] = []
   let pipeline: Pipeline = []
@@ -171,31 +177,22 @@ export function parseShell(input: string): Pipeline[] {
   // a group ("{ ...; }" or "( ... )") just closed, and the last command in it
   let group = false
   let last: Command | undefined
-  // "<<" or "<<-" was just read: the next word is a heredoc's delimiter
-  let heredoc: { strip: boolean } | undefined
-  // the word being read has a quote or a backslash in it (a quoted delimiter keeps its body from being expanded)
-  let quoted = false
   // heredocs started on the current line: their bodies follow the line, in order
-  const pending: { delimiter: string; strip: boolean; quoted: boolean; command: Command; word: Word }[] = []
+  const pending: (Delimiter & { command: Command; word: Word })[] = []
   // a "|" came last: a line that ends here goes on with the next one ("cat <<EOF |", body, then "bash")
   let piped = false
   const push = () => {
     if (word) {
       if (redirect === "write") (command.writes ??= []).push(word)
-      else if (redirect === "read") {
-        ;(command.reads ??= []).push(word)
-        if (heredoc) pending.push({ ...heredoc, delimiter: word.text, quoted, command, word })
-      } else command.push(word)
+      else if (redirect === "read") (command.reads ??= []).push(word)
+      else command.push(word)
       redirect = undefined
-      heredoc = undefined
     }
     word = undefined
-    quoted = false
   }
   const endCommand = () => {
     push()
     redirect = undefined
-    heredoc = undefined
     if (command.length) {
       pipeline.push(command)
       last = command
@@ -217,20 +214,11 @@ export function parseShell(input: string): Pipeline[] {
   const bodies = (start: number) => {
     let at = start
     for (const doc of pending.splice(0)) {
-      const lines: string[] = []
-      while (at < input.length) {
-        const end = input.indexOf("\n", at)
-        const line = input.slice(at, end === -1 ? input.length : end)
-        at = end === -1 ? input.length : end + 1
-        // "<<-" takes the tabs off the front of each line, the delimiter line too
-        const text = doc.strip ? line.replace(/^\t+/, "") : line
-        if (text === doc.delimiter) break
-        lines.push(text)
-      }
-      const body = lines.join("\n")
-      ;(doc.command.heredocs ??= []).push(body)
+      const body = readBody(input, at, doc)
+      at = body.end
+      ;(doc.command.heredocs ??= []).push({ text: body.text, closed: body.closed })
       if (!doc.quoted) {
-        const subs = substitutions(body)
+        const subs = substitutions(body.text)
         if (subs.length) (doc.word.subs ??= []).push(...subs)
       }
     }
@@ -274,6 +262,18 @@ export function parseShell(input: string): Pipeline[] {
     return i
   }
 
+  // Copies a "${...}" span into the current word as one unit: "<<" in it ("${x//<</y}") is text and starts no
+  // heredoc. A substitution in it still runs, and is checked.
+  const parameter = (start: number) => {
+    const end = closing(input, start + 1)
+    const w = current()
+    w.text += input.slice(start, end + 1)
+    w.dynamic = true
+    const subs = substitutions(input.slice(start + 2, end))
+    if (subs.length) (w.subs ??= []).push(...subs)
+    return end
+  }
+
   for (let i = 0; i < input.length; i++) {
     const char = input[i]!
     const next = input[i + 1]
@@ -283,7 +283,6 @@ export function parseShell(input: string): Pipeline[] {
         continue
       }
       current().text += next ?? ""
-      quoted = true
       i++
       continue
     }
@@ -291,18 +290,20 @@ export function parseShell(input: string): Pipeline[] {
       const end = input.indexOf("'", i + 1)
       const stop = end === -1 ? input.length : end
       current().text += input.slice(i + 1, stop)
-      quoted = true
       i = stop
       continue
     }
     if (char === '"') {
-      quoted = true
       const w = current()
       let j = i + 1
       for (; j < input.length && input[j] !== '"'; j++) {
         if (input[j] === "\\" && j + 1 < input.length) {
           w.text += input[j + 1]
           j++
+          continue
+        }
+        if (input[j] === "$" && input[j + 1] === "{") {
+          j = parameter(j)
           continue
         }
         if (input[j] === "$" && input[j + 1] === "(") {
@@ -329,6 +330,19 @@ export function parseShell(input: string): Pipeline[] {
     if (char === "$" && next === "[") {
       current().text += "$"
       i = nested(i + 1, "[", "]")
+      continue
+    }
+    if (char === "$" && next === "{") {
+      i = parameter(i)
+      continue
+    }
+    // "$'...'": a backslash can escape its closing quote ("$'it\'s'")
+    if (char === "$" && next === "'") {
+      const end = quoteEnd(input, i + 1, true)
+      const w = current()
+      w.text += "$" + input.slice(i + 2, end)
+      w.dynamic = true
+      i = end
       continue
     }
     if ((char === "<" || char === ">") && next === "(") {
@@ -406,9 +420,15 @@ export function parseShell(input: string): Pipeline[] {
       // "<<" and "<<-" start a heredoc: the next word is its delimiter, and its body follows this line ("<<<" is a
       // here-string, read below as before)
       if (char === "<" && next === "<" && input[i + 2] !== "<") {
-        heredoc = { strip: input[i + 2] === "-" }
-        redirect = "read"
-        i += heredoc.strip ? 2 : 1
+        const strip = input[i + 2] === "-"
+        const read = delimiter(input, i + (strip ? 3 : 2))
+        if (read.text) {
+          const target: Word = { text: read.text, dynamic: false }
+          ;(command.reads ??= []).push(target)
+          pending.push({ delimiter: read.text, strip, quoted: read.quoted, command, word: target })
+        }
+        piped = false
+        i = read.end - 1
         continue
       }
       let j = i + 1
@@ -429,6 +449,193 @@ export function parseShell(input: string): Pipeline[] {
   }
   endPipeline()
   return pipelines
+}
+
+// Where a span that opens at `start` closes: input[start] is the "(" of "$(", "<(", ">(" or "((", the "[" of "$[",
+// or the "{" of "${". Returns the index of the closing character, or input.length when it never closes. As in bash,
+// quotes, comments and heredoc bodies hide what is in them, and "<<" starts a heredoc only among commands: in
+// arithmetic ("((", "$((", "$[") it is a shift, in "${...}" it is text.
+function closing(input: string, start: number): number {
+  const open = input[start]
+  if (open === "{") return scan(input, start + 1, "}", "parameter")
+  if (open === "[") return scan(input, start + 1, "]", "arithmetic")
+  return scan(input, start + 1, ")", input[start + 1] === "(" ? "arithmetic" : "command")
+}
+
+function scan(input: string, from: number, close: string, mode: "command" | "arithmetic" | "parameter"): number {
+  // heredocs started on the current line: their bodies follow it
+  const pending: Delimiter[] = []
+  for (let i = from; i < input.length; i++) {
+    const char = input[i]!
+    const next = input[i + 1]
+    if (char === "\\") {
+      i++
+      continue
+    }
+    if (char === close) return i
+    if (char === "'") i = quoteEnd(input, i, false)
+    else if (char === "$" && next === "'") i = quoteEnd(input, i + 1, true)
+    else if (char === '"') i = doubleQuoteEnd(input, i)
+    else if (char === "`") i = backtickEnd(input, i)
+    else if (char === "$" && (next === "(" || next === "[" || next === "{")) i = closing(input, i + 1)
+    else if (mode === "parameter") continue
+    else if (char === "(") i = mode === "arithmetic" ? scan(input, i + 1, ")", mode) : closing(input, i)
+    else if (mode === "arithmetic") {
+      if (char === "[") i = scan(input, i + 1, "]", mode)
+    }
+    // among commands: a comment runs to the end of its line, and a heredoc's body follows its line
+    else if (char === "#" && (i === from || /[\s;&|(]/.test(input[i - 1]!))) {
+      const end = input.indexOf("\n", i)
+      i = (end === -1 ? input.length : end) - 1
+    } else if (char === "<" && next === "<") {
+      if (input[i + 2] === "<") i += 2
+      else {
+        const strip = input[i + 2] === "-"
+        const word = delimiter(input, i + (strip ? 3 : 2))
+        if (word.text) pending.push({ delimiter: word.text, strip, quoted: word.quoted })
+        i = word.end - 1
+      }
+    } else if (char === "\n" && pending.length) {
+      let at = i + 1
+      for (const doc of pending.splice(0)) at = readBody(input, at, doc).end
+      i = at - 1
+    }
+  }
+  return input.length
+}
+
+// The closing quote of '...' opening at `start`, or of $'...' (start at its quote), where a backslash can escape it.
+function quoteEnd(input: string, start: number, escapes: boolean): number {
+  let i = start + 1
+  while (i < input.length && input[i] !== "'") i += escapes && input[i] === "\\" ? 2 : 1
+  return Math.min(i, input.length)
+}
+
+// The closing quote of "..." opening at `start`; the "$(...)", "${...}" and backticks inside it are followed.
+function doubleQuoteEnd(input: string, start: number): number {
+  let i = start + 1
+  for (; i < input.length && input[i] !== '"'; i++) {
+    if (input[i] === "\\") i++
+    else if (input[i] === "$" && (input[i + 1] === "(" || input[i + 1] === "[" || input[i + 1] === "{"))
+      i = closing(input, i + 1)
+    else if (input[i] === "`") i = backtickEnd(input, i)
+  }
+  return Math.min(i, input.length)
+}
+
+// The closing backtick of `...` opening at `start` (quotes inside do not count, as in bash).
+function backtickEnd(input: string, start: number): number {
+  let i = start + 1
+  while (i < input.length && input[i] !== "`") i += input[i] === "\\" ? 2 : 1
+  return Math.min(i, input.length)
+}
+
+// The delimiter word of a heredoc, from `at` (right after "<<" or "<<-"). As in bash nothing in it is expanded or
+// run: quotes and backslashes are removed and make the word quoted (the body is then not expanded either), in double
+// quotes a backslash goes only before $ ` " \ or a line end, "$'...'" has its escapes replaced and "$"..."" is a plain
+// double quote. `end` is where the word stops.
+function delimiter(input: string, at: number): { text: string; quoted: boolean; end: number } {
+  let i = at
+  while (input[i] === " " || input[i] === "\t") i++
+  let text = ""
+  let quoted = false
+  for (; i < input.length && !/[ \t\n;&|()<>]/.test(input[i]!); i++) {
+    const char = input[i]!
+    const next = input[i + 1]
+    if (char === "\\") {
+      // a backslash at the end of a line goes on with the next line
+      if (next !== "\n") {
+        text += next ?? ""
+        quoted = true
+      }
+      i++
+    } else if (char === "'" || (char === "$" && next === "'")) {
+      const open = char === "$" ? i + 1 : i
+      const end = quoteEnd(input, open, char === "$")
+      text += char === "$" ? ansi(input.slice(open + 1, end)) : input.slice(open + 1, end)
+      quoted = true
+      i = end
+    } else if (char === '"' || (char === "$" && next === '"')) {
+      let j = (char === "$" ? i + 1 : i) + 1
+      for (; j < input.length && input[j] !== '"'; j++) {
+        if (input[j] === "\\" && '$`"\\\n'.includes(input[j + 1] ?? "x")) {
+          j++
+          if (input[j] !== "\n") text += input[j]
+          continue
+        }
+        text += input[j]
+      }
+      quoted = true
+      i = j
+    } else if (char === "$" && (next === "(" || next === "[" || next === "{")) {
+      const end = closing(input, i + 1)
+      text += input.slice(i, end + 1)
+      i = end
+    } else if (char === "`") {
+      const end = backtickEnd(input, i)
+      text += input.slice(i, end + 1)
+      i = end
+    } else text += char
+  }
+  return { text, quoted, end: Math.min(i, input.length) }
+}
+
+const ESCAPES: Record<string, string> = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  E: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?",
+}
+
+// The text of a $'...' string: bash replaces its backslash escapes; an unknown one keeps its backslash.
+function ansi(raw: string): string {
+  return raw.replace(
+    /\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[\s\S]|[\s\S])/g,
+    (all, code: string) => {
+      if (/^[xuU]./.test(code)) {
+        const point = parseInt(code.slice(1), 16)
+        return point <= 0x10ffff ? String.fromCodePoint(point) : all
+      }
+      if (/^[0-7]/.test(code)) return String.fromCharCode(parseInt(code, 8) & 0xff)
+      if (code.length === 2 && code[0] === "c") return String.fromCharCode(code.charCodeAt(1) & 0x1f)
+      return ESCAPES[code] ?? all
+    },
+  )
+}
+
+// A heredoc body from `at` (the start of the line after the heredoc's line) up to its delimiter line, read as bash
+// reads it: "<<-" takes the tabs off the front of each line, and with an unquoted delimiter a backslash at the end of
+// a line joins the next one (so "EO\" + "F" ends the body, and "foo\" + "EOF" does not). Without a delimiter line the
+// body runs to the end of the input and `closed` is false. `end` is where the script goes on.
+function readBody(input: string, at: number, doc: Delimiter): { text: string; closed: boolean; end: number } {
+  const lines: string[] = []
+  while (at < input.length) {
+    let line = ""
+    for (;;) {
+      const stop = input.indexOf("\n", at)
+      const raw = input.slice(at, stop === -1 ? input.length : stop)
+      at = stop === -1 ? input.length : stop + 1
+      const text = doc.strip ? raw.replace(/^\t+/, "") : raw
+      const slashes = text.length - text.replace(/\\+$/, "").length
+      if (doc.quoted || stop === -1 || slashes % 2 === 0) {
+        line += text
+        break
+      }
+      line += text.slice(0, -1)
+    }
+    if (line === doc.delimiter) return { text: lines.join("\n"), closed: true, end: at }
+    lines.push(line)
+  }
+  return { text: lines.join("\n"), closed: false, end: at }
 }
 
 // The command substitutions in a heredoc body ("$(...)", "`...`"), which the shell runs when the delimiter is not
@@ -1007,14 +1214,16 @@ export function checkShellCommand(
       if (reason) return reason
       // A heredoc body is text ("cat > notes.md <<EOF") unless something may run it: a shell, eval, source or "."
       // that receives it, a later command of the pipeline that runs what it reads ("cat <<EOF | bash"), or a
-      // substitution around it. Then it gets the checks of bash -c '<body>'. "ssh host bash <<EOF" runs the body on
-      // another machine, outside what this guard models: its receiver is ssh, so the body stays text.
+      // substitution around it. Then it gets the checks of bash -c '<body>'. A body whose delimiter line never came
+      // is checked that way too: where the parser and bash disagree on the end, it asks rather than hide the rest.
+      // "ssh host bash <<EOF" runs the body on another machine, outside what this guard models: its receiver is ssh,
+      // so the body stays text.
       const runs = substituted || RUNNERS.has(head) || heads.slice(index + 1).some((later) => RUNNERS.has(later))
-      if (runs)
-        for (const body of command.heredocs ?? []) {
-          const reason = checkShellCommand(body, ctx, depth + 1)
-          if (reason) return reason
-        }
+      for (const body of command.heredocs ?? []) {
+        if (!runs && body.closed) continue
+        const reason = checkShellCommand(body.text, ctx, depth + 1)
+        if (reason) return reason
+      }
       // "source .venv/bin/activate && pip install -r requirements.txt": later installs land in that environment
       const first = words[1]?.text ?? ""
       if ((head === "source" || head === ".") && /(^|\/)activate(\.(sh|fish|csh))?$/.test(first)) ctx = { ...ctx, venv: true }

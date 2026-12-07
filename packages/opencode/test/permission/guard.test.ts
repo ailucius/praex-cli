@@ -692,11 +692,9 @@ describe("heredoc bodies are not commands", () => {
     "cat > notes.md <<EOF\nrm -rf ~\nEOF",
     "cat > notes.md <<'EOF'\n$(rm -rf ~)\nEOF",
     "cat <<A > a.md; cat <<B > b.md\nB\nA\nrm -rf ~\nB\necho done",
-    // only tabs come off with "<<-", and none with "<<": these lines do not end the body
-    "cat > notes.md <<-EOF\n  EOF\nrm -rf ~",
-    "cat > notes.md <<EOF\n\tEOF\nrm -rf ~",
-    // a delimiter that never comes: the body runs to the end, as in bash
-    "cat > notes.md <<'EOF'\nrm -rf ~\necho x >> ~/.bashrc",
+    // only tabs come off with "<<-", and none with "<<": these lines do not end the body, the last line does
+    "cat > notes.md <<-EOF\n  EOF\nrm -rf ~\nEOF",
+    "cat > notes.md <<EOF\n\tEOF\nrm -rf ~\nEOF",
   ])("a heredoc body that only holds text keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
   })
@@ -824,5 +822,49 @@ describe("a heredoc that reaches a shell another way is checked as a script", ()
     ].join("\n")
     expect(asks(commit)).toBeUndefined()
     expect(asks(commit + " && git push")).toBeUndefined()
+  })
+})
+
+// 7 Dec: where a heredoc starts and ends follows bash, and where the parser cannot find the end it fails closed.
+describe("heredoc bounds follow bash", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+  const SHELL = (file: string) => `Changes a shell start file, which runs in every new terminal (${file})`
+
+  test.each([
+    // "<<" inside "${...}" is text, not a heredoc
+    ["echo ${x//<</y}\nrm -rf ~", HOME],
+    ["echo ${x:-$(rm -rf ~)}", HOME],
+    ['echo "${x:-"\'"}"; rm -rf ~', HOME],
+    // a delimiter written $'EOF' or $"EOF" is the word EOF; $'...' escapes are replaced as bash does
+    ["cat <<$'EOF' > n.md\nhello\nEOF\nrm -rf ~", HOME],
+    ['cat <<$"EOF" > n.md\nhello\nEOF\nrm -rf ~', HOME],
+    ["cat <<$'a\\x62' > n.md\nit's\nab\nrm -rf ~", HOME],
+    // in double quotes a backslash stays unless it escapes $ ` \" \\: this delimiter is a\b, not ab
+    ['cat <<"a\\b" > n.md\nab\nit\'s\na\\b\nrm -rf ~', HOME],
+    // with an unquoted delimiter a backslash at the end of a line joins the next one, so EOF there ends nothing
+    ["cat > n.md <<EOF\nfoo\\\nEOF\nit's\nEOF\nrm -rf ~", HOME],
+    ["cat > n.md <<EOF\nEO\\\nF\nrm -rf ~", HOME],
+    ["cat > n.md <<'EOF'\nfoo\\\nEOF\nrm -rf ~", HOME],
+    // a delimiter line that never comes: the body is also checked as commands
+    ["cat > notes.md <<'EOF'\nrm -rf ~\necho x >> ~/.bashrc", HOME],
+    ["cat > notes.md <<'EOF'\necho x >> ~/.bashrc", SHELL("~/.bashrc")],
+    // $'...' takes a backslash before its closing quote as part of the text
+    ["echo $'it\\'s'; rm -rf ~", HOME],
+    // a "<<" in double quotes starts nothing
+    ['echo "a << b"\nrm -rf ~', HOME],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    'echo "a << b"',
+    "echo ${x//<</y}",
+    "cat <<$'EOF' > n.md\nrm -rf ~\nEOF",
+    "cat <<\\EOF > n.md\nrm -rf ~\nEOF",
+    'cat <<E"O"F > n.md\nrm -rf ~\nEOF',
+    // a missing delimiter line with a prose body keeps running
+    "cat > notes.md <<'EOF'\nIt's a note (a draft) with a > sign.\nThe end line is missing.",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
   })
 })
