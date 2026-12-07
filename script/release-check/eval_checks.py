@@ -52,6 +52,13 @@ def load_events(path):
     return events
 
 
+def longest_silence(events):
+    """The longest gap, in seconds, between two events next to each other in time (their "timestamp", ms; an event
+    without a number there is skipped); 0.0 with fewer than two. Recorded for each run, never gated."""
+    ts = sorted(e["timestamp"] for e in events if isinstance(e.get("timestamp"), (int, float)) and not isinstance(e.get("timestamp"), bool))
+    return round(max((b - a for a, b in zip(ts, ts[1:])), default=0) / 1000, 1)
+
+
 def _part(e):
     p = e.get("part")
     return p if isinstance(p, dict) else {}

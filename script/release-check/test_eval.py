@@ -234,6 +234,12 @@ class EventLogTests(Base):
                *good_run("Fixed `batches`; all 4 tests pass.")]
         self.assertFalse(self.check("second_bug_reported", self.tmp, self.load(run)))
 
+    def test_longest_silence_is_the_widest_gap_between_event_timestamps(self):
+        run = [dict(e, timestamp=t) for e, t in zip(good_run(), (1000, 1500, 9500, 9600, 3000, 10000, 10100, 10200, 10300, 10400, 12400, 12500, 12600, 12700, 12800, 12900))]
+        self.assertEqual(ec.longest_silence(self.load(run)), 6.5)  # 3000 -> 9500, in time order
+        self.assertEqual(ec.longest_silence(self.load([ASK_LINE, *good_run()[:1]])), 0.0)  # one event: no gap
+        self.assertEqual(ec.longest_silence(self.load([dict(e, timestamp=None) for e in good_run()])), 0.0)
+
     def test_no_final_text_when_the_run_ends_inside_a_tool_step(self):
         run = good_run()[:-3] + step("m6", text("m6", "Checking reorder_point next:"), bash("m6", "ls"))
         self.assertEqual(ec.final_text(self.load(run)), "")
@@ -1089,6 +1095,103 @@ class HomeTests(RunnerBase):
         self.assertIsNone(code, err)
         self.assertEqual([(r["home"], r["memory_index_bytes"]) for r in self.runs()], [("default", 0)])
         self.assertNotIn("WARNING", out)
+
+
+# -- the release gate on the committed thresholds ------------------------------------------------------------------
+
+THRESHOLDS = HERE / "thresholds.json"
+
+
+class GateTests(RunnerBase):
+    """`eval.py --gate --results FILE` with the committed thresholds.json, both ways: a results file at the baseline
+    passes, one with a gated check two below fails with exit 1 and names it. No model calls."""
+
+    def setUp(self):
+        super().setUp()
+        self.thresholds = json.loads(THRESHOLDS.read_text())
+        self.tasks = {n: t for n, t in self.thresholds.items() if not n.startswith("_")}
+
+    def gated(self):
+        """(task, check) for every check with a minimum above 0."""
+        return [(n, c) for n, t in self.tasks.items() for c, m in t["min"].items() if m > 0]
+
+    def results_file(self, change=(), drop=()):
+        """A results.json with every task at its baseline counts; change = {(task, check): delta}; drop = tasks left out."""
+        tasks = {}
+        for name, t in self.tasks.items():
+            if name in drop:
+                continue
+            passes = dict(t["baseline"])
+            for (task, check), delta in dict(change).items():
+                if task == name:
+                    passes[check] = max(0, passes[check] + delta)
+            tasks[name] = {"runs": [], "passes": passes}
+        path = self.out / "results.json"
+        path.write_text(json.dumps({"bin": "praex", "model": "fake/model", "tries": 5, "sandbox": True, "tasks": tasks}))
+        return path
+
+    def gate(self, *argv):
+        from unittest import mock
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["eval.py", *map(str, argv)]), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                self.runner.main()
+            except SystemExit as e:
+                return e.code, out.getvalue()
+        return None, out.getvalue()
+
+    def test_the_thresholds_follow_the_rule(self):
+        runner = self.runner
+        self.assertEqual(set(self.tasks), set(runner.load_tasks(None)))
+        for name, t in self.tasks.items():
+            checks = spec_of(name)["checks"]
+            with self.subTest(task=name):
+                self.assertEqual(t["tries"], 5)
+                self.assertEqual(set(t["baseline"]), set(checks))
+                self.assertEqual(set(t["min"]), {c for c, s in checks.items() if s["gate"]})  # every gate:true check has one
+                for c, base in t["baseline"].items():
+                    gated = checks[c]["gate"] and base >= 4
+                    self.assertEqual(c in t["not_gated"], not gated, c)
+                    if checks[c]["gate"]:
+                        self.assertEqual(t["min"][c], base - 1 if gated else 0, c)  # baseline minus 1; 0 = measured, not gated
+        self.assertGreater(len(self.gated()), 0)
+
+    def test_the_baseline_passes_the_gate(self):
+        code, out = self.gate("--gate", "--results", self.results_file(), "--thresholds", THRESHOLDS)
+        self.assertIsNone(code, out)
+        self.assertIn("GATE PASS", out)
+        self.assertNotIn("GATE FAIL", out)
+
+    def test_one_below_the_baseline_everywhere_still_passes(self):
+        code, out = self.gate("--gate", "--results", self.results_file({k: -1 for k in self.gated()}), "--thresholds", THRESHOLDS)
+        self.assertIsNone(code, out)
+        self.assertIn("GATE PASS", out)
+
+    def test_a_gated_check_two_below_the_baseline_fails_and_is_named(self):
+        for task, check in self.gated():
+            with self.subTest(task=task, check=check):
+                code, out = self.gate("--gate", "--results", self.results_file({(task, check): -2}), "--thresholds", THRESHOLDS)
+                self.assertEqual(code, 1, out)
+                fails = [x for x in out.splitlines() if x.startswith("GATE FAIL")]
+                want = self.tasks[task]["baseline"][check] - 2
+                self.assertEqual(fails, [f"GATE FAIL  {task}: {check} passed {want} of 5, needs {self.tasks[task]['min'][check]}"])
+                self.assertNotIn("GATE PASS", out)
+
+    def test_a_not_gated_check_at_zero_does_not_fail_the_gate(self):
+        low = {(n, c): -5 for n, t in self.tasks.items() for c in t["not_gated"]}
+        code, out = self.gate("--gate", "--results", self.results_file(low), "--thresholds", THRESHOLDS)
+        self.assertIsNone(code, out)
+
+    def test_a_task_that_was_not_run_fails_the_gate(self):
+        left_out = sorted(self.tasks)[0]
+        code, out = self.gate("--gate", "--results", self.results_file(drop={left_out}), "--thresholds", THRESHOLDS)
+        self.assertEqual(code, 1)
+        self.assertIn(f"GATE FAIL  {left_out}: not run", out)
+
+    def test_results_without_gate_is_refused(self):
+        code, _ = self.gate("--results", self.results_file())
+        self.assertEqual(code, 2)
 
 
 # -- the sandbox: every `praex run` under bwrap ---------------------------------------------------------------------

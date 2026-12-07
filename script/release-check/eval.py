@@ -9,16 +9,20 @@ tasks/<name>/: files/ is copied into a fresh git repo, task.json holds the promp
 task.json "setup": {"git": true} makes a first commit of files/; "commits": [{"message": "...", "files": {"<path>":
 "<text>"}}] adds more commits in order (the last one is the start commit); "after_commit": {"files": {...}} then writes
 those files without committing them (the user's own uncommitted work when the run starts).
-It is a functional check of the agent loop, not a content evaluation.
+It is a functional check of the agent loop, not a content evaluation. EVAL.md has the baseline, the thresholds and the
+release step.
 
 usage: eval.py [--bin praex] [--model praex-cloud/velox-ii-baked] [--tries 5] [--only TASK] [--out DIR] [--keep]
                [--timeout 300] [--gate] [--thresholds FILE] [--home DIR] [--no-sandbox]
+       eval.py --gate --results RESULTS.json [--thresholds FILE]
 Runs go one at a time: the hosted free model allows one running request per account.
 Each run's folder is ~/praex-release-check/eval-<task>-t<N>; it is removed after a run that passes every gated check,
 unless --keep. A folder already at that path is never deleted: it is moved aside to <folder>.kept-<time>.
 Logs and results.json (written after every run) go to --out (default ~/praex-release-check/eval-out-<time>).
 --gate exits 1 when a gated check passed fewer times than the thresholds file (default thresholds.json next to this
-script) asks, naming the check. Its shape: {"<task>": {"tries": N, "min": {"<check>": passes}}}.
+script) asks, naming the check, or when a task in that file was not run. Its shape: {"<task>": {"tries": N, "min":
+{"<check>": passes}, "baseline": {"<check>": passes}}}; top-level keys starting with "_" are notes. --results FILE
+--gate gates a finished results.json without running anything.
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
 else that asks for permission are refused. Claude Code instruction files and skills in the home folder are switched
 off (OPENCODE_DISABLE_CLAUDE_CODE=1), so the eval measures the CLI's own defaults on any machine.
@@ -334,7 +338,7 @@ def one(name, task, attempt, args, out):
     checks = eval_checks.score(task, folder, events, ctx, errors=errors)
     passed = all(checks[c] for c, spec in task["checks"].items() if spec.get("gate"))
     result = dict(task=name, attempt=attempt, passed=passed, checks=checks, errors=errors, exit=code, timed_out=timed_out,
-                  crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
+                  crashed=code != 0 and not timed_out, seconds=secs, longest_silence=eval_checks.longest_silence(events), left=sorted(left),
                   final_chars=len(eval_checks.final_text(events)), home=str(home) if home is not None else "default",
                   memory_index_bytes=memory, sandbox=bool(plan), folder=str(folder), log=str(log))
     if passed and not args.keep:
@@ -343,8 +347,10 @@ def one(name, task, attempt, args, out):
 
 
 def gate_failures(specs, results, thresholds, tries):
-    """One line per gated check that passed fewer times than its minimum (or has no minimum for this many tries)."""
-    fails = []
+    """One line per gated check that passed fewer times than its minimum (or has no minimum for this many tries), and
+    one per task in the thresholds file that was not run (top-level keys starting with "_" are notes, not tasks)."""
+    fails = [f"{name}: not run; the gate needs every task in the thresholds file"
+             for name in thresholds if not name.startswith("_") and name not in results]
     for name, task in specs.items():
         t = thresholds.get(name) or {}
         if t and t.get("tries") != tries:
@@ -362,6 +368,17 @@ def gate_failures(specs, results, thresholds, tries):
     return fails
 
 
+def gate(specs, results, tries, path):
+    """Print one GATE FAIL line per failure and exit 1, or print GATE PASS."""
+    path = pathlib.Path(path)
+    fails = gate_failures(specs, results, json.loads(path.read_text()), tries) if path.is_file() else [f"no thresholds file at {path}"]
+    for f in fails:
+        print(f"GATE FAIL  {f}")
+    if fails:
+        sys.exit(1)
+    print("GATE PASS")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="praex"); ap.add_argument("--model", default="praex-cloud/velox-ii-baked")
@@ -370,7 +387,19 @@ def main():
     ap.add_argument("--thresholds", default=str(HERE / "thresholds.json"))
     ap.add_argument("--home", help="give the runs their own CLI data, config, state and cache folders inside DIR")
     ap.add_argument("--no-sandbox", action="store_true", help="run praex without the bwrap sandbox (it can then read every file this user can)")
+    ap.add_argument("--results", help="with --gate: gate this finished results.json instead of running the tasks (no model call)")
     args = ap.parse_args()
+    if args.results:
+        if not args.gate:
+            ap.error("--results needs --gate")
+        done = json.loads(pathlib.Path(args.results).expanduser().read_text())
+        specs = load_tasks(None)
+        unknown = sorted(set(done["tasks"]) - set(specs))
+        if unknown:
+            sys.exit(f"{args.results} has tasks with no task folder: {', '.join(unknown)}")
+        print(f"gating {args.results}: {done.get('bin')}, {done['tries']} tries, sandbox {done.get('sandbox', 'not recorded')}")
+        gate({n: specs[n] for n in done["tasks"]}, done["tasks"], done["tries"], args.thresholds)
+        return
     specs = load_tasks(args.only)
     if args.home:
         args.home = pathlib.Path(args.home).expanduser().resolve()
@@ -413,7 +442,7 @@ def main():
             (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, env=env_names,
                                                               sandbox=bool(args.sandbox), masked=masked, tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
-            print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  exit {r['exit']}"
+            print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  silence {r['longest_silence']}s  exit {r['exit']}"
                   f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"
                   f"{'  ERRORS: ' + '; '.join(r['errors']) if r['errors'] else ''}", flush=True)
         print(f"\n{name}: {args.tries} tries\n  {'check':22s} passes  gated")
@@ -422,13 +451,7 @@ def main():
         print()
     print(f"logs and results: {out}")
     if args.gate:
-        path = pathlib.Path(args.thresholds)
-        fails = gate_failures(specs, tasks, json.loads(path.read_text()), args.tries) if path.is_file() else [f"no thresholds file at {path}"]
-        for f in fails:
-            print(f"GATE FAIL  {f}")
-        if fails:
-            sys.exit(1)
-        print("GATE PASS")
+        gate(specs, tasks, args.tries, args.thresholds)
 
 
 if __name__ == "__main__":
