@@ -98,6 +98,7 @@ const GIT_VALUES = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace
 const FIND_FILTER =
   /^-(i?name|i?path|i?wholename|i?regex|type|xtype|newer\w*|[acm]time|[acm]min|size|empty|user|group|perm|maxdepth|mindepth|prune|links|inum|samefile)$/
 const MAX_DEPTH = 6
+const TOO_DEEP = "Runs commands nested too deeply to check"
 const DISK = /^(mkfs(\..+)?|mke2fs|mkswap|wipefs|fdisk|sfdisk|cfdisk|parted|sgdisk)$/
 
 // Files that run code by themselves, later and without anyone asking: a git hook at the next commit, a shell start
@@ -169,7 +170,18 @@ const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?
 // unquoted delimiter the substitutions in it (which the shell runs) go to the delimiter word.
 // Where a heredoc starts and ends follows bash (see delimiter and readBody); "<<" inside "${...}",
 // arithmetic or quotes starts none.
-export function parseShell(input: string): Pipeline[] {
+// The pipelines of a command line. `deep` marks a line with spans nested deeper than MAX_NESTING, which is not
+// followed: nothing of it is returned, and the guard asks for all of it.
+export function parseShell(input: string): Pipeline[] & { deep?: true } {
+  try {
+    return parse(input)
+  } catch (error) {
+    if (error instanceof TooDeep) return Object.assign([], { deep: true as const })
+    throw error
+  }
+}
+
+function parse(input: string): Pipeline[] {
   const pipelines: Pipeline[] = []
   let pipeline: Pipeline = []
   let command: Command = []
@@ -448,9 +460,9 @@ function closing(input: string, start: number, level = 0): number {
   return scan(input, start + 1, ")", input[start + 1] === "(" ? "arithmetic" : "command", level)
 }
 
-// spans nested deeper than this count as never closing: the rest of the input then stays inside them, where the
-// check stops at its own depth limit and asks
+// spans nested deeper than this are not followed: the parse stops there and the whole command asks (see parseShell)
 const MAX_NESTING = 500
+class TooDeep extends Error {}
 
 function scan(
   input: string,
@@ -459,7 +471,7 @@ function scan(
   mode: "command" | "arithmetic" | "parameter",
   level: number,
 ): number {
-  if (level > MAX_NESTING) return input.length
+  if (level > MAX_NESTING) throw new TooDeep()
   const inner = level + 1
   // heredocs started on the current line: their bodies follow it
   const pending: Delimiter[] = []
@@ -1150,7 +1162,7 @@ function checkInstall(words: Command, ctx: GuardContext): string | undefined {
 }
 
 function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | undefined {
-  if (depth > MAX_DEPTH) return "Runs commands nested too deeply to check"
+  if (depth > MAX_DEPTH) return TOO_DEEP
   // what runs inside $(...), `...` and <(...) runs too, in redirect targets as well
   for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
     for (const sub of word.subs ?? []) {
@@ -1233,7 +1245,9 @@ export function checkShellCommand(
   substituted = false,
 ): string | undefined {
   let ctx = context
-  for (const pipeline of parseShell(input)) {
+  const pipelines = parseShell(input)
+  if (pipelines.deep) return TOO_DEEP
+  for (const pipeline of pipelines) {
     let downloaded = false
     const heads = pipeline.map((command) => name(unwrap(command).words[0]))
     for (const [index, command] of pipeline.entries()) {

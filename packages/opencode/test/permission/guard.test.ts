@@ -956,3 +956,32 @@ describe("a parenthesis in quotes or a heredoc body does not end a substitution"
     ])
   })
 })
+
+// 7 Dec: spans nested more than 500 deep are not followed. Reaching that bound anywhere ("${...}", "$(...)",
+// arithmetic, quotes) asks for the whole command: "${" used to stop there and let the rest run.
+describe("a nesting too deep to follow asks for the whole command", () => {
+  const DEEP = "Runs commands nested too deeply to check"
+  const nest = (open: string, close: string, levels = 502) => open.repeat(levels) + "a" + close.repeat(levels)
+
+  test.each([
+    ["${x:-${x:-...}}", "echo " + nest("${x:-", "}") + "; rm -rf ~"],
+    ["${x:-...} 2000 levels", "echo " + nest("${x:-", "}", 2000) + "; rm -rf ~"],
+    ['"${x:-${x:-...}}"', 'echo "' + nest("${x:-", "}") + '"; rm -rf ~'],
+    ['"${x:-"${x:-"..."}"}"', "echo " + nest('"${x:-', '}"') + "; rm -rf ~"],
+    ["$(echo $(echo ...))", "echo " + nest("$(echo ", ")") + "; rm -rf ~"],
+    ['"$(echo "$(echo ...)")"', "echo " + nest('"$(echo ', ')"') + "; rm -rf ~"],
+    ["$(( ((...)) ))", "echo $((" + nest("(", ")") + ")); rm -rf ~"],
+    ["(( ((...)) ))", "((" + nest("(", ")") + ")); rm -rf ~"],
+    ["$[ [...] ]", "echo $[" + nest("[", "]") + "]; rm -rf ~"],
+    ["a heredoc delimiter", "cat <<" + nest("${x:-", "}") + " > n.md\nhi\nrm -rf ~"],
+  ])("asks: %s", (_, command) => {
+    expect(asks(command)).toBe(DEEP)
+  })
+
+  test.each([
+    ["${x:-${x:-...}} 100 levels", "echo " + nest("${x:-", "}", 100)],
+    ['"${x:-"${x:-"..."}"}" 100 levels', "echo " + nest('"${x:-', '}"', 100)],
+  ])("keeps running: %s", (_, command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+})
