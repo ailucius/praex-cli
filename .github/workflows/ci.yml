@@ -61,6 +61,12 @@ jobs:
         working-directory: packages/opencode
         run: bun test --timeout 30000 test/cli/help
 
+      # 7 Dec: what the model sees, pinned per setup (a prompt, tool text or message layout change shows up as a
+      # snapshot diff), and the test network guard's own tests (~8 s).
+      - name: CLI model view snapshots and network guard tests
+        working-directory: packages/opencode
+        run: bun test --timeout 30000 test/session/model-view.test.ts test/lib/network-guard.test.ts
+
       # 6 Dec: MCP client tests (~12 s). They were not in CI, so a change that broke two of them passed here.
       # Also the cancel tool and the background commands it stops (~5 s).
       - name: CLI MCP and background work tests
