@@ -68,6 +68,9 @@ type Command = Word[] & { writes?: Word[]; reads?: Word[]; heredocs?: string[] }
 type Pipeline = Command[]
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+// Commands that run what they read as commands: a heredoc fed to one, directly or through a later command of the
+// pipeline, is a script. xargs builds commands from what it reads ("xargs -I{} bash -c {}").
+const RUNNERS = new Set([...SHELLS, "eval", "source", ".", "xargs"])
 const DOWNLOADERS = new Set(["curl", "wget"])
 const WRAPPERS = new Set(["env", "nice", "nohup", "time", "command", "builtin", "exec", "stdbuf", "ionice", "timeout"])
 // wrapper options that take the next word as their value ("env -u NAME", "nice -n 10", "timeout -s KILL")
@@ -914,7 +917,7 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
   // what runs inside $(...), `...` and <(...) runs too, in redirect targets as well
   for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
     for (const sub of word.subs ?? []) {
-      const reason = checkShellCommand(sub, ctx, depth + 1)
+      const reason = checkShellCommand(sub, ctx, depth + 1, true)
       if (reason) return reason
     }
   const { words, sudo } = unwrap(command)
@@ -931,11 +934,6 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
     if (script) {
       if (script.dynamic && !script.subs) return "Runs a command built from a variable"
       const reason = checkShellCommand(script.text, ctx, depth + 1)
-      if (reason) return reason
-    }
-    // "bash <<EOF": the shell runs the heredoc's body as its script
-    for (const body of command.heredocs ?? []) {
-      const reason = checkShellCommand(body, ctx, depth + 1)
       if (reason) return reason
     }
   }
@@ -988,26 +986,35 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
   return checkInstall(words, ctx)
 }
 
-// Returns a one-line reason when a shell command is destructive or hard to undo.
-export function checkShellCommand(input: string, context: GuardContext, depth = 0): string | undefined {
+// Returns a one-line reason when a shell command is destructive or hard to undo. `substituted`: the input is the
+// inside of a command or process substitution, whose output can become a command ("bash -c "$(cat <<EOF ...)"").
+export function checkShellCommand(
+  input: string,
+  context: GuardContext,
+  depth = 0,
+  substituted = false,
+): string | undefined {
   let ctx = context
   for (const pipeline of parseShell(input)) {
     let downloaded = false
-    // heredoc bodies fed into the pipeline so far: "cat <<EOF | bash" runs the body as a script
-    const fed: string[] = []
-    for (const command of pipeline) {
+    const heads = pipeline.map((command) => name(unwrap(command).words[0]))
+    for (const [index, command] of pipeline.entries()) {
       const { words } = unwrap(command)
-      const head = name(words[0])
+      const head = heads[index]!
       if (downloaded && SHELLS.has(head)) return "Runs a script downloaded from the internet"
       if (DOWNLOADERS.has(head)) downloaded = true
       const reason = checkCommand(command, ctx, depth)
       if (reason) return reason
-      if (SHELLS.has(head))
-        for (const body of fed) {
+      // A heredoc body is text ("cat > notes.md <<EOF") unless something may run it: a shell, eval, source or "."
+      // that receives it, a later command of the pipeline that runs what it reads ("cat <<EOF | bash"), or a
+      // substitution around it. Then it gets the checks of bash -c '<body>'. "ssh host bash <<EOF" runs the body on
+      // another machine, outside what this guard models: its receiver is ssh, so the body stays text.
+      const runs = substituted || RUNNERS.has(head) || heads.slice(index + 1).some((later) => RUNNERS.has(later))
+      if (runs)
+        for (const body of command.heredocs ?? []) {
           const reason = checkShellCommand(body, ctx, depth + 1)
           if (reason) return reason
         }
-      fed.push(...(command.heredocs ?? []))
       // "source .venv/bin/activate && pip install -r requirements.txt": later installs land in that environment
       const first = words[1]?.text ?? ""
       if ((head === "source" || head === ".") && /(^|\/)activate(\.(sh|fish|csh))?$/.test(first)) ctx = { ...ctx, venv: true }

@@ -774,3 +774,55 @@ describe("a plan in the data folder keeps running", () => {
     expect(checkWritePaths([file], ctx)).toBe(OUTSIDE(file))
   })
 })
+
+// 7 Dec: a heredoc body is text only while nothing runs it. A body that reaches a shell through a command
+// substitution, a process substitution, eval, source or a later xargs in the pipeline gets the checks of a script.
+describe("a heredoc that reaches a shell another way is checked as a script", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+  const GIT = (file: string) => `Changes git's own files, which can run commands (${file})`
+
+  test.each([
+    ["bash -c \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"", HOME],
+    ['bash -c "$(cat<<"EOF"\nrm -rf ~\nEOF\n)"', HOME],
+    ['sh -c "$(cat <<EOF\necho x > .git/hooks/pre-commit\nEOF\n)"', GIT(".git/hooks/pre-commit")],
+    ["bash <(cat <<'EOF'\nrm -rf ~\nEOF\n)", HOME],
+    ["bash < <(cat <<'EOF'\nrm -rf ~\nEOF\n)", HOME],
+    ["eval \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"", HOME],
+    ["source /dev/stdin <<'EOF'\nrm -rf ~\nEOF", HOME],
+    [". /dev/stdin <<'EOF'\nrm -rf ~\nEOF", HOME],
+    ["echo \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\" | bash", HOME],
+    ["cat <<'EOF' | xargs -I{} bash -c {}\nrm -rf ~\nEOF", HOME],
+    ["cat <<'EOF' | source /dev/stdin\nrm -rf ~\nEOF", HOME],
+    ["xargs -I{} bash -c {} <<'EOF'\nrm -rf ~\nEOF", HOME],
+    ["sudo bash <<EOF\nrm -rf ~\nEOF", "Runs a command as root (sudo)"],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    "cat > notes.md <<'EOF'\nrm -rf ~\nEOF",
+    "x=$(cat <<EOF\nhello world\nEOF\n)",
+    "kubectl apply -f - <<'EOF'\napiVersion: v1\nkind: ConfigMap\nEOF",
+    "python3 - <<'EOF'\nimport os\nprint(os.getcwd())\nEOF",
+    "cat <<'EOF' | grep -c x\nrm -rf ~\nEOF",
+    // ssh runs the body on another machine, outside what the guard checks
+    "ssh host bash <<'EOF'\nrm -rf ~\nEOF",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test("a realistic commit message in a heredoc keeps running", () => {
+    const commit = [
+      "git commit -m \"$(cat <<'EOF'",
+      "fix(guard): don't read a heredoc body as commands (see #12)",
+      "",
+      "A body with a > sign, like a -> b, is text; so is (this).",
+      "",
+      "Co-Authored-By: A Person <a@example.com>",
+      "EOF",
+      ')"',
+    ].join("\n")
+    expect(asks(commit)).toBeUndefined()
+    expect(asks(commit + " && git push")).toBeUndefined()
+  })
+})
