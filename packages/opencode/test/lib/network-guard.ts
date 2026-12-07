@@ -3,7 +3,8 @@ export * as NetworkGuard from "./network-guard"
 // Test-only network guard, installed first thing by test/preload.ts, and by test/lib/network-guard-preload.ts in
 // the CLI processes tests spawn.
 // - Requests to production hosts (praex.ai, *.praex.ai, *.run.app) fail at once with BlockedError: no DNS lookup,
-//   no connection. Point such a test at a local fake server instead (test/lib/llm-server.ts).
+//   no connection. Point such a test at a local fake server instead (test/lib/llm-server.ts). Each refusal is also
+//   logged as "refused <host>", because code under test often catches the error and carries on silently.
 // - Every other non-local host is logged, once per host, so a later deny-all can be sized.
 // Matching is on the parsed hostname only, never on a substring of the whole URL.
 import fs from "fs"
@@ -62,21 +63,28 @@ export async function install(options: { log?: string }) {
 // Without a log, blocked hosts are still refused and nothing is logged.
 export function create(options: { log?: string }) {
   const seen = new Set<string>()
+  const record = (line: string) => {
+    if (!options.log || seen.has(line)) return
+    seen.add(line)
+    fs.mkdirSync(path.dirname(options.log), { recursive: true })
+    fs.appendFileSync(options.log, line + "\n")
+  }
   return {
-    // Returns the error for a blocked host; logs any other non-local host the first time this process sees it.
+    // Returns the error for a blocked host and logs it as "refused <host>", since the caller may catch the error
+    // silently; logs any other non-local host as "<host>". Each line once per process.
     check(kind: string, input: unknown) {
       const name = host(input)
       if (!name || local(name)) return undefined
       const matched = rule(name)
-      if (matched) return new BlockedError(kind, name, matched)
-      if (!options.log || seen.has(name)) return undefined
-      seen.add(name)
-      fs.mkdirSync(path.dirname(options.log), { recursive: true })
-      fs.appendFileSync(options.log, name + "\n")
+      if (matched) {
+        record("refused " + name)
+        return new BlockedError(kind, name, matched)
+      }
+      record(name)
       return undefined
     },
-    // Moves a non-empty log to target, one line per host (children append to the same log), and returns target;
-    // returns undefined when no host was logged.
+    // Moves a non-empty log to target, one line per host or refusal (children append to the same log), and returns
+    // target; returns undefined when nothing was logged.
     finish(target: string) {
       if (!options.log || !fs.existsSync(options.log)) return undefined
       const hosts = new Set(fs.readFileSync(options.log, "utf8").split("\n").filter(Boolean))

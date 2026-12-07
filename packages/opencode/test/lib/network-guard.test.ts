@@ -137,7 +137,7 @@ describe("matching", () => {
 })
 
 describe("logging", () => {
-  test("logs other non-loopback hosts once each and never calls fetch for a blocked host", async () => {
+  test("logs other non-loopback hosts and refused hosts once each, and never calls fetch for a blocked host", async () => {
     await using tmp = await tmpdir()
     const log = path.join(tmp.path, "data", "network-hosts.txt")
     const guard = NetworkGuard.create({ log })
@@ -161,9 +161,12 @@ describe("logging", () => {
     await guarded("http://[::]:4096/")
     await expect(guarded("https://praex.ai/x")).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
     await expect(guarded(gateway)).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
+    await expect(guarded("https://PRAEX.ai/again")).rejects.toBeInstanceOf(NetworkGuard.BlockedError)
 
     expect(calls).toHaveLength(8)
-    expect(await Bun.file(log).text()).toBe("example.com\nexample.org\n")
+    expect(await Bun.file(log).text()).toBe(
+      "example.com\nexample.org\nrefused praex.ai\nrefused praex-gateway-000000000000.us-central1.run.app\n",
+    )
     expect(guarded.preconnect).toBe(original.preconnect)
   })
 
@@ -180,6 +183,17 @@ describe("logging", () => {
     expect(guard.finish(target)).toBe(target)
     expect(await fs.readFile(target, "utf8")).toBe("example.net\n")
     expect(await Bun.file(log).exists()).toBe(false)
+  })
+
+  test("finish keeps a log that holds only refusals, so a silently caught refusal still shows", async () => {
+    await using tmp = await tmpdir()
+    const log = path.join(tmp.path, "network-hosts.txt")
+    const target = path.join(tmp.path, "network-hosts-kept.txt")
+    const guard = NetworkGuard.create({ log })
+
+    expect(guard.check("fetch", "https://praex.ai/models/api.json")).toBeInstanceOf(NetworkGuard.BlockedError)
+    expect(guard.finish(target)).toBe(target)
+    expect(await fs.readFile(target, "utf8")).toBe("refused praex.ai\n")
   })
 
   test("finish keeps one line per host when several processes appended the same host", async () => {
@@ -209,7 +223,7 @@ describe("logging", () => {
     expect(socket).toBeInstanceOf(FakeWebSocket)
     expect(socket.url).toBe("wss://socket.example.com/")
     expect(Socket.OPEN).toBe(1)
-    expect(await Bun.file(log).text()).toBe("socket.example.com\n")
+    expect(await Bun.file(log).text()).toBe("refused praex.ai\nsocket.example.com\n")
   })
 })
 
@@ -235,13 +249,14 @@ describe("spawned processes", () => {
     expect(result.code).toBe(0)
   })
 
-  test("other hosts a child reaches go into the log named by the parent", async () => {
+  test("other hosts a child reaches, and hosts it was refused, go into the log named by the parent", async () => {
     await using tmp = await tmpdir()
     const log = path.join(tmp.path, "network-hosts.txt")
     // "abort" cancels the request before it starts, so the host only reaches the guard's log.
     await child(["https://child.example.invalid/x", "abort"], { [NetworkGuard.logEnv]: log })
     await child(["http://0.0.0.0:1/", "abort"], { [NetworkGuard.logEnv]: log })
-    expect(await Bun.file(log).text()).toBe("child.example.invalid\n")
+    await child(["https://praex.ai/x"], { [NetworkGuard.logEnv]: log })
+    expect(await Bun.file(log).text()).toBe("child.example.invalid\nrefused praex.ai\n")
   })
 
   // Every CLI spawn builds its argv with NetworkGuard.bunArgs, so a builder that drops the guard fails here.

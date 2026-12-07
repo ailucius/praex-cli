@@ -7,29 +7,41 @@
 // sits, a sampling or token setting). Accept it with `bun test test/session/model-view.test.ts -u` only when the
 // change is intended, and say in the commit message what the model sees differently.
 //
-// The session: production layers (SessionPrompt.defaultLayer) on a temp git project, provider `test` pointed at the
-// fake LLM server (test/lib/llm-server.ts) on loopback.
+// The session: production layers (SessionPrompt.defaultLayer) on a temp git project, the model served by the fake
+// LLM server (test/lib/llm-server.ts) on loopback.
 //   turn 1  user message; the model calls `read` on note.txt and gets the file back
 //   turn 2  the model replies with text
 //   turn 3  a second user message; the model replies
 // The three requests compared are (1) the first one after the first user message, (2) the one that carries the tool
 // result, (3) the first one after the second user message. Session title requests are left out.
 //
-// Prompt families: the system prompt file is picked by model id (src/session/system.ts provider()). `faber-test`
-// matches isPraexModel and gets prompt/praex.txt, as Velox, Faber and Lucia do; `test-model` gets prompt/default.txt.
-// The praex-cloud provider itself is not used (its config hook fetches the gateway's model list), so this test does
-// not pin what it adds: the websearch tool (on for provider ids that start with "praex"), the "praex-cloud/<id>"
-// model line, and its models' own settings (output limit, thinking variants, image input).
+// Three setups. The system prompt file is picked by model id (src/session/system.ts provider()).
+//   test/faber-test          provider `test` (test/lib/test-provider.ts); the id matches isPraexModel, so it gets
+//                            prompt/praex.txt, as Velox, Faber and Lucia do
+//   test/test-model          provider `test`; prompt/default.txt
+//   praex-cloud/velox-ii-baked  our hosted models' own view: the real praex-cloud provider (src/plugin/praex-cloud.ts),
+//                            signed in with a test token through OPENCODE_AUTH_CONTENT and aimed at the fake server
+//                            through PRAEX_GATEWAY_URL (loopback http is accepted only from that variable; a project
+//                            config's baseURL is replaced by the trusted gateway). This adds the websearch tool, the
+//                            "praex-cloud/velox-ii-baked" model line and the model's own output limit. The fake server
+//                            has no /v1/models, so the lineup is the built-in BAKED_LINEUP, which lists no thinking
+//                            levels: no thinking variant or reasoning setting is in these requests.
 //
 // Fixed inputs, so the snapshots do not depend on the machine: the project holds a one-line AGENTS.md and note.txt,
 // and the config pins `shell: "bash"` (the bash tool description names the shell, which otherwise follows $SHELL).
-// The tool list also follows runtime flags (OPENCODE_CLIENT, OPENCODE_ENABLE_*, OPENCODE_EXPERIMENTAL_*): run with
-// none of them set, as CI does.
+// The runtime flags that change the tool list, the system text, the request options or the request path are set to
+// their defaults for this file (FLAGS below) and restored after it, so the runner's environment does not leak in.
+// Flags read once at import (OPENCODE_CONFIG and OPENCODE_CONFIG_CONTENT in packages/core/src/flag/flag.ts) can not
+// be set here; CI leaves them unset.
 //
 // Normalized in the snapshots only, each an exact known value replaced everywhere it occurs, nothing else masked:
-//   <project>   the temp project folder (realpath), e.g. in the env block and the read tool's path
 //   <home>      the test home folder (OPENCODE_TEST_HOME from test/preload.ts); not in the requests today
+//   <project>   the temp project folder (realpath), e.g. in the env block and the read tool's path
+//   <tmp>       os.tmpdir() where the CLI's own temp folder (Global.Path.tmp, "<tmp>/praex") is named, in the bash
+//               tool description; applied after <home> and <project>. Only that exact path: a bare os.tmpdir() is
+//               "/tmp" on Linux, and the Praex prompt's own example "/tmp/app.log" must stay as written
 //   <date>      "Today's date: <date>", new Date().toDateString() at the start and at the end of the session
+//   <year>      "The current year is <year>." in the websearch tool description, at the start and at the end
 //   <platform>  "Platform: <platform>" in the env block and "OS: <platform>, Shell:" in the bash tool description
 //   <version>   the CLI version in its "praex/<version>" form (InstallationVersion is "local" under bun test); today it
 //               is sent only in the User-Agent header, never in a request body
@@ -37,7 +49,8 @@
 // The three properties compare the request bodies as received, with no normalization: each body part is compared as
 // JSON.stringify of the parsed body, which keeps every string and the key order exactly (only the wire's JSON
 // spelling, such as whitespace and escapes, is not compared; the server decodes it before the model reads anything).
-import { beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Global } from "@opencode-ai/core/global"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -45,6 +58,7 @@ import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { Effect, Layer } from "effect"
 import * as TestConsole from "effect/testing/TestConsole"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Session } from "@/session/session"
 import { SessionPrompt } from "../../src/session/prompt"
@@ -64,6 +78,65 @@ type View = {
   replace: [string, string][]
 }
 
+type Family = {
+  title: string
+  providerID: "test" | "praex-cloud"
+  modelID: string
+  prompt: "praex" | "default"
+  file: string
+}
+
+// Runtime flags that change what this file pins, at their defaults (undefined = unset), for the whole file. Read
+// when the layers are built (src/effect/runtime-flags.ts), or on use (Flag getters in packages/core/src/flag/flag.ts).
+const FLAGS: Record<string, string | undefined> = {
+  // the tool list (src/tool/registry.ts, task.ts, shell.ts, skill.ts)
+  OPENCODE_CLIENT: "cli", // question and plan tools
+  OPENCODE_ENABLE_QUESTION_TOOL: "false",
+  OPENCODE_EXPERIMENTAL: "false", // turns on the EXA, LSP tool and references flags
+  OPENCODE_ENABLE_EXA: "false", // websearch for every provider
+  OPENCODE_EXPERIMENTAL_EXA: "false",
+  OPENCODE_ENABLE_PARALLEL: "false",
+  OPENCODE_EXPERIMENTAL_PARALLEL: "false",
+  OPENCODE_EXPERIMENTAL_LSP_TOOL: "false",
+  OPENCODE_EXPERIMENTAL_PLAN_MODE: "true", // plan tool
+  OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS: "true", // task tool description and schema
+  OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS: undefined, // bash tool description (2 minutes when unset)
+  OPENCODE_DISABLE_EXTERNAL_SKILLS: "false", // skills the skill tool lists
+  OPENCODE_DISABLE_CLAUDE_CODE: "false",
+  OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "false",
+  OPENCODE_PERMISSION: undefined, // a deny rule takes a tool out
+  OPENCODE_CONFIG_DIR: undefined, // extra config: tools, permissions, instructions
+  OPENCODE_DISABLE_PROJECT_CONFIG: undefined, // would drop this file's opencode.json
+  // the system text, the request options and the request path
+  OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "false",
+  OPENCODE_EXPERIMENTAL_REFERENCES: "false",
+  OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: undefined, // max_tokens
+  OPENCODE_EXPERIMENTAL_NATIVE_LLM: "false",
+  OPENCODE_EXPERIMENTAL_WEBSOCKETS: "false",
+  OPENCODE_PURE: "false", // praex-cloud is a built-in plugin
+  OPENCODE_DISABLE_DEFAULT_PLUGINS: "false",
+  OPENCODE_CONFIG: undefined, // praex-cloud's trustedGateway() reads it on each call
+}
+
+// Sets each variable (undefined deletes it) and returns a function that puts the previous values back.
+function setEnv(values: Record<string, string | undefined>) {
+  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]))
+  const apply = (next: Record<string, string | undefined>) => {
+    for (const [key, value] of Object.entries(next)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  apply(values)
+  return () => apply(previous)
+}
+
+let restoreFlags = () => {}
+beforeAll(() => {
+  restoreFlags = setEnv(FLAGS)
+})
+afterAll(() => restoreFlags())
+
 // The layers of test/session/structured-output-integration.test.ts plus the fake server; TestConsole as testEffect's
 // live tests use it (beforeAll runs the session once per family, so this file builds the runtime itself).
 const env = Layer.mergeAll(TestLLMServer.layer, SessionPrompt.defaultLayer, Session.defaultLayer).pipe(
@@ -71,24 +144,45 @@ const env = Layer.mergeAll(TestLLMServer.layer, SessionPrompt.defaultLayer, Sess
   Layer.provideMerge(TestConsole.layer),
 )
 
-const scripted = (modelID: string) =>
+// praex-cloud signed in with a test token (Auth reads OPENCODE_AUTH_CONTENT on every lookup) and its gateway on the
+// fake server, from before the project exists until the session is over.
+const hostedGateway = (url: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      setEnv({
+        PRAEX_GATEWAY_URL: url,
+        OPENCODE_AUTH_CONTENT: JSON.stringify({
+          "praex-cloud": {
+            type: "oauth",
+            refresh: "test-refresh",
+            access: "test-access",
+            expires: Date.now() + 86_400_000,
+          },
+        }),
+      }),
+    ),
+    (restore) => Effect.sync(restore),
+  )
+
+const scripted = (family: Family) =>
   Effect.gen(function* () {
     const { directory } = yield* TestInstance
     const llm = yield* TestLLMServer
+    // praex-cloud comes from its built-in plugin, so its project config names no provider.
+    const config =
+      family.providerID === "test" ? testProviderConfig(llm.url, family.modelID) : { formatter: false, lsp: false }
     yield* Effect.promise(() =>
       Promise.all([
-        fs.writeFile(
-          path.join(directory, "opencode.json"),
-          JSON.stringify({ ...testProviderConfig(llm.url, modelID), shell: "bash" }),
-        ),
+        fs.writeFile(path.join(directory, "opencode.json"), JSON.stringify({ ...config, shell: "bash" })),
         fs.writeFile(path.join(directory, "AGENTS.md"), "Keep answers short.\n"),
         fs.writeFile(path.join(directory, "note.txt"), "hello from the note\n"),
       ]),
     )
     const prompt = yield* SessionPrompt.Service
     const sessions = yield* Session.Service
-    const model = { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make(modelID) }
+    const model = { providerID: ProviderV2.ID.make(family.providerID), modelID: ModelV2.ID.make(family.modelID) }
     const dates = [new Date().toDateString()]
+    const years = [new Date().getFullYear()]
 
     const chat = yield* sessions.create({})
     yield* llm.tool("read", { filePath: path.join(directory, "note.txt") })
@@ -107,6 +201,7 @@ const scripted = (modelID: string) =>
       parts: [{ type: "text", text: "Thanks." }],
     })
     dates.push(new Date().toDateString())
+    years.push(new Date().getFullYear())
 
     const messages = yield* sessions.messages({ sessionID: chat.id })
     const ids = [chat.id, ...messages.flatMap((message) => [message.info.id, ...message.parts.map((part) => part.id)])]
@@ -114,7 +209,12 @@ const scripted = (modelID: string) =>
     const replace: [string, string][] = [
       ...(home ? [[home, "<home>"] as [string, string]] : []),
       [directory, "<project>"],
+      [Global.Path.tmp, Global.Path.tmp.replace(os.tmpdir(), "<tmp>")],
       ...[...new Set(dates)].map((date): [string, string] => [`Today's date: ${date}`, "Today's date: <date>"]),
+      ...[...new Set(years)].map((year): [string, string] => [
+        `The current year is ${year}.`,
+        "The current year is <year>.",
+      ]),
       [`Platform: ${process.platform}`, "Platform: <platform>"],
       [`OS: ${process.platform}, Shell:`, "OS: <platform>, Shell:"],
       [`praex/${InstallationVersion}`, "praex/<version>"],
@@ -130,9 +230,13 @@ const scripted = (modelID: string) =>
     } satisfies View
   })
 
-function capture(modelID: string) {
+function capture(family: Family) {
   return Effect.runPromise(
-    scripted(modelID).pipe(withTmpdirInstance({ git: true }), Effect.scoped, Effect.provide(env)),
+    Effect.gen(function* () {
+      const llm = yield* TestLLMServer
+      if (family.providerID === "praex-cloud") yield* hostedGateway(llm.url)
+      return yield* scripted(family).pipe(withTmpdirInstance({ git: true }))
+    }).pipe(Effect.scoped, Effect.provide(env)),
   )
 }
 
@@ -218,17 +322,36 @@ function difference(where: string, expected: string, received: string) {
   return [{ where, at, expected: window(expected), received: window(received) }]
 }
 
-const families = [
-  { modelID: "faber-test", prompt: "praex", file: PROMPT_PRAEX },
-  { modelID: "test-model", prompt: "default", file: PROMPT_DEFAULT },
+const families: Family[] = [
+  {
+    title: "faber-test (praex prompt)",
+    providerID: "test",
+    modelID: "faber-test",
+    prompt: "praex",
+    file: PROMPT_PRAEX,
+  },
+  {
+    title: "test-model (default prompt)",
+    providerID: "test",
+    modelID: "test-model",
+    prompt: "default",
+    file: PROMPT_DEFAULT,
+  },
+  {
+    title: "praex-cloud/velox-ii-baked (praex prompt, hosted provider)",
+    providerID: "praex-cloud",
+    modelID: "velox-ii-baked",
+    prompt: "praex",
+    file: PROMPT_PRAEX,
+  },
 ]
 
 for (const family of families) {
-  describe(`model view: ${family.modelID} (${family.prompt} prompt)`, () => {
+  describe(`model view: ${family.title}`, () => {
     let view: View
 
     beforeAll(async () => {
-      view = await capture(family.modelID)
+      view = await capture(family)
     }, 60_000)
 
     test("the scripted session made three requests and the read result reached the model", () => {

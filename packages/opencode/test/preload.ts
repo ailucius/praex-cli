@@ -20,8 +20,10 @@ afterAll(async () => {
   await AppRuntime.dispose()
 
   // The data folder is removed below, so a non-empty host log is moved next to it before the path is printed.
+  // Lines read "<host>" (reached, not blocked) or "refused <host>" (a production host the guard refused; the guard's
+  // own tests refuse some on purpose).
   const hosts = guard.finish(path.join(os.tmpdir(), "opencode-test-network-hosts-" + process.pid + ".txt"))
-  if (hosts) console.log(`network guard: non-local hosts reached by this run (logged, not blocked): ${hosts}`)
+  if (hosts) console.log(`network guard: non-local hosts reached or refused in this run: ${hosts}`)
 
   const busy = (error: unknown) =>
     typeof error === "object" && error !== null && "code" in error && error.code === "EBUSY"
@@ -46,6 +48,13 @@ process.env["XDG_CACHE_HOME"] = path.join(dir, "cache")
 process.env["XDG_CONFIG_HOME"] = path.join(dir, "config")
 process.env["XDG_STATE_HOME"] = path.join(dir, "state")
 process.env["OPENCODE_MODELS_PATH"] = path.join(import.meta.dir, "tool", "fixtures", "models-api.json")
+// The catalogue comes from the fixture above; without this every ModelsDev layer also starts a background refresh
+// from the network. A test of the refresh itself turns the flag off for itself.
+process.env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
+// The praex-cloud plugin fetches its model lineup from the Praex gateway at config time and quietly falls back to
+// the built-in lineup on failure. This points it at the discard port, refused at once, so no test reaches the real
+// gateway. A test that needs the default gateway URL deletes this for itself and restores it after.
+process.env["PRAEX_GATEWAY_URL"] = "http://127.0.0.1:9/v1"
 process.env["OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"] = "true"
 process.env["OPENCODE_EXPERIMENTAL_WORKSPACES"] = "true"
 // 29 Nov: the suite runs like CI with --trust-workspace, so fixtures that put plugins, MCP servers or permission

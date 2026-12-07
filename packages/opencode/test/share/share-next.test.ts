@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -23,7 +23,7 @@ import { testEffect } from "../lib/effect"
 const env = LayerNode.buildLayer(CrossSpawnSpawner.node)
 const it = testEffect(env)
 
-const GATEWAY = "https://praex-gateway-384599766402.us-central1.run.app/v1"
+const GATEWAY = "http://127.0.0.1:9/v1" // discard port: refused instantly, never answers
 
 const json = (req: Parameters<typeof HttpClientResponse.fromWeb>[0], body: unknown, status = 200) =>
   HttpClientResponse.fromWeb(
@@ -116,6 +116,18 @@ const conversation = Effect.fn("Test.conversation")(function* (title = "Fix the 
   } as unknown as SessionV1.Part)
   yield* session.updatePart({ id: PartID.ascending(), sessionID: info.id, messageID: reply, type: "text", text: "The token expired." })
   return info
+})
+
+// Shares go to the gateway the praex-cloud provider uses, set here through PRAEX_GATEWAY_URL. With the default
+// (production) gateway the plugin's lineup fetch would try to reach it; the discard port refuses at once. The share
+// requests themselves go to the fake HTTP client above. praex-cloud.test.ts covers the default gateway URL.
+const presetGateway = process.env.PRAEX_GATEWAY_URL
+beforeAll(() => {
+  process.env.PRAEX_GATEWAY_URL = GATEWAY
+})
+afterAll(() => {
+  if (presetGateway === undefined) delete process.env.PRAEX_GATEWAY_URL
+  else process.env.PRAEX_GATEWAY_URL = presetGateway
 })
 
 beforeEach(async () => {

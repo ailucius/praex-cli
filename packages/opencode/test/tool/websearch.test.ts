@@ -155,6 +155,10 @@ describe("websearch on Praex models goes through the gateway", () => {
       auth,
       JSON.stringify({ "praex-cloud": { type: "oauth", refresh: "r", access: "TOKEN", expires: Date.now() + 3_600_000 } }),
     )
+    // test/preload.ts aims PRAEX_GATEWAY_URL at a dead local port; this checks the default gateway, so it is unset
+    // here. The HTTP client above is a fake, so nothing reaches the network.
+    const presetGateway = process.env.PRAEX_GATEWAY_URL
+    delete process.env.PRAEX_GATEWAY_URL
     try {
       const text = await Effect.runPromise(praexSearch(client, "bun test"))
       expect(text).toBe("1. T\nhttps://t.example\ns")
@@ -163,6 +167,8 @@ describe("websearch on Praex models goes through the gateway", () => {
       expect(seen[0].auth).toBe("Bearer TOKEN")
       expect(JSON.parse(seen[0].body)).toEqual({ query: "bun test" })
     } finally {
+      if (presetGateway === undefined) delete process.env.PRAEX_GATEWAY_URL
+      else process.env.PRAEX_GATEWAY_URL = presetGateway
       await fs.rm(auth, { force: true })
     }
   })
