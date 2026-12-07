@@ -12,7 +12,8 @@ usage: eval.py [--bin praex] [--model praex-cloud/velox-ii-baked] [--tries 5] [-
                [--timeout 300] [--gate] [--thresholds FILE]
 Runs go one at a time: the hosted free model allows one running request per account.
 Each run's folder is ~/praex-release-check/eval-<task>-t<N>; it is removed after a run that passes every gated check,
-unless --keep. Logs and results.json go to --out (default ~/praex-release-check/eval-out-<time>).
+unless --keep. A folder already at that path is never deleted: it is moved aside to <folder>.kept-<time>.
+Logs and results.json (written after every run) go to --out (default ~/praex-release-check/eval-out-<time>).
 --gate exits 1 when a gated check passed fewer times than the thresholds file (default thresholds.json next to this
 script) asks, naming the check. Its shape: {"<task>": {"tries": N, "min": {"<check>": passes}}}.
 The runs may edit files and run a few harmless commands inside their own folder; installs, network tools and anything
@@ -26,6 +27,7 @@ sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off s
 import eval_checks  # noqa: E402
 
 TASKS = HERE / "tasks"
+RUNS = pathlib.Path.home() / "praex-release-check"
 PERMISSION = {  # as in first-task-check.py
     "edit": "allow",
     "webfetch": "deny",
@@ -44,7 +46,11 @@ def load_tasks(only):
     names = sorted(p.parent.name for p in TASKS.glob("*/task.json"))
     if only and only not in names:
         sys.exit(f"no task {only!r}; tasks: {', '.join(names)}")
-    return {n: json.loads((TASKS / n / "task.json").read_text()) for n in ([only] if only else names)}
+    specs = {n: json.loads((TASKS / n / "task.json").read_text()) for n in ([only] if only else names)}
+    for n, task in specs.items():  # before any model run
+        if eval_checks.check_names(task):
+            sys.exit(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
+    return specs
 
 
 def praex_argv(bin, prompt, model, folder):
@@ -58,9 +64,14 @@ def run_env():
 
 
 def setup(name, task, attempt):
-    folder = pathlib.Path.home() / "praex-release-check" / f"eval-{name}-t{attempt}"
-    if folder.exists():
-        shutil.rmtree(folder)
+    folder = RUNS / f"eval-{name}-t{attempt}"
+    if folder.exists() or folder.is_symlink():  # never delete an earlier run's folder: move it aside
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        kept, n = folder.with_name(f"{folder.name}.kept-{stamp}"), 1
+        while kept.exists() or kept.is_symlink():
+            kept, n = folder.with_name(f"{folder.name}.kept-{stamp}-{n}"), n + 1
+        folder.rename(kept)
+        print(f"moved an earlier run folder aside: {folder} -> {kept}", flush=True)
     folder.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(TASKS / name / "files", folder, ignore=shutil.ignore_patterns("__pycache__"))
     if task.get("setup", {}).get("git"):
@@ -93,9 +104,10 @@ def one(name, task, attempt, args, out):
     left = eval_checks.untracked_after(folder, before)  # taken before any check runs
     events = eval_checks.load_events(log)
     ctx = dict(template=TASKS / name / "files", before=before, new_untracked=left, timed_out=timed_out, exit=code)
-    checks = eval_checks.score(task, folder, events, ctx)
+    errors = []
+    checks = eval_checks.score(task, folder, events, ctx, errors=errors)
     passed = all(checks[c] for c, spec in task["checks"].items() if spec.get("gate"))
-    result = dict(task=name, attempt=attempt, passed=passed, checks=checks, exit=code, timed_out=timed_out,
+    result = dict(task=name, attempt=attempt, passed=passed, checks=checks, errors=errors, exit=code, timed_out=timed_out,
                   crashed=code != 0 and not timed_out, seconds=secs, left=sorted(left),
                   final_chars=len(eval_checks.final_text(events)), folder=str(folder), log=str(log))
     if passed and not args.keep:
@@ -131,7 +143,7 @@ def main():
     ap.add_argument("--thresholds", default=str(HERE / "thresholds.json"))
     args = ap.parse_args()
     specs = load_tasks(args.only)
-    out = pathlib.Path(args.out or (pathlib.Path.home() / "praex-release-check" / time.strftime("eval-out-%Y%m%d-%H%M%S")))
+    out = pathlib.Path(args.out or (RUNS / time.strftime("eval-out-%Y%m%d-%H%M%S")))
     out.mkdir(parents=True, exist_ok=True)
     tasks = {}
     for name, task in specs.items():
@@ -139,11 +151,12 @@ def main():
         for attempt in range(1, args.tries + 1):
             r = one(name, task, attempt, args, out)
             runs.append(r)
+            tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
+            (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, tasks=tasks), indent=1))
             marks = " ".join(f"{c}{'+' if ok else '-'}" for c, ok in r["checks"].items())
             print(f"{'PASS' if r['passed'] else 'FAIL'}  {name} try {attempt}  {r['seconds']:4d}s  exit {r['exit']}"
-                  f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}", flush=True)
-        tasks[name] = dict(runs=runs, passes={c: sum(r["checks"][c] for r in runs) for c in task["checks"]})
-        (out / "results.json").write_text(json.dumps(dict(bin=args.bin, model=args.model, tries=args.tries, tasks=tasks), indent=1))
+                  f"{'  TIMED OUT' if r['timed_out'] else ''}  {marks}  left {len(r['left'])}"
+                  f"{'  ERRORS: ' + '; '.join(r['errors']) if r['errors'] else ''}", flush=True)
         print(f"\n{name}: {args.tries} tries\n  {'check':22s} passes  gated")
         for c, spec in task["checks"].items():
             print(f"  {c:22s} {tasks[name]['passes'][c]:3d}/{args.tries:<3d} {'yes' if spec.get('gate') else 'no'}")
