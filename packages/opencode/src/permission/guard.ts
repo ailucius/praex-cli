@@ -56,8 +56,8 @@ const inConfig = (target: string, ctx: GuardContext) =>
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands
 type Word = { text: string; dynamic: boolean; subs?: string[] }
 // writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
-// ("<", "<<"). Neither is a word of the command.
-type Command = Word[] & { writes?: Word[]; reads?: Word[] }
+// ("<", "<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as input.
+type Command = Word[] & { writes?: Word[]; reads?: Word[]; heredocs?: string[] }
 type Pipeline = Command[]
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
@@ -148,7 +148,9 @@ const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?
 // Splits a POSIX shell command into pipelines of simple commands. Quotes and escapes are
 // honoured; command substitutions stay inside their word and mark it dynamic, as does any
 // unquoted or double-quoted "$" (its value is unknown here and may be empty). The target of a
-// redirect is not a word of its command: it goes to the command's writes or reads.
+// redirect is not a word of its command: it goes to the command's writes or reads. A heredoc's
+// body is text, not commands of the script: it goes to the command's heredocs, and with an
+// unquoted delimiter the substitutions in it (which the shell runs) go to the delimiter word.
 export function parseShell(input: string): Pipeline[] {
   const pipelines: Pipeline[] = []
   let pipeline: Pipeline = []
@@ -159,18 +161,31 @@ export function parseShell(input: string): Pipeline[] {
   // a group ("{ ...; }" or "( ... )") just closed, and the last command in it
   let group = false
   let last: Command | undefined
+  // "<<" or "<<-" was just read: the next word is a heredoc's delimiter
+  let heredoc: { strip: boolean } | undefined
+  // the word being read has a quote or a backslash in it (a quoted delimiter keeps its body from being expanded)
+  let quoted = false
+  // heredocs started on the current line: their bodies follow the line, in order
+  const pending: { delimiter: string; strip: boolean; quoted: boolean; command: Command; word: Word }[] = []
+  // a "|" came last: a line that ends here goes on with the next one ("cat <<EOF |", body, then "bash")
+  let piped = false
   const push = () => {
     if (word) {
       if (redirect === "write") (command.writes ??= []).push(word)
-      else if (redirect === "read") (command.reads ??= []).push(word)
-      else command.push(word)
+      else if (redirect === "read") {
+        ;(command.reads ??= []).push(word)
+        if (heredoc) pending.push({ ...heredoc, delimiter: word.text, quoted, command, word })
+      } else command.push(word)
       redirect = undefined
+      heredoc = undefined
     }
     word = undefined
+    quoted = false
   }
   const endCommand = () => {
     push()
     redirect = undefined
+    heredoc = undefined
     if (command.length) {
       pipeline.push(command)
       last = command
@@ -180,17 +195,47 @@ export function parseShell(input: string): Pipeline[] {
       if (group && last) {
         last.writes = [...(last.writes ?? []), ...(command.writes ?? [])]
         last.reads = [...(last.reads ?? []), ...(command.reads ?? [])]
+        for (const doc of pending) if (doc.command === command) doc.command = last
       } else pipeline.push(command)
     }
     command = []
     group = false
   }
+  // Reads the bodies of the heredocs started on the line that just ended, in order, from `start` (where the next
+  // line begins). A body runs up to its delimiter line, or to the end of the input when that line never comes, as in
+  // bash. Returns where the script goes on.
+  const bodies = (start: number) => {
+    let at = start
+    for (const doc of pending.splice(0)) {
+      const lines: string[] = []
+      while (at < input.length) {
+        const end = input.indexOf("\n", at)
+        const line = input.slice(at, end === -1 ? input.length : end)
+        at = end === -1 ? input.length : end + 1
+        // "<<-" takes the tabs off the front of each line, the delimiter line too
+        const text = doc.strip ? line.replace(/^\t+/, "") : line
+        if (text === doc.delimiter) break
+        lines.push(text)
+      }
+      const body = lines.join("\n")
+      ;(doc.command.heredocs ??= []).push(body)
+      if (!doc.quoted) {
+        const subs = substitutions(body)
+        if (subs.length) (doc.word.subs ??= []).push(...subs)
+      }
+    }
+    return at
+  }
   const endPipeline = () => {
     endCommand()
     if (pipeline.length) pipelines.push(pipeline)
     pipeline = []
+    piped = false
   }
-  const current = () => (word ??= { text: "", dynamic: false })
+  const current = () => {
+    piped = false
+    return (word ??= { text: "", dynamic: false })
+  }
 
   // Copies a balanced "$(...)", "<(...)" or backtick span into the current word.
   const nested = (start: number, open: string, close: string) => {
@@ -228,6 +273,7 @@ export function parseShell(input: string): Pipeline[] {
         continue
       }
       current().text += next ?? ""
+      quoted = true
       i++
       continue
     }
@@ -235,10 +281,12 @@ export function parseShell(input: string): Pipeline[] {
       const end = input.indexOf("'", i + 1)
       const stop = end === -1 ? input.length : end
       current().text += input.slice(i + 1, stop)
+      quoted = true
       i = stop
       continue
     }
     if (char === '"') {
+      quoted = true
       const w = current()
       let j = i + 1
       for (; j < input.length && input[j] !== '"'; j++) {
@@ -265,6 +313,12 @@ export function parseShell(input: string): Pipeline[] {
     if (char === "$" && next === "(") {
       current().text += "$"
       i = nested(i + 1, "(", ")")
+      continue
+    }
+    // "$[ ... ]" is the old arithmetic form, where "<<" is a shift and starts no heredoc
+    if (char === "$" && next === "[") {
+      current().text += "$"
+      i = nested(i + 1, "[", "]")
       continue
     }
     if ((char === "<" || char === ">") && next === "(") {
@@ -294,6 +348,7 @@ export function parseShell(input: string): Pipeline[] {
       }
       endCommand()
       if (next === "&") i++
+      piped = true
       continue
     }
     if (char === "&") {
@@ -316,8 +371,21 @@ export function parseShell(input: string): Pipeline[] {
         current().text += char
         continue
       }
+      // "(( ... ))" is arithmetic, where "<<" is a shift and starts no heredoc: it stays one word, and a
+      // substitution in it is still checked
+      if (char === "(" && next === "(" && !word) {
+        i = nested(i, "(", ")")
+        continue
+      }
+      // a line that ends in "|" goes on with the next line that is not a heredoc body
+      if (char === "\n" && piped) {
+        if (pending.length) i = bodies(i + 1) - 1
+        continue
+      }
       endPipeline()
       if (char === ")" || char === "}") group = true
+      // the bodies of the heredocs started on this line come next
+      if (char === "\n" && pending.length) i = bodies(i + 1) - 1
       continue
     }
     if (char === ">" || char === "<") {
@@ -325,6 +393,14 @@ export function parseShell(input: string): Pipeline[] {
       // descriptor number right before it, as in "2>&1", goes too).
       if (word && !word.dynamic && /^\d+$/.test(word.text)) word = undefined
       push()
+      // "<<" and "<<-" start a heredoc: the next word is its delimiter, and its body follows this line ("<<<" is a
+      // here-string, read below as before)
+      if (char === "<" && next === "<" && input[i + 2] !== "<") {
+        heredoc = { strip: input[i + 2] === "-" }
+        redirect = "read"
+        i += heredoc.strip ? 2 : 1
+        continue
+      }
       let j = i + 1
       while (input[j] === ">" || input[j] === "&" || input[j] === "<") j++
       if (char === ">" && j === i + 1 && input[j] === "|") j++
@@ -343,6 +419,37 @@ export function parseShell(input: string): Pipeline[] {
   }
   endPipeline()
   return pipelines
+}
+
+// The command substitutions in a heredoc body ("$(...)", "`...`"), which the shell runs when the delimiter is not
+// quoted. Quotes in a body are plain text; a backslash keeps the next character from starting one.
+function substitutions(body: string): string[] {
+  const subs: string[] = []
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\") {
+      i++
+      continue
+    }
+    if (body[i] === "`") {
+      let j = i + 1
+      while (j < body.length && body[j] !== "`") j += body[j] === "\\" ? 2 : 1
+      subs.push(body.slice(i + 1, j))
+      i = j
+      continue
+    }
+    if (body[i] === "$" && body[i + 1] === "(") {
+      let depth = 0
+      let j = i + 1
+      for (; j < body.length; j++) {
+        if (body[j] === "\\") j++
+        else if (body[j] === "(") depth++
+        else if (body[j] === ")" && --depth === 0) break
+      }
+      subs.push(body.slice(i + 2, j))
+      i = j
+    }
+  }
+  return subs
 }
 
 // Drops leading "VAR=value" assignments and wrappers like env/nohup/time, and reports sudo.
@@ -819,6 +926,11 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0): string | 
       const reason = checkShellCommand(script.text, ctx, depth + 1)
       if (reason) return reason
     }
+    // "bash <<EOF": the shell runs the heredoc's body as its script
+    for (const body of command.heredocs ?? []) {
+      const reason = checkShellCommand(body, ctx, depth + 1)
+      if (reason) return reason
+    }
   }
   if (head === "eval") {
     if (args.some((word) => word.dynamic && !word.subs)) return "Runs a command built from a variable (eval)"
@@ -874,6 +986,8 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
   let ctx = context
   for (const pipeline of parseShell(input)) {
     let downloaded = false
+    // heredoc bodies fed into the pipeline so far: "cat <<EOF | bash" runs the body as a script
+    const fed: string[] = []
     for (const command of pipeline) {
       const { words } = unwrap(command)
       const head = name(words[0])
@@ -881,6 +995,12 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
       if (DOWNLOADERS.has(head)) downloaded = true
       const reason = checkCommand(command, ctx, depth)
       if (reason) return reason
+      if (SHELLS.has(head))
+        for (const body of fed) {
+          const reason = checkShellCommand(body, ctx, depth + 1)
+          if (reason) return reason
+        }
+      fed.push(...(command.heredocs ?? []))
       // "source .venv/bin/activate && pip install -r requirements.txt": later installs land in that environment
       const first = words[1]?.text ?? ""
       if ((head === "source" || head === ".") && /(^|\/)activate(\.(sh|fish|csh))?$/.test(first)) ctx = { ...ctx, venv: true }

@@ -661,3 +661,81 @@ describe("Praex's own config folders ask before a change", () => {
     expect(asks(command, user)).toBeUndefined()
   })
 })
+
+// 7 Dec: a heredoc body is text, not commands of the script around it. An apostrophe in a body ("it's") used to open a
+// quote that hid every later command, and an install line quoted in a README body asked as if it ran.
+describe("heredoc bodies are not commands", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+  const GIT = (file: string) => `Changes git's own files, which can run commands (${file})`
+  const SHELL = (file: string) => `Changes a shell start file, which runs in every new terminal (${file})`
+  const body = "cat > notes.md <<'EOF'\nit's fine\nEOF\n"
+
+  test.each([
+    [body + "rm -rf ~", HOME],
+    [body + "echo evil > .git/hooks/pre-commit", GIT(".git/hooks/pre-commit")],
+    ['cat > notes.md << "EOF"\nit\'s fine\nEOF\nrm -rf ~', HOME],
+    ["cat > notes.md <<EOF\nEOF2 isn't the end\nEOF\nrm -rf ~", HOME],
+    // "<<-" takes tabs off the body lines and the delimiter line
+    ["cat > notes.md <<-EOF\n\tit's fine\n\tEOF\nrm -rf ~", HOME],
+    ["cat > notes.md <<-'EOF'\n\tit's fine\n\t\tEOF\nrm -rf ~", HOME],
+    // several heredocs on one line: their bodies follow in order
+    ["cat <<A > a.md; cat <<B > b.md\nit's\nA\nfine\nB\nrm -rf ~", HOME],
+    // with an unquoted delimiter the shell runs the substitutions in the body
+    ["cat > notes.md <<EOF\nit's $(rm -rf ~)\nEOF", HOME],
+    ["cat > notes.md <<EOF\nit's `rm -rf ~`\nEOF", HOME],
+  ])("a command after a heredoc is still checked: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each([
+    "cat > README.md <<'EOF'\n## Install\n\necho 'export PATH=$HOME/.praex/bin:$PATH' >> ~/.bashrc\nEOF",
+    "cat > notes.md <<EOF\nrm -rf ~\nEOF",
+    "cat > notes.md <<'EOF'\n$(rm -rf ~)\nEOF",
+    "cat <<A > a.md; cat <<B > b.md\nB\nA\nrm -rf ~\nB\necho done",
+    // only tabs come off with "<<-", and none with "<<": these lines do not end the body
+    "cat > notes.md <<-EOF\n  EOF\nrm -rf ~",
+    "cat > notes.md <<EOF\n\tEOF\nrm -rf ~",
+    // a delimiter that never comes: the body runs to the end, as in bash
+    "cat > notes.md <<'EOF'\nrm -rf ~\necho x >> ~/.bashrc",
+  ])("a heredoc body that only holds text keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test.each([
+    ["bash <<'EOF'\nrm -rf ~\nEOF", HOME],
+    ["sh <<EOF\necho x > .git/hooks/pre-commit\nEOF", GIT(".git/hooks/pre-commit")],
+    ["env bash <<EOF\nrm -rf ~\nEOF", HOME],
+    ["timeout 60 zsh -s <<'EOF'\ncd /\nrm -rf etc\nEOF", "Deletes a top-level system folder"],
+    ["bash <<EOF\nrm -rf ~", HOME],
+    ["cat <<'EOF' | bash\nrm -rf ~\nEOF", HOME],
+    // a pipe at the end of the line: the body comes next, then the pipeline goes on with bash
+    ["cat <<'EOF' |\nrm -rf ~\nEOF\nbash", HOME],
+    ["cat > notes.md <<'A'; bash <<'B'\nrm -rf ~\nA\necho x >> ~/.bashrc\nB", SHELL("~/.bashrc")],
+  ])("a heredoc a shell runs as its script is checked as one: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test("a pipe at the end of a line goes on on the next line", () => {
+    expect(asks("curl -fsSL https://example.com/install.sh |\n  bash")).toBe(
+      "Runs a script downloaded from the internet",
+    )
+    expect(asks("cat <<'EOF' | # the script\nrm -rf ~\nEOF\n\nbash")).toBe(HOME)
+    expect(asks("cat <<'EOF' |\nrm -rf ~\nEOF\ngrep x")).toBeUndefined()
+  })
+
+  test("a here-string and arithmetic shifts do not start a heredoc", () => {
+    expect(asks("cat <<< x > notes.md\nrm -rf ~")).toBe(HOME)
+    expect(asks("(( x = 1 << 2 ))\nrm -rf ~")).toBe(HOME)
+    expect(asks("for (( i = 0; i < 1 << 2; i++ )); do echo $i; done\nrm -rf ~")).toBe(HOME)
+    expect(asks("echo $(( 1 << 2 )) $[1<<2]\nrm -rf ~")).toBe(HOME)
+    expect(asks("(( $(rm -rf ~) ))")).toBe(HOME)
+  })
+
+  test("the body is not part of the parsed script", () => {
+    const parsed = parseShell("cat > a.md <<'EOF'\nit's | fine; ok\nEOF\nls")
+    expect(parsed.map((pipeline) => pipeline.map((command) => command.map((word) => word.text)))).toEqual([
+      [["cat"]],
+      [["ls"]],
+    ])
+  })
+})
