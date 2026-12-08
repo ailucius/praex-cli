@@ -521,9 +521,11 @@ describe("file HttpApi", () => {
   )
 
   // A path that has already left the location is the escape 400 even when a fault follows outside (a folder the
-  // server may not search, a symlink loop): a logged 500 there would tell that something exists out there. A path
-  // that leaves and comes back inside (a relative link climbing out with .., or an outside link back into the
-  // location) still ends inside, so a missing file there keeps each route's missing answer.
+  // server may not search, a symlink loop): a logged 500 there would tell that something exists out there. So is a
+  // symlink loop that passes outside, wherever the walk gives up on it. A path that leaves and comes back inside (a
+  // relative link climbing out with .., or an outside link back into the location) still ends inside, so a missing
+  // file there keeps each route's missing answer; a loop that never leaves stays the logged 500, even when its link
+  // names the location by an absolute path or climbs out with .. and back.
   test("an outside path that hits a fault outside answers the escape 400 on /file/content and /file", async () => {
     await using outside = await tmpdir({
       init: async (dir) => {
@@ -545,9 +547,18 @@ describe("file HttpApi", () => {
         // Faults outside on locked-link.txt, then climbs back as text: the fault outside decides.
         const climb = ["locked-link.txt", "..", "..", path.basename(dir), "missing.txt"].join(path.sep)
         await fs.symlink(climb, path.join(dir, "climb-link"))
+        // Loops that pass outside: two links (a, b), and three (c1, c2, c3) with two of them inside.
+        await fs.symlink(path.join(outside.path, "b"), path.join(dir, "a"))
+        await fs.symlink(path.join(outside.path, "c2"), path.join(dir, "c1"))
+        await fs.symlink("c1", path.join(dir, "c3"))
+        // Loops that never leave.
+        await fs.symlink(path.join(dir, "abs-self"), path.join(dir, "abs-self"))
+        await fs.symlink(path.join("..", path.basename(dir), "climb-self"), path.join(dir, "climb-self"))
       },
     })
     await fs.symlink(tmp.path, path.join(outside.path, "back-in"))
+    await fs.symlink(path.join(tmp.path, "a"), path.join(outside.path, "b"))
+    await fs.symlink(path.join(tmp.path, "c3"), path.join(outside.path, "c2"))
     // Mode 000 stops neither root nor Windows, so the permission shapes only show a fault elsewhere.
     const permissionsHold = process.platform !== "win32" && process.getuid?.() !== 0
     const shapes = [
@@ -557,6 +568,11 @@ describe("file HttpApi", () => {
       ...(permissionsHold ? ["out/locked/x.txt", "out/locked/missing.txt", "locked-link.txt", "climb-link"] : []),
       "out/loop",
       "loop-link",
+      "a",
+      "out/b",
+      "c1",
+      "c3",
+      "out/c2",
     ]
 
     for (const route of [FilePaths.content, FilePaths.list]) {
@@ -571,6 +587,11 @@ describe("file HttpApi", () => {
         expect(text, `${route} ${requested}`).toBe(escape.text)
         expect(text, `${route} ${requested}`).not.toContain(outside.path)
         expect(output, `${route} ${requested}`).not.toContain("ERROR (#")
+      }
+      for (const requested of ["abs-self", "climb-self"]) {
+        const loop = await requestWithOutput(route, tmp.path, { path: requested })
+        expect(loop.status, `${route} ${requested}`).toBe(500)
+        expect(loop.output, `${route} ${requested}`).toContain(JSON.parse(loop.text).data.ref)
       }
     }
 
