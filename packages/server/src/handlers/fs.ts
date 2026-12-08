@@ -14,16 +14,28 @@ import { response } from "../groups/location"
 // Linux follows at most 40 symlinks on one path; so does the check below.
 const maxLinks = 40
 
-// What one filesystem call says about a path: its result, "missing" when the path does not resolve (ENOENT, or
-// ENOTDIR and ELOOP, which the platform reports as BadResource), or undefined for a fault such as EACCES or EIO.
+// Whether a failed filesystem call says the path names nothing: ENOENT (NotFound), ENOTDIR and ELOOP (BadResource), a
+// NUL byte (BadArgument), or a name too long (ENAMETOOLONG, which the platform reports as Unknown, so it is read from
+// the error's code). Any other failure (EACCES, EIO) is a fault.
+const namesNothing = (error: PlatformError) => {
+  const reason = error.reason
+  if (reason._tag === "NotFound" || reason._tag === "BadResource" || reason._tag === "BadArgument") return true
+  const cause = reason.cause
+  return (
+    reason._tag === "Unknown" &&
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    cause.code === "ENAMETOOLONG"
+  )
+}
+
+// What one filesystem call says about a path: its result, "missing" when the path names nothing, or undefined for a
+// fault such as EACCES or EIO.
 const look = <A>(effect: Effect.Effect<A, PlatformError>) =>
   effect.pipe(
     Effect.map((value) => ({ value })),
-    Effect.catch((error) =>
-      Effect.succeed(
-        error.reason._tag === "NotFound" || error.reason._tag === "BadResource" ? ("missing" as const) : undefined,
-      ),
-    ),
+    Effect.catch((error) => Effect.succeed(namesNothing(error) ? ("missing" as const) : undefined)),
   )
 
 // The parts of a symlink's text after its root. A backslash separates parts only on Windows.

@@ -373,6 +373,27 @@ describe("client mistakes on the /api integration and file routes", () => {
     }
   })
 
+  // A NUL byte or a name too long names no file, like a missing one: the 404, not a logged 500.
+  test("a path with a NUL byte or a name too long answers 404 PathNotFoundError", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const long = "x".repeat(300)
+
+    for (const [route, requested] of [
+      ["/api/fs/read/a%00b", "a\u0000b"],
+      [`/api/fs/read/${long}`, long],
+      ["/api/fs/list?path=a%00b", "a\u0000b"],
+      [`/api/fs/list?path=${long}`, long],
+    ]) {
+      const response = await get(route, tmp.path)
+      expect(response.status, route).toBe(404)
+      expect(await response.json(), route).toEqual({
+        _tag: "PathNotFoundError",
+        path: requested,
+        message: `Path not found: ${requested}`,
+      })
+    }
+  })
+
   // One answer for every path that leads outside, whether its target exists or not, so no answer tells what is
   // out there.
   test("a path outside the location answers 400 InvalidRequestError, by .. or by a symlink", async () => {

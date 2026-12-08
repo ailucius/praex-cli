@@ -33,29 +33,31 @@ const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: 
   return !FSUtil.contains(root, real)
 })
 
-// Whether a path resolves: "missing" when it does not (ENOENT, or ENOTDIR, which the platform reports as BadResource
-// like ELOOP; the walk in listRefusal then finds a loop and treats it as a fault). Any other failure (EACCES, EIO) is
-// a fault, not a missing path, and fails with its error.
-const pathPresence = (target: string): Effect.Effect<"present" | "missing", PlatformError, FSUtil.Service> =>
-  FSUtil.Service.use((fs) => fs.exists(target)).pipe(
-    Effect.map((exists) => (exists ? ("present" as const) : ("missing" as const))),
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing" as const)),
-    Effect.catchReason("PlatformError", "BadResource", () => Effect.succeed("missing" as const)),
-  )
-
 // Linux follows at most 40 symlinks on one path; so does the walk below.
 const maxLinks = 40
 
-// What one filesystem call says about a path: its result, "missing" when the path does not resolve, or undefined
-// for a fault such as EACCES or EIO.
+// Whether a failed filesystem call says the path names nothing: ENOENT (NotFound), ENOTDIR and ELOOP (BadResource), a
+// NUL byte (BadArgument), or a name too long (ENAMETOOLONG, which the platform reports as Unknown, so it is read from
+// the error's code). Any other failure (EACCES, EIO) is a fault.
+const namesNothing = (error: PlatformError) => {
+  const reason = error.reason
+  if (reason._tag === "NotFound" || reason._tag === "BadResource" || reason._tag === "BadArgument") return true
+  const cause = reason.cause
+  return (
+    reason._tag === "Unknown" &&
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    cause.code === "ENAMETOOLONG"
+  )
+}
+
+// What one filesystem call says about a path: its result, "missing" when the path names nothing, or undefined for a
+// fault such as EACCES or EIO.
 const look = <A>(effect: Effect.Effect<A, PlatformError>) =>
   effect.pipe(
     Effect.map((value) => ({ value })),
-    Effect.catch((error) =>
-      Effect.succeed(
-        error.reason._tag === "NotFound" || error.reason._tag === "BadResource" ? ("missing" as const) : undefined,
-      ),
-    ),
+    Effect.catch((error) => Effect.succeed(namesNothing(error) ? ("missing" as const) : undefined)),
   )
 
 // The parts of a symlink's text after its root. A backslash separates parts only on Windows.
@@ -96,6 +98,15 @@ const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<st
     })
   return walk(from, parts)
 }
+
+// Whether a path resolves: "missing" when the existence check says it names nothing (ELOOP counts, and the walk in
+// listRefusal then finds the loop and treats it as a fault). Any other failure (EACCES, EIO) is a fault, not a missing
+// path, and fails with its error.
+const pathPresence = (target: string): Effect.Effect<"present" | "missing", PlatformError, FSUtil.Service> =>
+  FSUtil.Service.use((fs) => fs.exists(target)).pipe(
+    Effect.map((exists) => (exists ? ("present" as const) : ("missing" as const))),
+    Effect.catchIf(namesNothing, () => Effect.succeed("missing" as const)),
+  )
 
 // The client mistake that keeps GET /file from listing a path (the filesystem service dies on each), or
 // undefined when there is none. The path is the one the client sent, relative to the location. Check it the way

@@ -310,6 +310,18 @@ describe("file HttpApi", () => {
     }
   })
 
+  // A NUL byte or a name too long names no folder, like a missing one: the 404, with nothing logged.
+  test("list answers 404 for a path with a NUL byte or a name too long", async () => {
+    await using tmp = await tmpdir({ git: true })
+
+    for (const requested of ["a\u0000b", "x".repeat(300)]) {
+      const { status, text, output } = await requestWithOutput(FilePaths.list, tmp.path, { path: requested })
+      expect(status, requested).toBe(404)
+      expect(JSON.parse(text), requested).toMatchObject({ path: requested, message: `Path not found: ${requested}` })
+      expect(output, requested).not.toMatch(/\bERROR\b/)
+    }
+  })
+
   // A path that leads outside the location answers one 400 whether or not its target exists (live, dangling,
   // chained, or a relative link climbing out with ..), so the answer tells nothing about paths outside. A dangling
   // symlink whose target stays inside is a missing path. A symlink loop is a broken tree on the server, like EIO:
