@@ -10971,6 +10971,10 @@ export type V2FsListErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * PathNotFoundError
+   */
+  404: PathNotFoundError
 }
 
 export type V2FsListError = V2FsListErrors[keyof V2FsListErrors]

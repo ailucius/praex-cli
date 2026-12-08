@@ -205,7 +205,7 @@ describe("session ids in the path", () => {
   })
 })
 
-describe("unknown integrations, attempts and files on /api", () => {
+describe("client mistakes on the /api integration and file routes", () => {
   function post(route: string, directory: string, body: unknown) {
     return Server.Default().app.request(route, {
       method: "POST",
@@ -303,9 +303,166 @@ describe("unknown integrations, attempts and files on /api", () => {
     expect((await get("/api/fs/read/..%2Fno-such-file.txt", tmp.path)).status).not.toBe(404)
   })
 
-  // Only "no such file" is the client's mistake. A file the server may not read stays the logged 500.
+  // A location with a file, a folder and symlinks, and a folder outside it that some of the links point into.
+  async function files() {
+    const outside = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "secret.txt"), "outside\n")
+      },
+    })
+    const tmp = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false },
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "hello.txt"), "hello\n")
+        await fs.mkdir(path.join(dir, "somedir"))
+        await Bun.write(path.join(dir, "somedir", "inner.txt"), "inner\n")
+        await fs.symlink("somedir", path.join(dir, "inside-link"))
+        await fs.symlink("hello.txt", path.join(dir, "hello-link.txt"))
+        await fs.symlink(outside.path, path.join(dir, "out"))
+        await fs.symlink(path.join(outside.path, "secret.txt"), path.join(dir, "secret-link.txt"))
+        await fs.symlink(path.join(outside.path, "missing.txt"), path.join(dir, "dangling-link.txt"))
+        await fs.symlink("dangling-link.txt", path.join(dir, "chain-link.txt"))
+      },
+    })
+    return {
+      tmp,
+      outside,
+      async [Symbol.asyncDispose]() {
+        await tmp[Symbol.asyncDispose]()
+        await outside[Symbol.asyncDispose]()
+      },
+    }
+  }
+
+  test("a folder to read or a file to list answers 400 InvalidRequestError that names the path as sent", async () => {
+    await using dirs = await files()
+
+    for (const [route, message] of [
+      ["/api/fs/read/somedir", "Not a file: somedir"],
+      ["/api/fs/read/inside-link", "Not a file: inside-link"],
+      ["/api/fs/list?path=hello.txt", "Not a directory: hello.txt"],
+      ["/api/fs/list?path=hello-link.txt", "Not a directory: hello-link.txt"],
+    ]) {
+      const response = await get(route, dirs.tmp.path)
+      const text = await response.text()
+      expect(response.status, route).toBe(400)
+      expect(JSON.parse(text), route).toEqual({ _tag: "InvalidRequestError", message })
+      expect(text, route).not.toContain(dirs.tmp.path)
+    }
+  })
+
+  test("a path through a file or a missing folder answers 404 PathNotFoundError, like a missing file", async () => {
+    await using dirs = await files()
+
+    for (const [route, requested] of [
+      ["/api/fs/read/hello.txt/x", "hello.txt/x"],
+      ["/api/fs/read/inside-link/missing.txt", "inside-link/missing.txt"],
+      ["/api/fs/list?path=hello.txt%2Fx", "hello.txt/x"],
+      ["/api/fs/list?path=no-such-dir", "no-such-dir"],
+    ]) {
+      const response = await get(route, dirs.tmp.path)
+      const text = await response.text()
+      expect(response.status, route).toBe(404)
+      expect(JSON.parse(text), route).toEqual({
+        _tag: "PathNotFoundError",
+        path: requested,
+        message: `Path not found: ${requested}`,
+      })
+      expect(text, route).not.toContain(dirs.tmp.path)
+    }
+  })
+
+  // One answer for every path that leads outside, whether its target exists or not, so no answer tells what is
+  // out there.
+  test("a path outside the location answers 400 InvalidRequestError, by .. or by a symlink", async () => {
+    await using dirs = await files()
+    const sibling = path.basename(dirs.outside.path)
+
+    for (const route of [
+      `/api/fs/read/..%2F${sibling}%2Fsecret.txt`,
+      `/api/fs/read/..%2F${sibling}%2Fmissing.txt`,
+      "/api/fs/read/secret-link.txt",
+      "/api/fs/read/dangling-link.txt",
+      "/api/fs/read/chain-link.txt",
+      "/api/fs/read/out/secret.txt",
+      "/api/fs/read/out/missing.txt",
+      "/api/fs/list?path=..",
+      `/api/fs/list?path=..%2F${sibling}`,
+      "/api/fs/list?path=..%2Fno-such-dir",
+      `/api/fs/list?path=${encodeURIComponent(dirs.outside.path)}`,
+      "/api/fs/list?path=out",
+      "/api/fs/list?path=out%2Fmissing",
+      "/api/fs/list?path=secret-link.txt",
+      "/api/fs/list?path=dangling-link.txt",
+    ]) {
+      const response = await get(route, dirs.tmp.path)
+      const text = await response.text()
+      expect(response.status, route).toBe(400)
+      expect(JSON.parse(text), route).toEqual({ _tag: "InvalidRequestError", message: "Path escapes the location" })
+      expect(text, route).not.toContain(dirs.outside.path)
+      expect(text, route).not.toContain(dirs.tmp.path)
+    }
+  })
+
+  test("a file still reads and a folder still lists, also through a symlink that stays inside", async () => {
+    await using dirs = await files()
+
+    for (const [item, content] of [
+      ["hello.txt", "hello\n"],
+      ["hello-link.txt", "hello\n"],
+      ["inside-link/inner.txt", "inner\n"],
+    ]) {
+      const response = await get(`/api/fs/read/${item}`, dirs.tmp.path)
+      expect(response.status, item).toBe(200)
+      expect(await response.text(), item).toBe(content)
+    }
+    for (const [item, listed] of [
+      ["somedir", "somedir/inner.txt"],
+      ["inside-link", "inside-link/inner.txt"],
+    ]) {
+      const response = await get(`/api/fs/list?path=${item}`, dirs.tmp.path)
+      expect(response.status, item).toBe(200)
+      expect(((await response.json()) as { data: Array<{ path: string }> }).data.map((entry) => entry.path)).toEqual([
+        listed,
+      ])
+    }
+    expect((await get("/api/fs/list", dirs.tmp.path)).status).toBe(200)
+  })
+
+  test("an OAuth method the integration does not have answers 400 InvalidRequestError", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const list = (await (await get("/api/integration", tmp.path)).json()) as {
+      data: Array<{ id: string; methods: Array<{ type: string; id?: string }> }>
+    }
+    const withOAuth = list.data.find((item) => item.methods.some((method) => method.type === "oauth"))
+    const withoutOAuth = list.data.find((item) => item.methods.every((method) => method.type !== "oauth"))
+    if (!withOAuth || !withoutOAuth) throw new Error("the registered integrations do not cover both cases")
+    const known = withOAuth.methods.find((method) => method.type === "oauth")!.id!
+
+    // An unknown id, and another integration's real method id: methods are looked up per integration.
+    for (const [integrationID, methodID] of [
+      [withOAuth.id, "missing"],
+      [withoutOAuth.id, "missing"],
+      [withoutOAuth.id, known],
+    ]) {
+      const response = await post(`/api/integration/${integrationID}/connect/oauth`, tmp.path, {
+        methodID,
+        inputs: {},
+      })
+      expect(response.status, `${integrationID}/${methodID}`).toBe(400)
+      expect(await response.json(), `${integrationID}/${methodID}`).toEqual({
+        _tag: "InvalidRequestError",
+        message: `Unknown OAuth method: ${methodID}`,
+        kind: "integration_method",
+      })
+    }
+  })
+
+  // A fault is no client mistake. A file or folder the server may not read keeps its logged 500, whether the fault
+  // shows in the path check or in the read itself.
   ;(process.platform === "win32" || process.getuid?.() === 0 ? test.skip : test)(
-    "a file the server may not read keeps its 500",
+    "a file or folder the server may not read keeps its 500",
     async () => {
       await using tmp = await tmpdir({
         git: true,
@@ -313,13 +470,18 @@ describe("unknown integrations, attempts and files on /api", () => {
         init: async (dir) => {
           await Bun.write(path.join(dir, "locked.txt"), "locked\n")
           await fs.chmod(path.join(dir, "locked.txt"), 0o000)
+          await fs.mkdir(path.join(dir, "locked"))
+          await Bun.write(path.join(dir, "locked", "inner.txt"), "inner\n")
+          await fs.chmod(path.join(dir, "locked"), 0o000)
         },
+        dispose: (dir) => fs.chmod(path.join(dir, "locked"), 0o755),
       })
 
-      const response = await get("/api/fs/read/locked.txt", tmp.path)
-
-      expect(response.status).toBe(500)
-      expect(await response.json()).toMatchObject({ name: "UnknownError" })
+      for (const route of ["/api/fs/read/locked.txt", "/api/fs/read/locked/inner.txt", "/api/fs/list?path=locked"]) {
+        const response = await get(route, tmp.path)
+        expect(response.status, route).toBe(500)
+        expect(await response.json(), route).toMatchObject({ name: "UnknownError" })
+      }
     },
   )
 })
@@ -338,6 +500,13 @@ describe("declared client errors in the OpenAPI document", () => {
     ])
     expect(notFound("/api/integration/attempt/{attemptID}", "delete")).toEqual([])
     expect(notFound("/api/fs/read/*", "get")).toEqual(["PathNotFoundError"])
+    expect(notFound("/api/fs/list", "get")).toEqual(["PathNotFoundError"])
+  })
+
+  test("the /api file routes declare the 400 for a path of the wrong type or outside the location", () => {
+    for (const route of ["/api/fs/read/*", "/api/fs/list"]) {
+      expect(responseComponents(spec.paths[route]?.get?.responses?.["400"]), route).toEqual(["InvalidRequestError"])
+    }
   })
 
   test("every attempt route documents the attempt id prefix", () => {

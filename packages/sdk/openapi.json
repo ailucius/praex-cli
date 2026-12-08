@@ -13762,6 +13762,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "PathNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathNotFoundError"
+                }
+              }
+            }
           }
         },
         "description": "List direct children of one directory relative to the requested location.",
