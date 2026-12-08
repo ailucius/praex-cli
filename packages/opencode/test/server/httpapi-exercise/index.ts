@@ -82,11 +82,15 @@ const scenarios: Scenario[] = [
   http.protected
     .patch("/global/config", "global.config.update")
     .global()
+    // The seed is praex.jsonc, the first file the product looks for in its global config folder and so the one
+    // an update writes (globalConfigFile in src/config/config.ts), with another username, so the file check
+    // below passes only when the server wrote the update. Upstream's seed, opencode.jsonc with the patched
+    // username already in it, was read back unchanged while the server wrote praex.jsonc.
     .seeded(() =>
       Effect.promise(() =>
         Bun.write(
-          path.join(exerciseConfigDirectory, "opencode.jsonc"),
-          JSON.stringify({ username: "httpapi-global" }, null, 2),
+          path.join(exerciseConfigDirectory, "praex.jsonc"),
+          JSON.stringify({ username: "httpapi-seed" }, null, 2),
         ),
       ),
     )
@@ -97,9 +101,7 @@ const scenarios: Scenario[] = [
         Effect.gen(function* () {
           object(body)
           check(body.username === "httpapi-global", "global config update should return patched config")
-          const text = yield* Effect.promise(() =>
-            Bun.file(path.join(exerciseConfigDirectory, "opencode.jsonc")).text(),
-          )
+          const text = yield* Effect.promise(() => Bun.file(path.join(exerciseConfigDirectory, "praex.jsonc")).text())
           check(text.includes('"username": "httpapi-global"'), "global config update should write isolated config file")
         }),
       "status",

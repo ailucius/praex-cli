@@ -11,7 +11,8 @@ process.env.XDG_CONFIG_HOME = path.join(exerciseGlobalRoot, "config")
 process.env.XDG_STATE_HOME = path.join(exerciseGlobalRoot, "state")
 process.env.XDG_CACHE_HOME = path.join(exerciseGlobalRoot, "cache")
 process.env.OPENCODE_DISABLE_SHARE = "true"
-export const exerciseConfigDirectory = path.join(exerciseGlobalRoot, "config", "opencode")
+// The product's global config folder, Global.Path.config (packages/core/src/global.ts): XDG_CONFIG_HOME/praex.
+export const exerciseConfigDirectory = path.join(exerciseGlobalRoot, "config", "praex")
 // The product's data folder is named "praex" (packages/core/src/global.ts), so auth.json lives there.
 export const exerciseDataDirectory = path.join(exerciseGlobalRoot, "data", "praex")
 // Auth probes have no scenario project. Without a directory the server falls back to process.cwd(), the
