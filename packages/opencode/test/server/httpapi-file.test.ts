@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { NodeFileSystem } from "@effect/platform-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Cause, Context, Effect, Exit } from "effect"
+import { Cause, Context, Effect, Exit, FileSystem, Layer } from "effect"
+import * as PlatformError from "effect/PlatformError"
 import { HttpServerResponse } from "effect/unstable/http"
 import fs from "node:fs/promises"
 import path from "path"
@@ -135,5 +137,41 @@ describe("file HttpApi", () => {
 
     // Still a readable folder inside: no client mistake, so the failure is raised again as it was.
     expect((await recheck("inside")).raised).toBe(failure)
+  })
+
+  // A filesystem fault (EIO on a dropped mount, say) on a folder that exists is no client mistake: the listing's
+  // failure is raised again, so it stays the logged 500 instead of a 400 "Not a directory".
+  test("list re-check raises the failure again when stat fails for a reason other than not found", async () => {
+    await using tmp = await tmpdir({ git: true, init: (dir) => fs.mkdir(path.join(dir, "inside")) })
+    const failure = new Error("listing failed")
+    // Stub stat on the platform filesystem the FSUtil layer is built on, so every FSUtil helper sees the fault.
+    const faultyStat = FSUtil.layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const real = yield* FileSystem.FileSystem
+            return FileSystem.FileSystem.of({
+              ...real,
+              stat: (target) =>
+                Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                ),
+            })
+          }),
+        ).pipe(Layer.provide(NodeFileSystem.layer)),
+      ),
+    )
+
+    const exit = await Effect.runPromiseExit(
+      listFailure(tmp.path, "inside", Cause.die(failure)).pipe(Effect.provide(faultyStat)),
+    )
+
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
   })
 })

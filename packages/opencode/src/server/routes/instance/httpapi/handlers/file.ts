@@ -37,12 +37,21 @@ const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: 
 const listRefusal = Effect.fnUntraced(function* (directory: string, requested: string) {
   const fs = yield* FSUtil.Service
   const target = path.resolve(directory, requested)
+  const missing = () => new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
   if (!FSUtil.contains(directory, target)) return pathEscapes()
-  if (!(yield* fs.existsSafe(target)))
-    return yield* new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
+  if (!(yield* fs.existsSafe(target))) return yield* missing()
   if (yield* resolvesOutside(directory, target)) return pathEscapes()
-  if (!(yield* fs.isDir(target))) return badPath(`Not a directory: ${requested}`)
-  return undefined
+  // The type, "Gone" when it was deleted since the check above, or undefined for a fault (EIO, say). A fault is
+  // no client mistake, so it stays the logged 500: the pre-check lets the listing run, and the re-check raises
+  // the listing's failure again.
+  const type = yield* fs.stat(target).pipe(
+    Effect.map((info) => info.type),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("Gone" as const)),
+    Effect.orElseSucceed(() => undefined),
+  )
+  if (type === "Gone") return yield* missing()
+  if (type === undefined || type === "Directory") return undefined
+  return badPath(`Not a directory: ${requested}`)
 })
 
 // A listing failed after listRefusal passed: the path changed in between (a folder deleted, a symlink
