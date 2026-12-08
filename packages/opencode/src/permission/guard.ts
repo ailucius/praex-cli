@@ -50,6 +50,9 @@ export type GuardContext = {
   // Internal: set by checkShellCommand, for the rest of an input and the inputs nested in it, after a command that sets
   // HOME or runs what may (see setsHome). "$HOME" is then not read as the home folder. Callers leave it unset.
   homeSet?: boolean
+  // Internal: made by checkShellCommand for one top-level input and shared with the inputs nested in it; readHome
+  // marks it when it reads a word as the home folder. Callers leave it unset.
+  homeRead?: { hit: boolean }
 }
 
 type Folders = Pick<GuardContext, "roots" | "home" | "scratch" | "config" | "plans">
@@ -852,12 +855,13 @@ function setsHome(command: Command): boolean {
 // Input where text order is not execution order: a function, a trap or a loop can run a word after a later command
 const REORDERED = /\(\s*\)\s*\{|(^|[\s;&|({])(function|trap|for|while|until|select)(\s|$)/
 
-// Rewrites the words of one command (see HOME_WORD) in place
-function readHome(command: Command) {
+// Rewrites the words of one command (see HOME_WORD) in place, and marks `read` when it rewrites one
+function readHome(command: Command, read: GuardContext["homeRead"]) {
   const all = [...command, ...(command.writes ?? []), ...(command.reads ?? []), ...(command.strings ?? [])]
   for (const word of all) {
     const match = word.dynamic ? word.text.match(HOME_WORD) : undefined
     if (!match) continue
+    if (read) read.hit = true
     word.text = `~${word.text.slice(match[0].length)}`
     word.dynamic = word.text.includes("$") || !!word.subs?.length
     if (!word.dynamic) word.split = false
@@ -2104,17 +2108,20 @@ function symlinks(args: Command, ctx: GuardContext): GuardContext {
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
 // as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
 export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
-  // The reading of $HOME as ~ (see readHome) only ever adds questions. A top-level input that names HOME is judged
-  // twice: as written, with the reading off, and with it on; the plain answer stands, and the other only fills in when
-  // the plain answer is none. So this is never looser than without the reading, whatever way HOME is changed; the
-  // tracking of setters (setsHome) only keeps the reading on where it is safe, to ask less. Nested inputs are judged
-  // once, with the reading their outer input has.
-  if (depth === 0 && !context.homeSet && input.includes("HOME")) {
-    const original = judgeShell(input, { ...context, homeSet: true }, depth, output)
-    const rewritten = judgeShell(input, context, depth, output)
-    return original ? (rewritten ?? original) : rewritten
-  }
-  return judgeShell(input, context, depth, output)
+  // The reading of $HOME as ~ (see readHome) only ever adds questions. Every top-level input is judged with the reading
+  // on and as written, with it off; the plain answer stands, and the other only fills in when the plain answer is none.
+  // This OR is the safety boundary: the answer is never looser than without the reading, whatever way the input spells
+  // or changes HOME, and it does not depend on finding HOME in the text (bash joins "$HO\<newline>ME" into $HOME, and
+  // so does the parser). The tracking of setters and their positions (setsHome) is not a safety check: it only keeps
+  // the reading on where it is safe, to ask less. When the reading rewrites no word, in this input or one nested in it,
+  // the judgement with it on ran exactly as the one with it off would (readHome is the only step that differs), so its
+  // answer stands alone. Nested inputs are judged once, with the reading their outer input has.
+  if (depth > 0 || context.homeSet) return judgeShell(input, context, depth, output)
+  const read = { hit: false }
+  const rewritten = judgeShell(input, { ...context, homeRead: read }, depth, output)
+  if (!read.hit) return rewritten
+  const original = judgeShell(input, { ...context, homeSet: true }, depth, output)
+  return original ? (rewritten ?? original) : rewritten
 }
 
 function judgeShell(input: string, context: GuardContext, depth: number, output: boolean): string | undefined {
@@ -2138,7 +2145,7 @@ function judgeShell(input: string, context: GuardContext, depth: number, output:
       // $HOME is the home folder until a command sets HOME (or runs what may); inputs nested in it inherit that
       if (!ctx.homeSet) {
         if (setsHome(command)) ctx = { ...ctx, homeSet: true }
-        else readHome(command)
+        else readHome(command, ctx.homeRead)
       }
       const { words } = unwrap(command)
       const head = heads[index]!

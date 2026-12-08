@@ -2279,4 +2279,17 @@ describe("12-08 HOME is read as ~", () => {
     const context = underHome ? { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" } : ctx
     expect(asks(command, context)).toBeDefined()
   })
+
+  // bash removes a backslash and newline before it reads the word, so "$HO\<newline>ME" is $HOME although the input
+  // text never spells HOME: the plain reading is judged for every top-level input, not only one that names HOME
+  test.each([
+    ["rm -rf $HO\\\nME/proj/build", true],
+    ["mv $HO\\\nME/.ssh /tmp/x", false],
+    ["cd $HO\\\nME/proj && rm -rf build", true],
+    ['bash -c "$HO\\\nME/install.sh"', false],
+  ] as [string, boolean][])("a HOME joined by a line continuation still asks: %s", (command, underHome) => {
+    expect(command).not.toContain("HOME")
+    const context = underHome ? { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" } : ctx
+    expect(asks(command, context)).toBeDefined()
+  })
 })
