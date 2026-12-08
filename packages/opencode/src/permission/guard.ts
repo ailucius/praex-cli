@@ -1277,6 +1277,8 @@ function checkRm(args: Command, ctx: GuardContext) {
       if (!named) return "Deletes a relative path after a cd to a folder that is not known here"
       if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home))))
         return "Deletes a git repository's history (.git)"
+      // scratch work inside a temp folder, as for rm -r (see riskyPath); the folder's own entries still ask
+      if (inScratch(named.path, ctx)) continue
       // the folder the deleted files are in
       const folder = named.contents ? named.path : path.dirname(named.path)
       if (!ctx.roots.some((root) => inside(folder, root))) return "Deletes files outside the project folder"

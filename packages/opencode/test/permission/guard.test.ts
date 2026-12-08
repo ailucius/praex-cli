@@ -237,6 +237,18 @@ describe("10-28: scratch work in the temp folders keeps running", () => {
     expect(checkWritePaths(["/etc/hosts"], tmp)).toContain("outside the project folder")
     expect(asks("rm -rf ~", tmp)).toContain("home folder")
   })
+  test("rm without -r leaves files inside a temp folder alone, as rm -r does", () => {
+    const OUTSIDE = "Deletes files outside the project folder"
+    expect(asks("rm -f /tmp/praex/x", tmp)).toBeUndefined()
+    expect(asks("rm /tmp/praex/x /var/tmp/y.json", tmp)).toBeUndefined()
+    expect(asks("rm -f /tmp/praex/*.log", tmp)).toBeUndefined()
+    // the temp folder's own entries, a path that leaves it, and a git history in it still ask
+    expect(asks("rm -f /tmp/*", tmp)).toBe(OUTSIDE)
+    expect(asks("rm -f /tmp/../etc/passwd", tmp)).toBe(OUTSIDE)
+    expect(asks("rm -f /tmp/x/.git/config", tmp)).toBe("Deletes a git repository's history (.git)")
+    // without temp folders in the context, as before
+    expect(asks("rm -f /tmp/praex/x")).toBe(OUTSIDE)
+  })
   test("a TMPDIR at the root or the home folder is not scratch space", () => {
     for (const dir of scratchDirs("/home/dev")) {
       expect(dir).not.toBe("/")
@@ -1582,8 +1594,6 @@ describe("text run as a shell script", () => {
     ["builtin trap 'rm -rf ~' EXIT", HOME],
     ["trap 'rm -rf \"$tmp\"' EXIT", EMPTY],
     ["tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT", EMPTY],
-    // as inline: rm without -r asks for files outside the project, in a temp folder too
-    ["trap 'rm -f /tmp/praex/x' EXIT", "Deletes files outside the project folder"],
     [
       "trap 'echo x > .git/hooks/pre-commit' EXIT",
       "Changes git's own files, which can run commands (.git/hooks/pre-commit)",
@@ -1608,6 +1618,14 @@ describe("text run as a shell script", () => {
     "trap 'rm -rf build' EXIT",
   ])("a trap that sets no action, or a harmless one, keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
+  })
+
+  test("a cleanup trap for a file in a temp folder keeps running, as the same rm inline does", () => {
+    const scratch = { ...ctx, scratch: ["/tmp"] }
+    expect(asks("trap 'rm -f /tmp/praex/x' EXIT", scratch)).toBeUndefined()
+    expect(asks("rm -f /tmp/praex/x", scratch)).toBeUndefined()
+    expect(asks("rm -f /tmp/*", scratch)).toBe("Deletes files outside the project folder")
+    expect(asks("trap 'rm -f /tmp/*' EXIT", scratch)).toBe("Deletes files outside the project folder")
   })
 
   test("a trap action gets exactly the answer its text gets inline", () => {
