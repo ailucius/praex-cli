@@ -2017,7 +2017,7 @@ describe("12-08 HOME is read as ~", () => {
     expect(asks("mv $HOMEDIR/.ssh /tmp/x")).toBe(MOVE_EMPTY)
   })
 
-  // Review focus 1
+  // ordinary uses of the variable add no question
   test.each([
     "echo $HOME",
     "ls $HOME",
@@ -2027,7 +2027,7 @@ describe("12-08 HOME is read as ~", () => {
     "source $HOME/.cargo/env",
   ])("everyday command keeps running: %s", (command) => expect(asks(command)).toBeUndefined())
 
-  // Review focus 2
+  // an input that sets HOME first keeps the variable answer
   test.each([
     "HOME=/tmp/h; rm -rf $HOME/x",
     "export HOME=$(mktemp -d) && rm -rf $HOME/",
@@ -2038,14 +2038,14 @@ describe("12-08 HOME is read as ~", () => {
     "HOME=/x; bash -c 'rm -rf $HOME/x'",
   ])("an input that assigns HOME keeps the variable answer: %s", (command) => expect(asks(command)).toBe(EMPTY))
 
-  // Review focus 3
+  // quoted with single quotes, the text is not an expansion
   test("single quotes are literal text", () => {
     // judged as the file it names, "$HOME/.bashrc" under the project, not as the home folder's
     expect(asks("echo x >> '$HOME/.bashrc'")).toBe(SHELL.replace("(~/", "($HOME/"))
     expect(asks("rm -rf '$HOME/.config'")).toBeUndefined()
   })
 
-  // Review focus 4
+  // trap actions, bash -c scripts and piped text are checked as commands and get the same reading
   test("nested checks read it too", () => {
     expect(asks('trap "rm -rf $HOME" EXIT')).toBe(asks('trap "rm -rf ~" EXIT'))
     expect(asks('trap "rm -rf $HOME" EXIT')).toBe(HOME)
@@ -2054,10 +2054,55 @@ describe("12-08 HOME is read as ~", () => {
     expect(asks("echo 'rm -rf $HOME' | bash")).toBe(HOME)
   })
 
-  // Review focus 5, and the own-property class lookup
+  // POSIX class names: only the known ones are classes, any other name is an unknown class
   test("a class name that is a property of every object is not a class", () => {
     expect(asks("rm -rf .[![:constructor:]]it")).toBe(GIT)
+    expect(asks("rm -rf .[![:toString:]]it")).toBe(GIT)
+    expect(asks("rm -rf .[![:__proto__:]]it")).toBe(GIT)
     expect(asks("rm -rf .[[:alpha:]]it")).toBe(GIT)
     expect(asks("rm -rf .[![:alpha:]]it")).toBeUndefined()
+  })
+
+  // for and select bind HOME to their own values, so the body keeps what it did before this reading
+  const hooks = "Changes git's own files, which can run commands (.git/hooks/pre-commit)"
+  test.each([
+    ["for HOME in .git/hooks; do echo x > $HOME/pre-commit; done", hooks],
+    ["for HOME in /work/proj/.git/hooks; do cp evil $HOME/pre-commit; done", hooks.replace("(.git", "(/work/proj/.git")],
+    ["for HOME in build dist; do rm -rf $HOME; done", undefined],
+    ["select HOME in a; do rm -rf $HOME; done", EMPTY],
+  ])("a loop over HOME keeps its own answer: %s", (command, answer) => expect(asks(command)).toBe(answer))
+  test("a loop over HOME in .vscode keeps its settings reason", () => {
+    expect(asks("for HOME in .vscode; do echo '{}' > $HOME/tasks.json; done")).toContain("Changes editor")
+  })
+
+  // the reading stops at the first command that sets HOME or runs what may ("eval", "source", "."), by position
+  test.each([
+    ["echo 'x' >> ~/.bashrc && source ~/.bashrc", "echo 'x' >> $HOME/.bashrc && source $HOME/.bashrc"],
+    ["echo 'x' >> ~/.zshrc && . ~/.zshrc", "echo 'x' >> $HOME/.zshrc && . $HOME/.zshrc"],
+  ])("a write before a source is read as ~: %s", (tilde, home) => {
+    expect(asks(tilde)).toContain("shell start file")
+    expect(asks(home)).toBe(asks(tilde))
+  })
+  test("words after the first setter or source keep their variable answer", () => {
+    expect(asks("source ~/.nvm/nvm.sh && echo x >> $HOME/.bashrc")).toBeUndefined()
+    expect(asks("rm -rf $HOME/x; HOME=/y; rm -rf $HOME/x")).toBe(OUTSIDE)
+    expect(asks("HOME=/y; rm -rf $HOME/x; rm -rf $HOME/z")).toBe(EMPTY)
+    expect(asks("HOME=/y; bash -c 'rm -rf $HOME/x'")).toBe(EMPTY)
+    expect(asks("bash -c 'HOME=/y; rm -rf $HOME/x; true'")).toBe(EMPTY)
+  })
+
+  // an expansion at the start of a script path is read as the home folder, as "~" is
+  test.each([
+    ['bash -c "$HOME/install.sh"', 'bash -c "~/install.sh"'],
+    ['trap "$HOME/cleanup.sh" EXIT', 'trap "~/cleanup.sh" EXIT'],
+    ['bash <<< "$HOME/x.sh"', 'bash <<< "~/x.sh"'],
+  ])("a script run from the home folder is read as ~: %s", (home, tilde) => {
+    expect(asks(home)).toBe(asks(tilde))
+    expect(asks(home)).toBeUndefined()
+  })
+  test("cd to a project under the home folder", () => {
+    const under = { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" }
+    expect(asks("cd $HOME/proj && rm -rf build", under)).toBe(asks("cd ~/proj && rm -rf build", under))
+    expect(asks("cd $HOME/proj && rm -rf build", under)).toBeUndefined()
   })
 })

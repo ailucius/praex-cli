@@ -47,7 +47,8 @@ export type GuardContext = {
   // roots, home, scratch, config and plans by their real paths, worked out once per check on first use (see
   // realContext)
   real?: () => Folders
-  // an input assigns HOME, so "$HOME" is not read as the home folder (see readHome); set for the inputs nested in it
+  // Internal: set by checkShellCommand, for the rest of an input and the inputs nested in it, after a command that sets
+  // HOME or runs what may (see setsHome). "$HOME" is then not read as the home folder. Callers leave it unset.
   homeSet?: boolean
 }
 
@@ -820,20 +821,32 @@ function expandHome(value: string, home: string) {
 // which a leading "~" is: the word is rewritten to the "~" form so every judgement of a path reads both the same.
 // Single-quoted text is not dynamic and stays as it is, "$HOMEDIR" and "${HOME:-x}" are other expansions.
 const HOME_WORD = /^\$(?:HOME|\{HOME\})(?=\/|$)/
-// An assignment to HOME anywhere in the input ("HOME=x", "export HOME=x", "env HOME=x cmd"): $HOME is then not the
-// home folder of the context, and the words keep their variable answer.
+// An assignment to HOME in a word ("HOME=x", "export HOME=x", "env HOME=x cmd", "((HOME=1))")
 const HOME_ASSIGNED = /(^|[^A-Za-z0-9_])HOME\+?=/
 
-function readHome(pipelines: Pipeline[]) {
-  for (const command of pipelines.flat()) {
-    const all = [...command, ...(command.writes ?? []), ...(command.reads ?? []), ...(command.strings ?? [])]
-    for (const word of all) {
-      const match = word.dynamic ? word.text.match(HOME_WORD) : undefined
-      if (!match) continue
-      word.text = `~${word.text.slice(match[0].length)}`
-      word.dynamic = word.text.includes("$") || !!word.subs?.length
-      if (!word.dynamic) word.split = false
-    }
+// Whether a command may change HOME, or run what may ("eval", "source"): from it on, $HOME is not read as the home
+// folder of the context, and the words keep their variable answer. Over-cautious by design.
+function setsHome(command: Command): boolean {
+  const all = [...command, ...(command.writes ?? []), ...(command.reads ?? []), ...(command.strings ?? [])]
+  if (all.some((word) => HOME_ASSIGNED.test(word.text))) return true
+  // "for HOME in ...", "select HOME in ...": the loop gives HOME its values
+  for (let i = 0; i < command.length - 1; i++)
+    if ((command[i]!.text === "for" || command[i]!.text === "select") && command[i + 1]!.text === "HOME") return true
+  const words = unwrap(command).words
+  const head = name(words[0])
+  if (head === "eval" || head === "source" || head === ".") return true
+  return (SETTERS.has(head) || head === "let" || head === "printf") && words.slice(1).some((word) => word.text === "HOME")
+}
+
+// Rewrites the words of one command (see HOME_WORD) in place
+function readHome(command: Command) {
+  const all = [...command, ...(command.writes ?? []), ...(command.reads ?? []), ...(command.strings ?? [])]
+  for (const word of all) {
+    const match = word.dynamic ? word.text.match(HOME_WORD) : undefined
+    if (!match) continue
+    word.text = `~${word.text.slice(match[0].length)}`
+    word.dynamic = word.text.includes("$") || !!word.subs?.length
+    if (!word.dynamic) word.split = false
   }
 }
 
@@ -1284,7 +1297,7 @@ function extracted(head: string, args: Command): Word[] {
 
 const SEPARATOR = path.sep === "\\" ? /[\\/]/ : "/"
 // a bracket expression: "[a-z]", "[!.]", "[]x]", "[[:alpha:]]"
-const BRACKET = String.raw`\[[!^]?\]?(?:\[:[a-z]+:\]|[^\]])*\]`
+const BRACKET = String.raw`\[[!^]?\]?(?:\[:[^\]:]+:\]|[^\]])*\]`
 // a segment of wildcards only ("*", "**", "?*", "[!.]*", "[a-z]*"): every name of the folder, or about every name
 const WILD = new RegExp(String.raw`^(?:[*?]|${BRACKET})+$`)
 // a "." and wildcards only (".*", ".??*", ".[!.]*"): the hidden names, which hold .git and settings. ".*" also matches
@@ -1384,7 +1397,7 @@ function globPattern(segment: string): RegExp | undefined {
     else if (bracket) {
       const body = bracket.slice(1, -1)
       const negated = /^[!^]/.test(body)
-      const members = (negated ? body.slice(1) : body).replace(/\[:([a-z]+):\]|[\\\]\[^]/g, (match, name?: string) =>
+      const members = (negated ? body.slice(1) : body).replace(/\[:([^\]:]+):\]|[\\\]\[^]/g, (match, name?: string) =>
         name === undefined ? `\\${match}` : ((Object.hasOwn(CLASSES, name) ? CLASSES[name] : undefined) ?? ""),
       )
       source += `[${negated ? "^" : ""}${members}]`
@@ -2088,13 +2101,15 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
   // the loops around the current command, and the variables set other than by a loop (see loops, bind)
   const open: Loop[] = []
   const set = assigned(pipelines)
-  // $HOME is the home folder unless this input or an input it is nested in assigns it
-  if (!ctx.homeSet && (set === undefined || set.has("HOME") || HOME_ASSIGNED.test(input))) ctx = { ...ctx, homeSet: true }
-  if (!ctx.homeSet) readHome(pipelines)
   for (const pipeline of pipelines) {
     let downloaded = false
     const heads = pipeline.map((command) => name(unwrap(command).words[0]))
     for (const [index, command] of pipeline.entries()) {
+      // $HOME is the home folder until a command sets HOME (or runs what may); inputs nested in it inherit that
+      if (!ctx.homeSet) {
+        if (setsHome(command)) ctx = { ...ctx, homeSet: true }
+        else readHome(command)
+      }
       const { words } = unwrap(command)
       const head = heads[index]!
       if (downloaded && SHELLS.has(head)) return "Runs a script downloaded from the internet"
