@@ -39,8 +39,8 @@ const segments = (text: string) => text.slice(path.parse(text).root.length).spli
 // Where `parts` lead from the real folder `from`, following symlinks as the system does, for a path that does not
 // resolve or whose resolution faults. A symlink whose target is missing, or whose resolution faults, is followed by
 // its text, so a link that points outside leads outside whether or not its target exists. A fault (EACCES, EIO) in a
-// real folder outside `from` leads outside as well: the path has already left, and the answer must not tell what is
-// out there. So does too many links (a symlink loop) once the walk has been outside, wherever it gives up. A fault
+// real folder outside `from`, a `..` out of one included, leads outside as well: the path has already left, and the
+// answer must not tell what is out there. So does too many links (a symlink loop) once the walk has been outside, wherever it gives up. A fault
 // in a folder inside `from`, or a loop that never left it, gives undefined: a broken tree on the server, which stays
 // a logged 500.
 export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<string>) => {
@@ -63,6 +63,13 @@ export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyA
       for (const [index, part] of steps.entries()) {
         if (part === "" || part === ".") continue
         if (part === "..") {
+          // Looking `..` up in `at` takes the right to search `at`, which the text alone never checks. A folder
+          // outside `from` that the server may not search is a fault outside, so the walk stops there. stat gets the
+          // path as written: the platform's realPath folds the `..` away before the system sees it.
+          if (!FSUtil.contains(from, at)) {
+            const up = yield* look(fsutil.stat(`${at}${path.sep}..`))
+            if (up === undefined) return stopped(at)
+          }
           at = path.dirname(at)
           reach(at)
           continue

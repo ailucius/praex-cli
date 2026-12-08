@@ -547,6 +547,13 @@ describe("file HttpApi", () => {
         // Faults outside on locked-link.txt, then climbs back as text: the fault outside decides.
         const climb = ["locked-link.txt", "..", "..", path.basename(dir), "missing.txt"].join(path.sep)
         await fs.symlink(climb, path.join(dir, "climb-link"))
+        // Out of an outside folder by .. and back in: one the server may not search (LA, LA2), one that does not
+        // exist (LB), and a searchable one (LO).
+        const back = ["..", path.basename(dir)]
+        await fs.symlink(["out", "locked", "..", ...back, "missing.txt"].join(path.sep), path.join(dir, "LA"))
+        await fs.symlink(["out", "locked", "..", ...back, "hello.txt"].join(path.sep), path.join(dir, "LA2"))
+        await fs.symlink(["out", "absent", "..", ...back, "missing.txt"].join(path.sep), path.join(dir, "LB"))
+        await fs.symlink(["out", ...back, "missing.txt"].join(path.sep), path.join(dir, "LO"))
         // Loops that pass outside: two links (a, b), and three (c1, c2, c3) with two of them inside.
         await fs.symlink(path.join(outside.path, "b"), path.join(dir, "a"))
         await fs.symlink(path.join(outside.path, "c2"), path.join(dir, "c1"))
@@ -565,7 +572,9 @@ describe("file HttpApi", () => {
       "out/secret.txt",
       "out/missing.txt",
       "out/locked",
-      ...(permissionsHold ? ["out/locked/x.txt", "out/locked/missing.txt", "locked-link.txt", "climb-link"] : []),
+      ...(permissionsHold
+        ? ["out/locked/x.txt", "out/locked/missing.txt", "locked-link.txt", "climb-link", "LA", "LA2"]
+        : []),
       "out/loop",
       "loop-link",
       "a",
@@ -595,7 +604,7 @@ describe("file HttpApi", () => {
       }
     }
 
-    for (const requested of ["back", "out/back-in/missing.txt"]) {
+    for (const requested of ["back", "out/back-in/missing.txt", "LB", "LO"]) {
       const content = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
       expect(content.status, requested).toBe(200)
       expect(JSON.parse(content.text), requested).toEqual({ type: "text", content: "" })
