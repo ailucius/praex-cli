@@ -1,7 +1,7 @@
 // node --test packaging/npm/build.test.mjs
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { tarballUrl, waitForTarballs } from "./build.mjs"
+import { publishStep, tarballUrl, waitForTarballs } from "./build.mjs"
 
 function clock() {
   let t = 0
@@ -55,4 +55,11 @@ test("a network error counts as not there yet", async () => {
   }
   await waitForTarballs(["praex-darwin-arm64"], "0.1.63", { fetchImpl, ...c })
   assert.equal(calls, 2)
+})
+
+test("a version already on npm is skipped in the dry run and the real run", () => {
+  assert.equal(publishStep(false, true), "skip")
+  assert.equal(publishStep(true, true), "skip")
+  assert.equal(publishStep(false, false), "dry-run")
+  assert.equal(publishStep(true, false), "publish")
 })

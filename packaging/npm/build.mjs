@@ -228,13 +228,22 @@ function isPublished(name, version) {
   return r.status === 0 && r.stdout.trim() === version
 }
 
+// What to do with one tarball. A version already on npm is skipped in both runs: npm refuses even a dry
+// run over a published version, so without the skip a rerun after a partial publish stops at the dry
+// run and never reaches the packages still missing.
+export function publishStep(publishing, published) {
+  if (published) return "skip"
+  return publishing ? "publish" : "dry-run"
+}
+
 function publish(args, tarball, name, version) {
-  if (args.publish && isPublished(name, version)) {
+  const step = publishStep(args.publish, isPublished(name, version))
+  if (step === "skip") {
     console.log(`already on npm: ${name}@${version}, skipping`)
     return
   }
   const argv = ["publish", tarball, "--access", "public", "--tag", args.npmTag]
-  if (!args.publish) argv.push("--dry-run")
+  if (step === "dry-run") argv.push("--dry-run")
   if (args.otp) argv.push("--otp", args.otp)
   console.log(`$ npm ${argv.join(" ").replace(/--otp \S+/, "--otp ***")}`)
   const r = spawnSync("npm", argv, { stdio: "inherit" })
