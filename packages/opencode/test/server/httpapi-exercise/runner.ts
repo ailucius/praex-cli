@@ -9,6 +9,7 @@ import type { MessageV2 } from "../../../src/session/message-v2"
 import { MessageID, PartID } from "../../../src/session/schema"
 import { call, callAuthProbe, disposeApps } from "./backend"
 import { original } from "./environment"
+import { knownValidCredential500s } from "./known-500s"
 import { runtime } from "./runtime"
 import type { ActiveScenario, Options, ProjectOptions, Result, Scenario, ScenarioContext, SeededContext } from "./types"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -51,6 +52,11 @@ function runAuth(scenario: ActiveScenario) {
       if (result.status !== 401) throw new Error(`auth expected 401, got ${result.status}`)
       const authed = yield* callAuthProbe(scenario, "valid")
       if (authed.status === 401) throw new Error("auth rejected valid credentials")
+      const known = knownValidCredential500s.has(scenario.name)
+      if (authed.status >= 500 && !known)
+        throw new Error(`valid credentials got ${authed.status} for ${scenario.method} ${scenario.path}`)
+      if (known && authed.status < 500)
+        throw new Error(`${scenario.name} no longer answers 500: remove it from known-500s.ts`)
       return
     }
 
