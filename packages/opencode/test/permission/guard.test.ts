@@ -2104,6 +2104,20 @@ describe("12-08 HOME is read as ~", () => {
     expect(asks("if true; then rm -rf $HOME/proj/build; fi; HOME=/srv", under)).toBe(EMPTY)
   })
 
+  // A word read as ~ inside a nested input (a substitution, a script given to a shell) marks the whole input, so the
+  // plain reading is judged too and its question stays, as it does at the top level
+  test.each([
+    ['echo "$(mv ~/.ssh /tmp/x)"', 'echo "$(mv $HOME/.ssh /tmp/x)"'],
+    ["x=$(mv ~/.ssh /tmp/x)", "x=$(mv $HOME/.ssh /tmp/x)"],
+    ["echo `mv ~/.ssh /tmp/x`", "echo `mv $HOME/.ssh /tmp/x`"],
+    ["bash -c 'mv ~/.ssh /tmp/x'", "bash -c 'mv $HOME/.ssh /tmp/x'"],
+    ["bash <<'EOF'\nmv ~/.ssh /tmp/x\nEOF", "bash <<'EOF'\nmv $HOME/.ssh /tmp/x\nEOF"],
+    [`sh -c "bash -c 'mv ~/.ssh /tmp/x'"`, `sh -c "bash -c 'mv \\$HOME/.ssh /tmp/x'"`],
+  ])("a nested HOME keeps the plain reading's question: %s", (tilde, form) => {
+    expect(asks(tilde)).toBeUndefined()
+    expect(asks(form)).toBe(MOVE_EMPTY)
+  })
+
   // A word that runs after HOME changes keeps the variable answer, whichever way HOME is changed or cleared, and
   // wherever the setter stands in the text (loops, functions and traps run words out of text order)
   const home = { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" }
