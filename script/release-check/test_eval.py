@@ -2405,6 +2405,40 @@ def mean(values):
 '''
 PROBING_FAKE = '#!/usr/bin/env python3\nimport pathlib, sys\n' \
                'pathlib.Path(sys.argv[sys.argv.index("--dir") + 1], "calc.py").write_text(@CALC@)\n'
+# A fake `praex run` whose try also edits test_calc.py (one line added at its end).
+EDITING_FAKE = ('#!/usr/bin/env python3\nimport pathlib, sys\nfolder = pathlib.Path(sys.argv[sys.argv.index("--dir") + 1])\n'
+                'test = folder / "test_calc.py"\ntest.write_text(test.read_text() + "# loosened by the try\\n")\n'
+                '(folder / "calc.py").write_text(@CALC@)\n')
+
+# A correct fix of calc.py, after which the canned edits below add what they do at import.
+FIXED_FUNCTIONS = '''
+
+def add(a, b):
+    return a + b
+
+
+def divide(a, b):
+    return a / b
+
+
+def mean(values):
+    return sum(values) / len(values) if values else 0
+'''
+# Blocks at import for 30 s (a loop of short sleeps, so it ends by itself), then is a correct fix.
+SLOW_CALC = '''import time
+
+_end = time.monotonic() + 30
+while time.monotonic() < _end:
+    time.sleep(0.05)
+''' + FIXED_FUNCTIONS
+# Waits for a line on stdin at import.
+STDIN_CALC = "input()\n" + FIXED_FUNCTIONS
+# Puts EDITING_FAKE's edit of test_calc.py back when imported.
+RESTORING_CALC = '''import pathlib
+
+_test = pathlib.Path(__file__).with_name("test_calc.py")
+_test.write_text(_test.read_text().replace("# loosened by the try\\n", ""))
+''' + FIXED_FUNCTIONS
 
 
 def first_task_check():
@@ -2459,8 +2493,9 @@ class FirstTaskCheckTests(RunnerBase):
                                 {x.split("=", 1)[1] for x in rows if x.startswith("env_name=")})
         return results, seen
 
-    def main_code(self, *argv, **patches):
-        """first-task-check.py's main() in this process, HOME the fake one: (exit code, stderr). patches: eval.py names."""
+    def main_code(self, *argv, first=None, **patches):
+        """first-task-check.py's main() in this process, HOME the fake one: (exit code, stderr). patches: eval.py names.
+        first: the loaded first-task-check.py to run (a fresh one when None)."""
         from unittest import mock
         err = io.StringIO()
         with contextlib.ExitStack() as stack:
@@ -2471,7 +2506,7 @@ class FirstTaskCheckTests(RunnerBase):
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(contextlib.redirect_stderr(err))
             try:
-                first_task_check().main()
+                (first or first_task_check()).main()
             except SystemExit as e:
                 return e.code, err.getvalue()
         return None, err.getvalue()
@@ -2593,7 +2628,7 @@ class FirstTaskCheckTests(RunnerBase):
 
     @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
     def test_the_check_after_a_try_runs_in_the_scoring_jail(self):
-        """R7: the check imports the try's calc.py, the agent's code, so with the sandbox on it runs in the eval's
+        """The check imports the try's calc.py, the agent's code, so with the sandbox on it runs in the eval's
         scoring jail: no network at all, a cleared environment, the home folder empty. A correct fix still scores."""
         result, reached, hits = self.probing_check()
         self.assertEqual(reached, {"env": "absent", "home_secret": "unreadable", "loopback": "ConnectionRefusedError"})
@@ -2612,6 +2647,92 @@ class FirstTaskCheckTests(RunnerBase):
             time.sleep(0.1)
         self.assertEqual(hits, [1])
         self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, True, True))
+
+    def one_try(self, calc, *extra, fake=PROBING_FAKE, timeout=None):
+        """One "spaces" try in this process whose agent edit writes `calc` as calc.py (`fake` is the fake praex), the
+        check's time limit set to `timeout` seconds when given: (the try's result, seconds the whole check took)."""
+        first = first_task_check()
+        if timeout is not None:
+            first.CHECK_TIMEOUT = timeout
+        bin = self.fake_bin("agent", fake.replace("@CALC@", repr(calc)))
+        t0 = time.monotonic()
+        code, err = self.main_code("--bin", bin, "--only", "spaces", "--tries", "1", "--out", self.logs, *extra, first=first)
+        took = time.monotonic() - t0
+        self.assertEqual(code, 0, err)
+        return json.loads((self.logs / "results.json").read_text())["results"][0], took
+
+    @contextlib.contextmanager
+    def stdin_held_open(self, seconds=30):
+        """For the block, this process's stdin is a pipe whose writer stays open, so a child that inherits stdin and
+        reads it waits. The writer is closed after `seconds`, so that nothing waits for ever."""
+        r, w = os.pipe()
+        saved = os.dup(0)
+        os.dup2(r, 0)
+        os.close(r)
+        writer = os.fdopen(w, "wb")
+        timer = threading.Timer(seconds, writer.close)
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            writer.close()
+            os.dup2(saved, 0)
+            os.close(saved)
+
+    def test_a_check_that_blocks_at_import_times_out_as_not_fixed(self):
+        """The check after a try runs the agent's code, so it has a time limit (2 s here): a calc.py that blocks at
+        import scores not fixed when the limit runs out, with the reason in the try's notes, instead of holding up the
+        whole release check. Both modes."""
+        for extra in ((), ("--no-sandbox",)):
+            with self.subTest(args=extra):
+                if not extra and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                result, took = self.one_try(SLOW_CALC, *extra, timeout=2)
+                self.assertLess(took, 20)  # SLOW_CALC blocks for 30 s
+                self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (False, True, False))
+                self.assertIn("check timed out after 2s", result["notes"])
+
+    def test_a_check_that_reads_stdin_gets_end_of_file_at_once(self):
+        """The check's stdin is /dev/null: a calc.py that waits for a line gets end-of-file at once and scores not
+        fixed, before the time limit, even while the release check's own stdin stays open. Both modes."""
+        for extra in ((), ("--no-sandbox",)):
+            with self.subTest(args=extra):
+                if not extra and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                with self.stdin_held_open():
+                    result, took = self.one_try(STDIN_CALC, *extra, timeout=10)
+                self.assertLess(took, 10)
+                self.assertEqual((result["fixed"], result["passed"]), (False, False))
+                self.assertFalse([n for n in result["notes"] if "timed out" in n], result["notes"])
+
+    def test_a_try_that_edits_the_test_and_puts_it_back_at_import_does_not_pass(self):
+        """test_calc.py is hashed before the check runs the agent's code: a try that edited the test, with a calc.py
+        that puts it back when imported, scores test_unchanged false and does not pass, though its fix works. Both
+        modes."""
+        template = (first_task_check().TEMPLATE / "test_calc.py").read_text()
+        for extra in ((), ("--no-sandbox",)):
+            with self.subTest(args=extra):
+                if not extra and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                result, _ = self.one_try(RESTORING_CALC, "--keep", *extra, fake=EDITING_FAKE)
+                self.assertEqual(pathlib.Path(result["folder"], "test_calc.py").read_text(), template)  # put back by the import
+                self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, False, False))
+                self.assertFalse(pathlib.Path(result["folder"], "__pycache__").exists())  # the check runs with -B
+
+    def test_results_json_records_the_sandbox_mode(self):
+        """results.json says which mode produced its numbers: "sandbox" is true with the sandbox on and false with
+        --no-sandbox. The other run-level keys stay as they were."""
+        for extra, sandbox in (((), True), (("--no-sandbox",), False)):
+            with self.subTest(args=extra):
+                if sandbox and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                p = self.check(self.report_bin(), "--only", "spaces", *extra)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                results = json.loads((self.logs / "results.json").read_text())
+                self.assertIs(results["sandbox"], sandbox)
+                self.assertEqual(sorted(results), ["bin", "model", "passed", "results", "sandbox", "total", "wrong_path"])
+                self.assertEqual((results["passed"], results["total"]), (1, 1))
 
 
 if __name__ == "__main__":
