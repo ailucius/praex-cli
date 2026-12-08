@@ -12,7 +12,13 @@ process.env.XDG_STATE_HOME = path.join(exerciseGlobalRoot, "state")
 process.env.XDG_CACHE_HOME = path.join(exerciseGlobalRoot, "cache")
 process.env.OPENCODE_DISABLE_SHARE = "true"
 export const exerciseConfigDirectory = path.join(exerciseGlobalRoot, "config", "opencode")
-export const exerciseDataDirectory = path.join(exerciseGlobalRoot, "data", "opencode")
+// The product's data folder is named "praex" (packages/core/src/global.ts), so auth.json lives there.
+export const exerciseDataDirectory = path.join(exerciseGlobalRoot, "data", "praex")
+// Auth probes have no scenario project. Without a directory the server falls back to process.cwd(), the
+// checkout, and valid-credential probes of mutating routes wrote into it: PATCH /config wrote config.json,
+// and POST /experimental/worktree added a git worktree and branch to the checkout's repository.
+// Probes use this folder instead; it lives under the global root, so cleanupExercisePaths removes it.
+export const exerciseAuthProbeDirectory = path.join(exerciseGlobalRoot, "auth-probe")
 
 const preserveExerciseDatabase = !!process.env.OPENCODE_HTTPAPI_EXERCISE_DB
 export const exerciseDatabasePath =

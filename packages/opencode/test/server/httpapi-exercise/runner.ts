@@ -73,6 +73,14 @@ function withContext<A, E>(
       const dir = project
         ? yield* Effect.promise(async () => (await runtime()).tmpdir(projectOptions(project, llm?.url)))
         : undefined
+      // The fake LLM provider lives in the project config, and a provider that loads a package is left out of an
+      // untrusted project (workspace trust). `bun test` trusts every fixture through its preload; this script runs
+      // outside it, so trust the folder the way a person does, with the choice saved in the isolated state folder.
+      if (dir && llm)
+        yield* Effect.promise(async () => {
+          const { ConfigTrust } = await runtime()
+          ConfigTrust.remember(ConfigTrust.rootFor(dir.path), true)
+        })
       yield* trace(options, scenario, `${label} context acquire done`)
       return { dir, llm }
     }),

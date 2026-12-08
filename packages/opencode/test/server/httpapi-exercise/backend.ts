@@ -1,6 +1,8 @@
 import { ConfigProvider, Effect, Layer } from "effect"
 import { HttpRouter } from "effect/unstable/http"
+import { mkdir } from "fs/promises"
 import { parse } from "./assertions"
+import { exerciseAuthProbeDirectory } from "./environment"
 import { runtime, type Runtime } from "./runtime"
 import type { ActiveScenario, BackendApp, CallResult, CaptureMode, SeededContext } from "./types"
 
@@ -19,6 +21,7 @@ export function call(scenario: ActiveScenario, ctx: SeededContext<unknown>, opti
 
 export function callAuthProbe(scenario: ActiveScenario, credentials: "missing" | "valid" = "missing") {
   return Effect.promise(async () => {
+    await mkdir(exerciseAuthProbeDirectory, { recursive: true })
     const controller = new AbortController()
     return Promise.race([
       Promise.resolve(
@@ -93,6 +96,7 @@ function toAuthProbeRequest(scenario: ActiveScenario, credentials: "missing" | "
   }
   const headers = {
     ...(spec.body === undefined ? {} : { "content-type": "application/json" }),
+    "x-opencode-directory": exerciseAuthProbeDirectory,
     ...spec.headers,
     ...(credentials === "valid" ? { authorization: basic("opencode", "secret") } : {}),
   }
