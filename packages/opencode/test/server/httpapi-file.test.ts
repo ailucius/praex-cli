@@ -271,6 +271,30 @@ describe("file HttpApi", () => {
     })
   })
 
+  // The type check reads the path the check resolved, not the symlink again: a link retargeted outside between the
+  // two must not show the type of what it points to now. The stub resolves the link to a folder inside while it
+  // points to a file outside, as if it was swapped right after.
+  test("list re-check takes the type of the path it resolved, not of the link again", async () => {
+    await using outside = await tmpdir({ init: (dir) => Bun.write(path.join(dir, "secret.txt"), "secret") })
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await fs.mkdir(path.join(dir, "inside"))
+        await fs.symlink(path.join(outside.path, "secret.txt"), path.join(dir, "swapped"))
+      },
+    })
+    const link = path.join(tmp.path, "swapped")
+    const failure = new Error("listing failed")
+    const exit = await Effect.runPromiseExit(
+      listFailure(tmp.path, "swapped", Cause.die(failure)).pipe(
+        Effect.provide(
+          stubbedFS({ realPath: (target) => Effect.succeed(target === link ? path.join(tmp.path, "inside") : target) }),
+        ),
+      ),
+    )
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+  })
+
   // A folder the server may not read, or a path under a folder it may not search, is no client mistake whether or
   // not the path exists: the logged 500 of the listing's own failure, not the existence check's, and not a 404.
   ;(process.platform === "win32" || process.getuid?.() === 0 ? test.skip : test)(

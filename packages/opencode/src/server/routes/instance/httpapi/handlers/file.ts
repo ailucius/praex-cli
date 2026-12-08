@@ -64,10 +64,11 @@ const pathMistake = Effect.fnUntraced(function* (directory: string, requested: s
   if (real === undefined) return undefined
   if (real === "missing") return "missing" as const
   if (!FSUtil.contains(root.value, real.value)) return "escapes" as const
-  // The type, "Gone" when it was deleted since the check above, or undefined for a fault (EIO, say). A fault is
-  // no client mistake, so it stays the logged 500: the pre-check lets the service call run, and the listing's
-  // re-check raises the listing's failure again.
-  const found = yield* fs.stat(target).pipe(
+  // The type of the resolved path, not of `target`, whose symlink may point elsewhere by now; "Gone" when it was
+  // deleted since the check above, or undefined for a fault (EIO, say). A fault is no client mistake, so it stays
+  // the logged 500: the pre-check lets the service call run, and the listing's re-check raises the listing's
+  // failure again.
+  const found = yield* fs.stat(real.value).pipe(
     Effect.map((info) => info.type),
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("Gone" as const)),
     Effect.orElseSucceed(() => undefined),
