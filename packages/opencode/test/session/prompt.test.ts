@@ -37,6 +37,7 @@ import { SessionSummary } from "../../src/session/summary"
 import { Instruction } from "../../src/session/instruction"
 import { Memory } from "../../src/session/memory"
 import { SessionProcessor } from "../../src/session/processor"
+import { MAX_NUDGES } from "../../src/session/nudge"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionRevert } from "../../src/session/revert"
 import { SessionRunState } from "../../src/session/run-state"
@@ -780,13 +781,15 @@ it.instance("10-23: nudges stop after three in one turn", () =>
   }),
 )
 
-it.instance("10-23: a headless run that used tools gets one completion check before it ends", () =>
+// 12-08: the headless completion check is gone. An empty reply after tool use, and a question at the end of a
+// headless top-level run, get a nudge instead (nudge.ts).
+it.instance("12-08: a headless run that changed files ends on its answer, with no completion check", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)
     const prompt = yield* SessionPrompt.Service
     const sessions = yield* Session.Service
     const session = yield* sessions.create({
-      title: "Verify",
+      title: "Headless done",
       permission: [{ permission: "*", pattern: "*", action: "allow" }],
     })
     yield* prompt.prompt({
@@ -797,60 +800,220 @@ it.instance("10-23: a headless run that used tools gets one completion check bef
     })
     yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
     yield* llm.text("Done.")
-    yield* llm.text("Checked: out.txt exists and has the right content.")
     process.env.PRAEX_HEADLESS = "1"
-    const result = yield* prompt.loop({ sessionID: session.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
-    expect(yield* llm.calls).toBe(3)
-    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Before you finish, check your work against the original request")
-    expect(result.parts.some((part) => part.type === "text" && part.text.startsWith("Checked:"))).toBe(true)
+    const result = yield* prompt
+      .loop({ sessionID: session.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(2)
+    expect((yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("check your work"))).toBe(false)
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Done.")).toBe(true)
   }),
 )
 
-it.instance("10-23: no completion check in an interactive session or a headless answer without tools", () =>
+it.instance("12-08: a headless run that ends on a question gets a nudge and finishes", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)
     const prompt = yield* SessionPrompt.Service
     const sessions = yield* Session.Service
-    const a = yield* sessions.create({ title: "Interactive", permission: [{ permission: "*", pattern: "*", action: "allow" }] })
-    yield* prompt.prompt({ sessionID: a.id, agent: "build", noReply: true, parts: [{ type: "text", text: "write out.txt" }] })
-    yield* llm.tool("first", { value: "first" })
-    yield* llm.text("Done.")
-    yield* prompt.loop({ sessionID: a.id })
-    expect(yield* llm.calls).toBe(2)
-
-    const b = yield* sessions.create({ title: "Headless chat", permission: [{ permission: "*", pattern: "*", action: "allow" }] })
-    yield* prompt.prompt({ sessionID: b.id, agent: "build", noReply: true, parts: [{ type: "text", text: "what is 2+2?" }] })
-    yield* llm.text("4")
+    const session = yield* sessions.create({
+      title: "Headless question",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "write out.txt" }],
+    })
+    yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
+    yield* llm.text("Want me to continue?")
+    yield* llm.text("Done: wrote out.txt.")
     process.env.PRAEX_HEADLESS = "1"
-    yield* prompt.loop({ sessionID: b.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    const result = yield* prompt
+      .loop({ sessionID: session.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
     expect(yield* llm.calls).toBe(3)
+    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Nobody can answer questions in this run")
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Done: wrote out.txt.")).toBe(true)
   }),
 )
 
-it.instance("10-24: no completion check after a read-only turn or inside a subagent", () =>
+it.instance("12-08: an interactive turn that ends on a question ends there", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)
     const prompt = yield* SessionPrompt.Service
     const sessions = yield* Session.Service
-    const a = yield* sessions.create({ title: "Look only", permission: [{ permission: "*", pattern: "*", action: "allow" }] })
-    yield* prompt.prompt({ sessionID: a.id, agent: "build", noReply: true, parts: [{ type: "text", text: "what is in here?" }] })
-    yield* llm.tool("bash", { command: "ls -la 2>/dev/null | head -5", description: "List files" })
-    yield* llm.text("Two files.")
-    process.env.PRAEX_HEADLESS = "1"
-    yield* prompt.loop({ sessionID: a.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    const session = yield* sessions.create({
+      title: "Interactive question",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "write out.txt" }],
+    })
+    yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
+    yield* llm.text("Want me to continue?")
+    yield* llm.text("Done: wrote out.txt.")
+    const result = yield* prompt.loop({ sessionID: session.id })
     expect(yield* llm.calls).toBe(2)
+    expect(yield* llm.pending).toBe(1)
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Want me to continue?")).toBe(true)
+  }),
+)
 
+it.instance("12-08: inside a headless subagent a question ends the turn, an empty reply still gets a nudge", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const parent = yield* sessions.create({
+      title: "Parent",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
     const child = yield* sessions.create({
-      parentID: a.id,
+      parentID: parent.id,
       title: "Subagent",
       permission: [{ permission: "*", pattern: "*", action: "allow" }],
     })
-    yield* prompt.prompt({ sessionID: child.id, agent: "build", noReply: true, parts: [{ type: "text", text: "write out.txt" }] })
+    yield* prompt.prompt({
+      sessionID: child.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "write out.txt" }],
+    })
     yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
-    yield* llm.text("Done.")
+    yield* llm.text("Want me to continue?")
     process.env.PRAEX_HEADLESS = "1"
-    yield* prompt.loop({ sessionID: child.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
-    expect(yield* llm.calls).toBe(4)
+    yield* prompt
+      .loop({ sessionID: child.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(2)
+
+    yield* prompt.prompt({
+      sessionID: child.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "list the markdown files" }],
+    })
+    yield* llm.tool("glob", { pattern: "*.md" })
+    yield* llm.text("")
+    yield* llm.text("None.")
+    process.env.PRAEX_HEADLESS = "1"
+    yield* prompt
+      .loop({ sessionID: child.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(5)
+    expect(JSON.stringify((yield* llm.hits)[4].body)).toContain("Your last reply was empty")
+  }),
+)
+
+it.instance("12-08: an empty reply after tool use gets a nudge, in an interactive session too", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Empty reply",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "list the markdown files" }],
+    })
+    yield* llm.tool("glob", { pattern: "*.md" })
+    yield* llm.text("")
+    yield* llm.text("Done.")
+    const result = yield* prompt.loop({ sessionID: session.id })
+    expect(yield* llm.calls).toBe(3)
+    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Your last reply was empty")
+    expect(result.parts.some((part) => part.type === "text" && part.text === "Done.")).toBe(true)
+  }),
+)
+
+it.instance("12-08: an empty reply with no tool use in the turn ends the turn", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const a = yield* sessions.create({
+      title: "Bare chat",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({ sessionID: a.id, agent: "build", noReply: true, parts: [{ type: "text", text: "hi" }] })
+    yield* llm.text("")
+    yield* prompt.loop({ sessionID: a.id })
+    expect(yield* llm.calls).toBe(1)
+
+    const b = yield* sessions.create({
+      title: "Bare headless",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({ sessionID: b.id, agent: "build", noReply: true, parts: [{ type: "text", text: "hi" }] })
+    yield* llm.text("")
+    process.env.PRAEX_HEADLESS = "1"
+    yield* prompt.loop({ sessionID: b.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(2)
+  }),
+)
+
+it.instance("12-08: repeated empty replies stop after the nudge limit", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Empty limit",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "list the markdown files" }],
+    })
+    yield* llm.tool("glob", { pattern: "*.md" })
+    for (let i = 0; i < 5; i++) yield* llm.text("")
+    yield* prompt.loop({ sessionID: session.id })
+    expect(yield* llm.calls).toBe(1 + 1 + MAX_NUDGES)
+  }),
+)
+
+// The StructuredOutput step ends the loop where structured output is captured (prompt.ts, `structured !== undefined`
+// returns "break"), so the nudge check at the top of the loop never sees it.
+it.instance("12-08: a structured-output turn that ends through StructuredOutput gets no nudge", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Structured",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "how many markdown files are here?" }],
+      format: new SessionV1.OutputFormatJsonSchema({
+        type: "json_schema",
+        schema: { type: "object", properties: { count: { type: "number" } }, required: ["count"] },
+        retryCount: 0,
+      }),
+    })
+    yield* llm.tool("glob", { pattern: "*.md" })
+    yield* llm.tool("StructuredOutput", { count: 0 })
+    yield* llm.text("")
+    process.env.PRAEX_HEADLESS = "1"
+    const result = yield* prompt
+      .loop({ sessionID: session.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(2)
+    expect(yield* llm.pending).toBe(1)
+    expect(result.info.role === "assistant" ? result.info.structured : undefined).toEqual({ count: 0 })
   }),
 )
 

@@ -326,7 +326,7 @@ export function MessageTimeline(props: {
   // declared before the first memo that reads it: memos run as they are created, so a later
   // declaration is still uninitialised there and throws once a chat has a second turn
   const getMsgParts = (msgId: string) => sync().data.part[msgId] ?? emptyParts
-  // replies to a hidden nudge or completion check belong to the person's turn before it (turnOwners)
+  // replies to a hidden nudge belong to the person's turn before it (turnOwners)
   const owners = createMemo(() => turnOwners(sessionMessages(), getMsgParts))
   const assistantMessagesByParent = createMemo(() => {
     const result = new Map<string, AssistantMessage[]>()

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { changesSomething, nudgeReason } from "../../src/session/nudge"
+import { nudgeReason } from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
 describe("nudgeReason", () => {
@@ -42,63 +42,32 @@ describe("nudgeReason", () => {
       nudgeReason("stop", 'The format is:\n```xml\n<tool_call>\n{"name": "bash"}\n</tool_call>\n```\nThat is all it needs.'),
     ).toBeUndefined()
   })
-})
 
-describe("changesSomething", () => {
-  const bash = (command: string) => changesSomething("bash", { command })
-  test("file tools and writing commands change something", () => {
-    expect(changesSomething("write", { filePath: "a.py" })).toBe(true)
-    expect(changesSomething("apply_patch", {})).toBe(true)
-    expect(bash("pip install -r requirements.txt")).toBe(true)
-    expect(bash("echo hi > out.txt")).toBe(true)
-    expect(bash("sed -i 's/a/b/' x.py")).toBe(true)
-    expect(bash("find . -name '*.pyc' -delete")).toBe(true)
-    expect(bash("git commit -m x")).toBe(true)
-    expect(bash("ls && python3 build.py")).toBe(true)
-    expect(bash("cat $(ls)")).toBe(true)
+  test("12-08: an empty reply after tool use gets a nudge", () => {
+    expect(nudgeReason("stop", "", { usedTools: true })).toBe("empty")
+    expect(nudgeReason("stop", "  \n", { usedTools: true })).toBe("empty")
+    expect(nudgeReason("stop", "", { usedTools: true, headless: true })).toBe("empty")
   })
-  test("reading and searching do not", () => {
-    expect(changesSomething("read", { filePath: "a.py" })).toBe(false)
-    expect(changesSomething("grep", { pattern: "x" })).toBe(false)
-    expect(bash("ls -la src 2>/dev/null | head -20")).toBe(false)
-    expect(bash("cd src && grep -rn TODO . | wc -l")).toBe(false)
-    expect(bash("git status && git diff --stat")).toBe(false)
-    expect(bash("sed -n '1,40p' main.py")).toBe(false)
-    expect(bash("find . -name '*.py' 2>&1 | sort")).toBe(false)
+
+  test("12-08: an empty reply without tool use, or a step that did not stop, gets no empty nudge", () => {
+    expect(nudgeReason("stop", "", { usedTools: false })).toBeUndefined()
+    expect(nudgeReason("stop", "")).toBeUndefined()
+    expect(nudgeReason("length", "", { usedTools: true })).toBe("cut")
+    expect(nudgeReason("tool-calls", "", { usedTools: true })).toBeUndefined()
   })
-  test("10-26: a read-only command handed an output file changes something", () => {
-    expect(bash("sed -n 'w output.txt' input.txt")).toBe(true)
-    expect(bash("sed 's/a/b/w out' in")).toBe(true)
-    expect(bash("sed -n '/error/W errors.log' app.log")).toBe(true)
-    expect(bash("sed 's/x/y/gw changed.txt' in")).toBe(true)
-    expect(bash("tree -o output.txt")).toBe(true)
-    expect(bash("uniq in out")).toBe(true)
-    expect(bash("xxd in out")).toBe(true)
-    expect(bash("xxd -r -p hex.txt data.bin")).toBe(true)
-    expect(bash("git diff --output=f")).toBe(true)
-    expect(bash("git log -p --output patch.txt")).toBe(true)
-    expect(bash("awk -i inplace '{ sub(/a/, \"b\") } 1' data.txt")).toBe(true)
-    expect(bash("sort -o sorted.txt names.txt")).toBe(true)
-    expect(bash("sort -u --output=sorted.txt names.txt")).toBe(true)
-    expect(bash("sort -uo sorted.txt names.txt")).toBe(true)
-  })
-  test("10-26: the same commands without an output file do not", () => {
-    expect(bash("cat a.txt b.txt")).toBe(false)
-    expect(bash("ls -lo src")).toBe(false)
-    expect(bash("grep -o 'v[0-9.]*' CHANGELOG.md")).toBe(false)
-    expect(bash("git diff HEAD~1 -- src")).toBe(false)
-    expect(bash("git grep -o TODO")).toBe(false)
-    expect(bash("sed 's/a/b/g' x.py")).toBe(false)
-    expect(bash("sed -n '/warning/p' app.log")).toBe(false)
-    expect(bash("sed 's/old word/new/' notes.txt")).toBe(false)
-    expect(bash("sort -u names.txt | uniq -c")).toBe(false)
-    expect(bash("uniq -f 1 names.txt")).toBe(false)
-    expect(bash("xxd -s 0x40 -l 64 data.bin")).toBe(false)
-    expect(bash("tree -L 2 src")).toBe(false)
-    expect(bash("find . -name '*.py' -o -name '*.pyc'")).toBe(false)
-    expect(bash("[ -f a -o -f b ] && uname -o")).toBe(false)
-    expect(bash("df --output=source,avail .")).toBe(false)
-    expect(bash("awk -F, '{ print $2 }' data.csv")).toBe(false)
+
+  test("12-08: a headless run that ends on a question gets a nudge", () => {
+    const questions = [
+      "Want me to continue with that now?",
+      "Analysis done.\n\nWant me to proceed with the row-2 diagnosis and the shrink pass?",
+      "**Should I also update the README?**",
+    ]
+    for (const text of questions) {
+      expect(nudgeReason("stop", text, { headless: true })).toBe("question")
+      expect(nudgeReason("stop", text, { headless: false })).toBeUndefined()
+      expect(nudgeReason("stop", text)).toBeUndefined()
+    }
+    expect(nudgeReason("stop", "Done. Is 3 the right count", { headless: true })).toBeUndefined()
   })
 })
 

@@ -130,7 +130,7 @@ function preserveRecentBudget(input: { cfg: ConfigV1.Info; model: Provider.Model
   )
 }
 
-// 10-24 (audit C09): the loop's hidden nudges and completion checks are user messages made only of synthetic
+// 10-24 (audit C09): the loop's hidden nudges are user messages made only of synthetic
 // text; they continue the person's turn and must not count as turns of their own. When no real turn comes
 // before (history already summarized), the first one still opens a turn so the recent tail can be kept.
 // The overflow replay below still picks them: replaying the nudge keeps the turn's work in the summary.
