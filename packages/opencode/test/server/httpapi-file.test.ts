@@ -373,4 +373,126 @@ describe("file HttpApi", () => {
     expect(loop.status).toBe(500)
     expect(loop.output).toContain(JSON.parse(loop.text).data.ref)
   })
+
+  // A folder is no file: the documented 400 that names the path as sent, not a logged 500.
+  test("content on a folder answers 400 Not a file", async () => {
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "folder", "inner.txt"), "inner")
+        await fs.symlink(path.join(dir, "folder"), path.join(dir, "inside-link"))
+      },
+    })
+
+    for (const requested of ["folder", "inside-link", "."]) {
+      const { status, text, output } = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
+      expect(status, requested).toBe(400)
+      expect(JSON.parse(text), requested).toEqual({
+        name: "BadRequest",
+        data: { message: `Not a file: ${requested}`, kind: "Query" },
+      })
+      expect(text, requested).not.toContain(tmp.path)
+      expect(output, requested).not.toMatch(/\bERROR\b/)
+    }
+  })
+
+  // As on GET /file, a path that leads outside answers one 400 whether or not its target exists, so the answer
+  // tells nothing about paths outside. A file that is missing inside still reads as empty text, as this route always
+  // answered: a dangling symlink that stays inside, a path through a file, a NUL byte and a name too long included.
+  // A symlink loop is a broken tree on the server: the logged 500, as on GET /file.
+  test("content answers one 400 for a path that leads outside, and empty text for a missing file inside", async () => {
+    await using outside = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "secret.txt"), "secret")
+        await fs.mkdir(path.join(dir, "folder"))
+      },
+    })
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "hello.txt"), "hello")
+        await fs.symlink(path.join(outside.path, "secret.txt"), path.join(dir, "secret-link"))
+        await fs.symlink(path.join(outside.path, "missing.txt"), path.join(dir, "dangling-link"))
+        await fs.symlink("dangling-link", path.join(dir, "chain-link"))
+        await fs.symlink(path.relative(dir, path.join(outside.path, "missing.txt")), path.join(dir, "relative-link"))
+        await fs.symlink(outside.path, path.join(dir, "out"))
+        await fs.symlink("missing-inside", path.join(dir, "dangling-inside"))
+        await fs.symlink("self", path.join(dir, "self"))
+      },
+    })
+    const sibling = path.relative(tmp.path, outside.path)
+
+    const answers = await Promise.all(
+      [
+        "secret-link",
+        "dangling-link",
+        "chain-link",
+        "relative-link",
+        "out",
+        "out/secret.txt",
+        "out/missing.txt",
+        "out/folder",
+        path.join(sibling, "secret.txt"),
+        path.join(sibling, "missing.txt"),
+      ].map(async (requested) => {
+        const response = await request(FilePaths.content, tmp.path, { path: requested })
+        return { requested, status: response.status, text: await response.text() }
+      }),
+    )
+    expect(JSON.parse(answers[0].text)).toEqual({
+      name: "BadRequest",
+      data: { message: "Path escapes the location", kind: "Query" },
+    })
+    for (const answer of answers) {
+      expect(answer.status, answer.requested).toBe(400)
+      expect(answer.text, answer.requested).toBe(answers[0].text)
+      expect(answer.text, answer.requested).not.toContain(tmp.path)
+      expect(answer.text, answer.requested).not.toContain(outside.path)
+    }
+
+    for (const requested of [
+      "missing.txt",
+      "no/such/file.txt",
+      "dangling-inside",
+      "hello.txt/x",
+      "a\u0000b",
+      "x".repeat(300),
+    ]) {
+      const { status, text, output } = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
+      expect(status, requested).toBe(200)
+      expect(JSON.parse(text), requested).toEqual({ type: "text", content: "" })
+      expect(output, requested).not.toMatch(/\bERROR\b/)
+    }
+
+    const loop = await requestWithOutput(FilePaths.content, tmp.path, { path: "self" })
+    expect(loop.status).toBe(500)
+    expect(loop.output).toContain(JSON.parse(loop.text).data.ref)
+  })
+
+  // A fault is no client mistake. A file the server may not read, or one in a folder it may not search, is the
+  // logged 500, as on GET /file; it does not read as a missing file.
+  ;(process.platform === "win32" || process.getuid?.() === 0 ? test.skip : test)(
+    "content keeps a logged 500 for a file the server may not read",
+    async () => {
+      await using tmp = await tmpdir({
+        git: true,
+        init: async (dir) => {
+          await Bun.write(path.join(dir, "locked.txt"), "locked")
+          await fs.chmod(path.join(dir, "locked.txt"), 0o000)
+          await Bun.write(path.join(dir, "locked", "inner.txt"), "inner")
+          await fs.chmod(path.join(dir, "locked"), 0o000)
+        },
+        dispose: (dir) => fs.chmod(path.join(dir, "locked"), 0o755),
+      })
+
+      for (const requested of ["locked.txt", "locked/inner.txt"]) {
+        const { status, text, output } = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
+        expect(status, requested).toBe(500)
+        const body = JSON.parse(text)
+        expect(body, requested).toMatchObject({ name: "UnknownError" })
+        expect(output, requested).toContain(body.data.ref)
+        expect(output, requested).toMatch(/EACCES|PermissionDenied/)
+      }
+    },
+  )
 })

@@ -25,14 +25,6 @@ function pathEscapes() {
   return badPath("Path escapes the location")
 }
 
-// A symlink inside the location can point outside it. The filesystem service compares real paths and
-// dies on that; compare them here first so it is the same 400. Call only for a path that exists.
-const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: string) {
-  const fs = yield* FSUtil.Service
-  const [root, real] = yield* Effect.all([fs.realPath(directory), fs.realPath(target)]).pipe(Effect.orDie)
-  return !FSUtil.contains(root, real)
-})
-
 // Linux follows at most 40 symlinks on one path; so does the walk below.
 const maxLinks = 40
 
@@ -100,7 +92,7 @@ const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<st
 }
 
 // Whether a path resolves: "missing" when the existence check says it names nothing (ELOOP counts, and the walk in
-// listRefusal then finds the loop and treats it as a fault). Any other failure (EACCES, EIO) is a fault, not a missing
+// pathMistake then finds the loop and treats it as a fault). Any other failure (EACCES, EIO) is a fault, not a missing
 // path, and fails with its error.
 const pathPresence = (target: string): Effect.Effect<"present" | "missing", PlatformError, FSUtil.Service> =>
   FSUtil.Service.use((fs) => fs.exists(target)).pipe(
@@ -108,44 +100,55 @@ const pathPresence = (target: string): Effect.Effect<"present" | "missing", Plat
     Effect.catchIf(namesNothing, () => Effect.succeed("missing" as const)),
   )
 
-// The client mistake that keeps GET /file from listing a path (the filesystem service dies on each), or
-// undefined when there is none. The path is the one the client sent, relative to the location. Check it the way
-// the service does: it stays inside the location as written, leads inside the location's real folder, exists, and
-// is a folder. A fault in a check (EACCES, EIO) is no client mistake: undefined lets the listing run, so its own
-// failure is the logged 500. The only failure is the 404 for a missing path.
-const listRefusal = Effect.fnUntraced(function* (directory: string, requested: string) {
+// The client mistake that keeps the filesystem service from serving a path as `type` (it dies on each): "escapes"
+// (the path leads outside the location), "missing", "type" (it exists, but is not a `type`), or undefined when there
+// is none. GET /file lists folders and GET /file/content reads files; each answers these its own way. The path is the
+// one the client sent, relative to the location. Check it the way the service does: it stays inside the location as
+// written, leads inside the location's real folder, exists, and has the type asked for. A fault in a check (EACCES,
+// EIO) is no client mistake: undefined lets the service call run, so its own failure is the logged 500.
+const pathMistake = Effect.fnUntraced(function* (directory: string, requested: string, type: "File" | "Directory") {
   const fs = yield* FSUtil.Service
   const target = path.resolve(directory, requested)
-  const missing = () => new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
-  if (!FSUtil.contains(directory, target)) return pathEscapes()
+  if (!FSUtil.contains(directory, target)) return "escapes" as const
   const presence = yield* pathPresence(target).pipe(Effect.orElseSucceed(() => undefined))
   if (presence === undefined) return undefined
   const root = yield* look(fs.realPath(directory))
   if (root === undefined) return undefined
-  if (root === "missing") return yield* missing()
+  if (root === "missing") return "missing" as const
   if (presence === "missing") {
     // Where the path leads, not whether its end exists, tells missing from outside: a symlink to a missing path
     // outside is the same 400 as one to a path outside that exists.
     const end = yield* leadsTo(fs, root.value, path.relative(directory, target).split(path.sep))
     if (end === undefined) return undefined
-    if (!FSUtil.contains(root.value, end)) return pathEscapes()
-    return yield* missing()
+    if (!FSUtil.contains(root.value, end)) return "escapes" as const
+    return "missing" as const
   }
   const real = yield* look(fs.realPath(target))
   if (real === undefined) return undefined
-  if (real === "missing") return yield* missing()
-  if (!FSUtil.contains(root.value, real.value)) return pathEscapes()
+  if (real === "missing") return "missing" as const
+  if (!FSUtil.contains(root.value, real.value)) return "escapes" as const
   // The type, "Gone" when it was deleted since the check above, or undefined for a fault (EIO, say). A fault is
-  // no client mistake, so it stays the logged 500: the pre-check lets the listing run, and the re-check raises
-  // the listing's failure again.
-  const type = yield* fs.stat(target).pipe(
+  // no client mistake, so it stays the logged 500: the pre-check lets the service call run, and the listing's
+  // re-check raises the listing's failure again.
+  const found = yield* fs.stat(target).pipe(
     Effect.map((info) => info.type),
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("Gone" as const)),
     Effect.orElseSucceed(() => undefined),
   )
-  if (type === "Gone") return yield* missing()
-  if (type === undefined || type === "Directory") return undefined
-  return badPath(`Not a directory: ${requested}`)
+  if (found === "Gone") return "missing" as const
+  if (found === undefined || found === type) return undefined
+  return "type" as const
+})
+
+// The answer GET /file gives instead of listing a path, or undefined when the listing may run. The only failure is
+// the 404 for a missing path.
+const listRefusal = Effect.fnUntraced(function* (directory: string, requested: string) {
+  const mistake = yield* pathMistake(directory, requested, "Directory")
+  if (mistake === "escapes") return pathEscapes()
+  if (mistake === "type") return badPath(`Not a directory: ${requested}`)
+  if (mistake === "missing")
+    return yield* new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
+  return undefined
 })
 
 // A listing failed after listRefusal passed: the path changed in between (a folder deleted, a symlink
@@ -252,11 +255,11 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
     })
 
     const content = Effect.fn("FileHttpApi.content")(function* (ctx: { query: { path: string } }) {
-      const directory = (yield* InstanceState.context).directory
-      const file = path.resolve(directory, ctx.query.path)
-      if (!FSUtil.contains(directory, file)) return pathEscapes()
-      if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(file)))) return { type: "text" as const, content: "" }
-      if (yield* resolvesOutside(directory, file)) return pathEscapes()
+      const mistake = yield* pathMistake((yield* InstanceState.context).directory, ctx.query.path, "File")
+      if (mistake === "escapes") return pathEscapes()
+      if (mistake === "type") return badPath(`Not a file: ${ctx.query.path}`)
+      // A missing file reads as empty text, as this route has always answered.
+      if (mistake === "missing") return { type: "text" as const, content: "" }
       return yield* filesystem(
         FileSystem.Service.use((fs) => fs.read({ path: RelativePath.make(ctx.query.path) })),
       ).pipe(
