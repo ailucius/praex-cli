@@ -180,6 +180,13 @@ export function sweepProfiles(): void {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue
     }
-    fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true })
+    const full = path.join(os.tmpdir(), name)
+    try {
+      const st = fs.lstatSync(full)
+      if (st.isSymbolicLink() || !st.isDirectory()) continue
+      const me = process.getuid?.()
+      if (me !== undefined && st.uid !== me) continue
+      fs.rmSync(full, { recursive: true, force: true })
+    } catch {}
   }
 }

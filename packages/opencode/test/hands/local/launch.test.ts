@@ -65,7 +65,13 @@ const cmdlineCount = (needle: string) => {
 
 const dirs: string[] = []
 afterEach(() => {
-  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+  for (const d of dirs.splice(0)) {
+    try {
+      for (const sub of fs.readdirSync(d)) fs.chmodSync(path.join(d, sub), 0o700)
+      fs.chmodSync(d, 0o700)
+    } catch {}
+    fs.rmSync(d, { recursive: true, force: true })
+  }
 })
 
 describe.skipIf(!chrome)("real browser", () => {
@@ -91,5 +97,29 @@ describe.skipIf(!chrome)("real browser", () => {
     sweepProfiles()
     expect(fs.existsSync(dead)).toBe(false)
     expect(fs.existsSync(own)).toBe(true)
+  })
+
+  test("an unremovable or foreign entry does not stop the sweep", () => {
+    const stuck = path.join(os.tmpdir(), "praex-test-browser-999999998-a")
+    fs.mkdirSync(path.join(stuck, "inner"), { recursive: true })
+    fs.writeFileSync(path.join(stuck, "inner", "f"), "x")
+    fs.chmodSync(path.join(stuck, "inner"), 0o500)
+    const gone = path.join(os.tmpdir(), "praex-test-browser-999999997-z")
+    fs.mkdirSync(gone, { recursive: true })
+    dirs.push(stuck, gone)
+    expect(() => sweepProfiles()).not.toThrow()
+    expect(fs.existsSync(gone)).toBe(false)
+    expect(fs.existsSync(path.join(stuck, "inner", "f"))).toBe(true)
+  })
+
+  test("a symlink entry is skipped", () => {
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), "praex-sweep-target-"))
+    fs.writeFileSync(path.join(target, "keep"), "x")
+    const link = path.join(os.tmpdir(), "praex-test-browser-999999996-l")
+    fs.symlinkSync(target, link)
+    dirs.push(target, link)
+    sweepProfiles()
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(fs.existsSync(path.join(target, "keep"))).toBe(true)
   })
 })
