@@ -1315,6 +1315,27 @@ describe("download and extract destinations", () => {
       ctx,
       GIT,
     ],
+    // the other files they write: wget's log, curl's headers, cookies, traces and error output
+    ["wget -o ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget -qo ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget --output-file=/home/dev/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget -a ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget --append-output /home/dev/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget -O out.json -o ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["curl -D .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["curl -sSD .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["curl --dump-header .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["curl -c ~/.config/praex/x https://example.com/x", user, CONFIG],
+    ["curl --cookie-jar ~/.config/praex/x https://example.com/x", user, CONFIG],
+    ["curl --trace ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["curl --trace-ascii ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["curl --stderr ~/.bashrc https://example.com/x", ctx, SHELL],
+    // --output-dir is for -o and -O only
+    ["curl --output-dir vendor -D .git/hooks/pre-commit -o out.json https://example.com/x", ctx, GIT],
+    // gtar and bsdtar are tar
+    ["gtar -xzf a.tgz -C ~/.config/praex", user, CONFIG],
+    ["gtar xzf a.tgz -C ~/.config/praex", user, CONFIG],
+    ["bsdtar -xf a.tgz -C ~/.config/praex", user, CONFIG],
   ])("asks: %s", (command, context, wanted) => {
     expect(reason(command, context)).toBe(wanted!)
   })
@@ -1326,6 +1347,19 @@ describe("download and extract destinations", () => {
     "wget -O - https://example.com/.npmrc",
     "wget -qO- https://example.com/.npmrc",
     "wget -O - -P ~/.config/praex https://example.com/p.js",
+    "curl --stderr - https://example.com/x",
+    "curl -D - https://example.com/x",
+    "curl -c - https://example.com/x",
+    "curl --trace - https://example.com/x",
+    "curl --trace-ascii - https://example.com/x",
+    "wget -o - https://example.com/x",
+    // a log or header file in the project that runs no code
+    "curl -sD headers.txt -o out.json https://example.com/x",
+    "wget -o wget.log https://example.com/x.sh",
+    // extracting into the project folder (the cwd) is ordinary work
+    "unzip a.zip",
+    "gtar -xzf a.tgz",
+    "bsdtar -xf a.tgz",
     // unzip's -o overwrites, it takes no value
     "unzip -o a.zip -d vendor",
     // create mode reads the folder after -C, it writes nothing there
@@ -1359,7 +1393,7 @@ describe("download and extract destinations", () => {
     expect(asks(command, user)).toBeUndefined()
   })
 
-  test("a download without a folder lands in the cwd; a command that saves nothing writes nothing", () => {
+  test("a download or an extraction without a folder lands in the cwd; a command that saves nothing writes nothing", () => {
     const inner = {
       cwd: "/work/proj/.praex/command",
       roots: ["/work/proj/.praex/command", "/work/proj"],
@@ -1369,9 +1403,16 @@ describe("download and extract destinations", () => {
     expect(reason('curl -O "$URL"', inner)).toBe(CONFIG)
     expect(reason("wget https://example.com/x.md", inner)).toBe(CONFIG)
     expect(reason("tar -xzf a.tgz -C .", inner)).toBe(CONFIG)
+    expect(reason("tar -xzf a.tgz", inner)).toBe(CONFIG)
+    expect(reason("tar xzf a.tgz", inner)).toBe(CONFIG)
+    expect(reason("gtar -xzf a.tgz", inner)).toBe(CONFIG)
+    expect(reason("unzip a.zip", inner)).toBe(CONFIG)
+    expect(reason("unzip -o a.zip", inner)).toBe(CONFIG)
     expect(asks("wget --version", inner)).toBeUndefined()
     expect(asks("curl --help", inner)).toBeUndefined()
     expect(asks("curl -s https://example.com/x.md", inner)).toBeUndefined()
+    expect(asks("tar -tzf a.tgz", inner)).toBeUndefined()
+    expect(asks("tar -czf ../out.tgz .", inner)).toBeUndefined()
   })
 
   test("the file OPENCODE_CONFIG names is a config location, resolved as the folder OPENCODE_CONFIG_DIR names is", () => {

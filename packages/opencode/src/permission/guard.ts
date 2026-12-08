@@ -80,6 +80,7 @@ const RUNNERS = new Set([...SHELLS, "eval", "source", ".", "xargs"])
 // interpreters that take a script as an argument: python -c, node -e, perl -ne, ruby -e
 const INTERPRETERS = /^(python(\d+(\.\d+)?)?|node|bun|ruby|perl)$/
 const DOWNLOADERS = new Set(["curl", "wget"])
+const TARS = new Set(["tar", "gtar", "bsdtar"])
 const WRAPPERS = new Set(["env", "nice", "nohup", "time", "command", "builtin", "exec", "stdbuf", "ionice", "timeout"])
 // wrapper options that take the next word as their value ("env -u NAME", "nice -n 10", "timeout -s KILL")
 const WRAPPER_VALUES: Record<string, string[]> = {
@@ -853,7 +854,7 @@ function writtenFiles(words: Command): Word[] {
   const args = words.slice(1)
   if (head === "tee") return operands(args)
   if (DOWNLOADERS.has(head)) return downloaded(head, args)
-  if (head === "tar" || head === "unzip") return extracted(head, args)
+  if (TARS.has(head) || head === "unzip") return extracted(head, args)
   if (head === "cp" || head === "mv" || head === "ln" || head === "install") {
     let folder: Word | undefined
     const list: Word[] = []
@@ -1033,11 +1034,18 @@ function urlName(url: Word): string | undefined {
   return ["", ".", ".."].includes(name) ? undefined : name
 }
 
+// The other files curl and wget write, each where its option names it (curl's --output-dir is for -o and -O only):
+// curl's headers, cookies, traces and error output, wget's log
+const SIDE_OUTPUTS: Record<string, string[]> = {
+  curl: ["-D", "--dump-header", "-c", "--cookie-jar", "--trace", "--trace-ascii", "--stderr"],
+  wget: ["-o", "--output-file", "-a", "--append-output"],
+}
+
 // The files curl and wget save. curl saves only with -o FILE, or with -O under the names of its URLs, and both go into
 // its --output-dir when one is given. wget saves the file each URL names into its -P folder (the cwd by default),
 // unless -O names one file for all of them. "-" is the standard output. Under URL names, an UNNAMED file stands for
 // the names not known here (a URL built from a variable, a name the server picks): in the folder given, or in the cwd
-// when a URL's name is not known.
+// when a URL's name is not known. The files of SIDE_OUTPUTS come too.
 function downloaded(head: string, args: Command): Word[] {
   const curl = head === "curl"
   const [fileOptions, folderOptions] = curl
@@ -1047,16 +1055,19 @@ function downloaded(head: string, args: Command): Word[] {
         ["-P", "--directory-prefix"],
       ]
   const files: Word[] = []
+  const side: Word[] = []
   let folder: Word | undefined
   // files are saved under the names of the URLs: by wget unless -O names one file, by curl with -O
   let named = !curl
   // URLs given by option (curl --url URL)
   const given: Word[] = []
   const urls = getopt(args, TAKES[head]!, (option, value) => {
+    const written = value && value.text !== "-" ? [value] : []
     if (fileOptions.includes(option)) {
       if (!curl) named = false
-      if (value && value.text !== "-") files.push(value)
-    } else if (folderOptions.includes(option)) folder = value
+      files.push(...written)
+    } else if (SIDE_OUTPUTS[head]!.includes(option)) side.push(...written)
+    else if (folderOptions.includes(option)) folder = value
     else if (curl && ["-O", "--remote-name", "--remote-name-all"].includes(option)) named = true
     else if (curl && option === "--url" && value) given.push(value)
   })
@@ -1068,13 +1079,18 @@ function downloaded(head: string, args: Command): Word[] {
       ]
     : []
   // wget's -O file is not put in its -P folder
-  return [...(curl ? files.map((file) => within(folder, file)) : files), ...names.map((file) => within(folder, file))]
+  return [
+    ...(curl ? files.map((file) => within(folder, file)) : files),
+    ...names.map((file) => within(folder, file)),
+    ...side,
+  ]
 }
 
-// The folders tar and unzip extract into, each judged as a write of an UNNAMED file directly inside it: tar's -C
-// folders in extract mode (-x, --extract, --get; the other modes write nothing there), unzip's -d folder.
+// The folders tar (gtar, bsdtar) and unzip extract into, each judged as a write of an UNNAMED file directly inside it:
+// tar's -C folders in extract mode (-x, --extract, --get; the other modes write nothing there), unzip's -d folder, and
+// the cwd when there is none.
 function extracted(head: string, args: Command): Word[] {
-  const tar = head === "tar"
+  const tar = TARS.has(head)
   const folders: Word[] = []
   let extract = !tar
   const each = (option: string, value?: Word) => {
@@ -1089,8 +1105,9 @@ function extracted(head: string, args: Command): Word[] {
     for (const letter of args[0].text) each(`-${letter}`, TAKES.tar!.short.includes(letter) ? args[next++] : undefined)
     rest = args.slice(next)
   }
-  getopt(rest, TAKES[head]!, each)
-  return extract ? folders.map((folder) => within(folder, UNNAMED)) : []
+  getopt(rest, TAKES[tar ? "tar" : "unzip"]!, each)
+  if (!extract) return []
+  return folders.length ? folders.map((folder) => within(folder, UNNAMED)) : [UNNAMED]
 }
 
 const SEPARATOR = path.sep === "\\" ? /[\\/]/ : "/"
