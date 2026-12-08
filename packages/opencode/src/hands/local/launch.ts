@@ -1,0 +1,185 @@
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import type { Readable, Writable } from "node:stream"
+import { connectPipe, type Cdp } from "./cdp"
+
+export const NO_BROWSER =
+  "The test browser needs Chrome, Chromium, Edge or Brave. None was found. Install one, or set PRAEX_BROWSER to its path."
+export const ROOT =
+  "Chrome will not run as root with its sandbox on. Run Praex as a normal user, or set PRAEX_BROWSER_NO_SANDBOX=1 to run it without the sandbox."
+
+const LINUX_NAMES = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
+const MAC_APPS = [
+  "Google Chrome.app/Contents/MacOS/Google Chrome",
+  "Chromium.app/Contents/MacOS/Chromium",
+  "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "Brave Browser.app/Contents/MacOS/Brave Browser",
+]
+
+/** PRAEX_BROWSER, then the usual Chrome-family names. Never downloads anything. */
+export function findBrowser(opts: {
+  env: Record<string, string | undefined>
+  platform: NodeJS.Platform
+  home: string
+  exists(p: string): boolean
+  which(name: string): string | undefined
+}): string | undefined {
+  const own = opts.env.PRAEX_BROWSER
+  if (own && opts.exists(own)) return own
+  if (opts.platform === "darwin") {
+    for (const root of ["/Applications", path.join(opts.home, "Applications")]) {
+      for (const app of MAC_APPS) {
+        const p = path.join(root, app)
+        if (opts.exists(p)) return p
+      }
+    }
+    return undefined
+  }
+  for (const name of LINUX_NAMES) {
+    const found = opts.which(name)
+    if (found) return found
+  }
+  return undefined
+}
+
+function whichIn(env: Record<string, string | undefined>) {
+  return (name: string): string | undefined => {
+    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+      if (!dir) continue
+      const p = path.join(dir, name)
+      try {
+        if (fs.statSync(p).isFile()) {
+          fs.accessSync(p, fs.constants.X_OK)
+          return p
+        }
+      } catch {}
+    }
+    return undefined
+  }
+}
+
+export type Launched = { cdp: Cdp; pid: number; exited: Promise<void>; close(): Promise<void> }
+
+const START_TIMEOUT_MS = 10_000
+const CLOSE_WAIT_MS = 3_000
+
+export async function launch(opts: {
+  profileDir: string
+  extraArgs?: string[]
+  env?: Record<string, string | undefined>
+  uid?: () => number | undefined
+}): Promise<Launched> {
+  const env = opts.env ?? process.env
+  const binary = findBrowser({
+    env,
+    platform: process.platform,
+    home: os.homedir(),
+    exists: fs.existsSync,
+    which: whichIn(env),
+  })
+  if (!binary) throw new Error(NO_BROWSER)
+  const noSandbox = env.PRAEX_BROWSER_NO_SANDBOX === "1"
+  const uid = opts.uid ?? (() => process.getuid?.())
+  if (uid() === 0 && !noSandbox) throw new Error(ROOT)
+
+  const args = [
+    "--headless=new",
+    "--remote-debugging-pipe",
+    `--user-data-dir=${opts.profileDir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--window-size=1280,800",
+    ...(noSandbox ? ["--no-sandbox"] : []),
+    ...(opts.extraArgs ?? []),
+    "about:blank",
+  ]
+  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] })
+  const pid = child.pid
+  let exitReason: string | undefined
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", (code, signal) => {
+      exitReason = signal ? `it exited on signal ${signal}` : `it exited with code ${code}`
+      resolve()
+    })
+    child.once("error", (err) => {
+      exitReason = err.message
+      resolve()
+    })
+  })
+  if (!pid) {
+    await exited
+    throw new Error(`Could not start the test browser: ${exitReason ?? "it did not start"}.`)
+  }
+  const cdp = connectPipe(child.stdio[3] as Writable, child.stdio[4] as Readable)
+
+  const kill = () => {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {}
+  }
+  const waitExit = (ms: number) =>
+    Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref?.())])
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const failure = await Promise.race([
+    cdp.send("Browser.getVersion").then(() => undefined, (e: Error) => e.message),
+    exited.then(() => exitReason ?? "it exited"),
+    new Promise<string>((r) => {
+      timer = setTimeout(() => r("it did not answer within 10 seconds"), START_TIMEOUT_MS)
+    }),
+  ])
+  clearTimeout(timer)
+  if (failure !== undefined) {
+    kill()
+    cdp.close()
+    const reason = exitReason ?? failure
+    throw new Error(`Could not start the test browser: ${reason}.`)
+  }
+
+  return {
+    cdp,
+    pid,
+    exited,
+    async close() {
+      try {
+        await Promise.race([cdp.send("Browser.close"), new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))])
+      } catch {}
+      if (!(await waitExit(CLOSE_WAIT_MS))) {
+        kill()
+        await exited
+      }
+      cdp.close()
+    },
+  }
+}
+
+const PREFIX = "praex-test-browser-"
+
+export function makeProfileDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `${PREFIX}${process.pid}-`))
+}
+
+/** Removes profile dirs left by Praex processes that are no longer running. Never this process's own. */
+export function sweepProfiles(): void {
+  let names: string[]
+  try {
+    names = fs.readdirSync(os.tmpdir())
+  } catch {
+    return
+  }
+  for (const name of names) {
+    const m = new RegExp(`^${PREFIX}(\\d+)-`).exec(name)
+    if (!m) continue
+    const pid = Number(m[1])
+    if (pid === process.pid) continue
+    try {
+      process.kill(pid, 0)
+      continue
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") continue
+    }
+    fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true })
+  }
+}

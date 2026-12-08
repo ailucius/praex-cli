@@ -1,0 +1,95 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { findBrowser, launch, makeProfileDir, sweepProfiles, NO_BROWSER, ROOT } from "../../../src/hands/local/launch"
+import { chromeBinary } from "../e2e/harness"
+
+const chrome = chromeBinary()
+
+const base = (over: Partial<Parameters<typeof findBrowser>[0]> = {}) => ({
+  env: {},
+  platform: "linux" as NodeJS.Platform,
+  home: "/home/u",
+  exists: () => false,
+  which: () => undefined,
+  ...over,
+})
+
+test("exact texts", () => {
+  expect(NO_BROWSER).toBe("The test browser needs Chrome, Chromium, Edge or Brave. None was found. Install one, or set PRAEX_BROWSER to its path.")
+  expect(ROOT).toBe("Chrome will not run as root with its sandbox on. Run Praex as a normal user, or set PRAEX_BROWSER_NO_SANDBOX=1 to run it without the sandbox.")
+})
+
+test("PRAEX_BROWSER wins", () => {
+  const r = findBrowser(base({ env: { PRAEX_BROWSER: "/x/chrome" }, exists: (p) => p === "/x/chrome", which: () => "/usr/bin/chromium" }))
+  expect(r).toBe("/x/chrome")
+})
+
+test("linux search order", () => {
+  const known: Record<string, string> = { chromium: "/usr/bin/chromium", "google-chrome": "/usr/bin/google-chrome" }
+  expect(findBrowser(base({ which: (n) => known[n] }))).toBe("/usr/bin/google-chrome")
+  const order: string[] = []
+  findBrowser(base({ which: (n) => (order.push(n), undefined) }))
+  expect(order).toEqual(["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"])
+})
+
+test("mac bundles, /Applications before ~/Applications", () => {
+  const sys = "/Applications/Chromium.app/Contents/MacOS/Chromium"
+  const usr = "/Users/u/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  const mac = (exists: (p: string) => boolean) => findBrowser(base({ platform: "darwin", home: "/Users/u", exists }))
+  expect(mac((p) => p === sys || p === usr)).toBe(sys)
+  expect(mac((p) => p === usr)).toBe(usr)
+})
+
+test("nothing found gives undefined, launch gives NO_BROWSER", async () => {
+  expect(findBrowser(base())).toBeUndefined()
+  await expect(launch({ profileDir: "/nonexistent", env: { PATH: "/nonexistent" } })).rejects.toThrow(NO_BROWSER)
+})
+
+test("root without the opt-in gives ROOT", async () => {
+  const bin = process.execPath
+  await expect(launch({ profileDir: "/nonexistent", env: { PRAEX_BROWSER: bin }, uid: () => 0 })).rejects.toThrow(ROOT)
+})
+
+const cmdlineCount = (needle: string) => {
+  let n = 0
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      if (fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(needle)) n++
+    } catch {}
+  }
+  return n
+}
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
+
+describe.skipIf(!chrome)("real browser", () => {
+  test("launch answers Browser.getVersion and close leaves no process", async () => {
+    const dir = makeProfileDir()
+    dirs.push(dir)
+    expect(dir.startsWith(path.join(os.tmpdir(), `praex-test-browser-${process.pid}-`))).toBe(true)
+    const b = await launch({ profileDir: dir, env: { ...process.env, PRAEX_BROWSER: chrome! } })
+    const v = await b.cdp.send<{ product: string }>("Browser.getVersion")
+    expect(v.product).toMatch(/Chrome/)
+    expect(b.pid).toBeGreaterThan(0)
+    expect(cmdlineCount(dir)).toBeGreaterThan(0)
+    await b.close()
+    await b.exited
+    expect(cmdlineCount(dir)).toBe(0)
+  }, 60000)
+
+  test("a dead owner's profile is swept", () => {
+    const dead = path.join(os.tmpdir(), "praex-test-browser-999999999-x")
+    fs.mkdirSync(dead, { recursive: true })
+    const own = makeProfileDir()
+    dirs.push(own, dead)
+    sweepProfiles()
+    expect(fs.existsSync(dead)).toBe(false)
+    expect(fs.existsSync(own)).toBe(true)
+  })
+})
