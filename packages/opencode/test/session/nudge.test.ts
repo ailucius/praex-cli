@@ -56,18 +56,32 @@ describe("nudgeReason", () => {
     expect(nudgeReason("tool-calls", "", { usedTools: true })).toBeUndefined()
   })
 
-  test("12-08: a headless run that ends on a question gets a nudge", () => {
+  test("12-08: a headless run that used tools and ends on a question gets a nudge", () => {
     const questions = [
       "Want me to continue with that now?",
       "Analysis done.\n\nWant me to proceed with the row-2 diagnosis and the shrink pass?",
       "**Should I also update the README?**",
     ]
     for (const text of questions) {
-      expect(nudgeReason("stop", text, { headless: true })).toBe("question")
-      expect(nudgeReason("stop", text, { headless: false })).toBeUndefined()
+      expect(nudgeReason("stop", text, { headless: true, usedTools: true })).toBe("question")
+      expect(nudgeReason("stop", text, { headless: false, usedTools: true })).toBeUndefined()
       expect(nudgeReason("stop", text)).toBeUndefined()
     }
-    expect(nudgeReason("stop", "Done. Is 3 the right count", { headless: true })).toBeUndefined()
+    expect(nudgeReason("stop", "Done. Is 3 the right count", { headless: true, usedTools: true })).toBeUndefined()
+  })
+
+  test("12-08: a headless question with no tool use in the turn gets no nudge", () => {
+    expect(nudgeReason("stop", "Which file do you mean?", { headless: true })).toBeUndefined()
+    expect(nudgeReason("stop", "Which file do you mean?", { headless: true, usedTools: false })).toBeUndefined()
+  })
+
+  test("12-08: a full-width question mark counts as a question mark", () => {
+    expect(nudgeReason("stop", "分析完成。要我继续吗？", { headless: true, usedTools: true })).toBe("question")
+    expect(nudgeReason("stop", "**要我继续吗？**", { headless: true, usedTools: true })).toBe("question")
+    expect(nudgeReason("stop", "要我继续吗？", { usedTools: true })).toBeUndefined()
+    // a question is never an announcement
+    expect(nudgeReason("stop", "Let me run the tests？")).toBeUndefined()
+    expect(nudgeReason("stop", "Let me run the tests？", { usedTools: true })).toBeUndefined()
   })
 })
 

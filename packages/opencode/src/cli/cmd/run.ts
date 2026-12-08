@@ -319,8 +319,8 @@ export const RunCommand = effectCmd({
       const rawMessage = [...args.message, ...(args["--"] || [])].join(" ")
       const thinking = args.interactive ? (args.thinking ?? true) : (args.thinking ?? false)
       // 10-23: a non-interactive local run has nobody watching. 12-08: the session loop (in this process) then
-      // answers a top-level turn that ends on a question with a hidden nudge, since nobody can reply to it
-      // (session/nudge.ts, "question").
+      // answers a top-level turn that used tools and ends on a question with one hidden nudge, since nobody can
+      // reply to it (session/nudge.ts, "question").
       if (!args.interactive && !args.attach) process.env.PRAEX_HEADLESS = "1"
       const die = (message: string): never => {
         UI.error(message)

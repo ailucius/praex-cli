@@ -1620,8 +1620,8 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   const messages = createMemo(() => sync.data.message[props.message.sessionID] ?? [])
   const model = createMemo(() => Model.name(ctx.providers(), props.message.providerID, props.message.modelID))
 
-  // 10-24 (audit C09): a step answered by one of the loop's hidden nudges (a user message
-  // made only of synthetic text) did not end the turn, so it gets no "Done" line and does not restart the clock.
+  // 10-24 (audit C09): a step answered by one of the loop's hidden nudges (a user message made only of synthetic
+  // text) did not end the turn, so it gets no "Done" line and does not restart the clock.
   const continuedByLoop = (id: string) => {
     const list = messages()
     const next = list.slice(list.findIndex((x) => x.id === id) + 1).find((x) => x.role === "user")

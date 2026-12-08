@@ -3,9 +3,10 @@
 // server's parser did not pick up, or by hitting the output limit mid-message. The turn then stops with the
 // work half done: 6 of 55 failures in the 22 Oct Terminal-Bench run, one of them after a single step. The
 // loop answers such a step with a short hidden user message, at most MAX_NUDGES times per turn.
-// 12-08: two more stops get one: an empty reply after the turn used tools (14 of 491 Terminal-Bench trials
-// ended that way), and a question at the end of a headless top-level run, where nobody can answer it (4 of 491,
-// 2 of them with work left). Neither fired in 861 runs of the release check.
+// 12-08: two more stops get one, both only after the turn used tools: an empty reply (14 of 491 Terminal-Bench
+// trials ended that way), and a question at the end of a headless top-level run, where nobody can answer it
+// (4 of 491, 2 of them with work left). Neither fired in 861 runs of the release check. The question nudge
+// comes at most once per turn, and no nudge follows the agent's forced last step (prompt.ts).
 
 export const MAX_NUDGES = 3
 
@@ -19,12 +20,15 @@ export const NUDGE_TEXT: Record<NudgeReason, string> = {
   // 10-23 A/B: most cut steps are a model thinking past the output limit before acting. "Continue" let it
   // keep deliberating until the task timed out; this asks for the next action instead.
   cut: "Your last message hit the output limit before you acted. Do not start the analysis over: take the next concrete step now with a tool call. Write large files in smaller parts.",
+  // 12-08: the reply after an empty or question nudge is the turn's last message, and that is what a caller, a
+  // subagent's parent task and a harness read. So when the work is done, both ask for the final reply in full.
   empty:
-    "Your last reply was empty. If the task is not finished, continue with your tools. If it is, say so in one line.",
-  // 12-08: a closing offer after finished work ("Want me to also add X?") must be able to stop here without
-  // doing the extra work, so the text only asks to finish what the request itself asked for.
+    "Your last reply was empty. If the task is not finished, continue with your tools. If it is, give your final reply.",
+  // A closing offer after finished work ("Want me to also add X?") must be able to stop here without doing the
+  // extra work, so the text only asks to finish what the request itself asked for, and an open point that was
+  // asked as the question is kept in the repeated reply as a statement.
   question:
-    "Nobody can answer questions in this run. If the request still needs work it asked for, make the most reasonable choice, say which in one line, and finish it. If it is done, say so in one line and stop.",
+    "Nobody can answer questions in this run. If the request still needs work it asked for, make the most reasonable choice, say which in one line, and finish it. If it is done, give your final reply again, with any open point stated rather than asked.",
 }
 
 const ACTION_VERBS =
@@ -44,8 +48,9 @@ const TOOL_AS_TEXT = /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+n
 const withoutCode = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
 
 // Why a step that ended the turn should get a nudge, or undefined when it really looks finished.
-// 12-08: ctx.usedTools says the turn made at least one tool call (an empty reply after that gets "empty");
-// ctx.headless says nobody can answer a question (a headless top-level run). Without ctx neither applies.
+// 12-08: ctx.usedTools says the turn made at least one tool call; ctx.headless says nobody can answer a question
+// (a headless top-level run). An empty reply gets "empty" after tool use, a closing question gets "question"
+// after tool use in a headless run. Without ctx neither applies. "？" (full width) counts wherever "?" does.
 export function nudgeReason(
   finish: string | undefined,
   text: string,
@@ -61,7 +66,8 @@ export function nudgeReason(
   const lines = t.split("\n").map((l) => l.trim()).filter(Boolean)
   const last = (lines.at(-1) ?? "").replace(/^[\s>*_#-]+|[\s*_]+$/g, "")
   if (!last) return
-  if (last.endsWith("?")) return ctx?.headless ? "question" : undefined
+  // A question is never an announcement. A tool-less question is a real one (bare Q&A or a clarification).
+  if (/[?？]$/.test(last)) return ctx?.headless && ctx.usedTools ? "question" : undefined
   const sentence = last.split(/(?<=[.!])\s+/).filter(Boolean).at(-1) ?? last
   if (!ANNOUNCE.test(sentence)) return
   // An announcement that ends the message: "Let me run the tests:" or "Now I'll fix the import." (a short
@@ -70,4 +76,5 @@ export function nudgeReason(
 }
 
 // 12-08: set by `praex run` (cli/cmd/run.ts) when nobody is watching the run. It gates the "question" nudge.
+// The loop passes it as ctx.headless only for a top-level session (a subagent's question goes to its parent).
 export const isHeadless = () => process.env.PRAEX_HEADLESS === "1"

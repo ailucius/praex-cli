@@ -833,8 +833,104 @@ it.instance("12-08: a headless run that ends on a question gets a nudge and fini
       .loop({ sessionID: session.id })
       .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
     expect(yield* llm.calls).toBe(3)
-    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Nobody can answer questions in this run")
+    const body = JSON.stringify((yield* llm.hits)[2].body)
+    expect(body).toContain("Nobody can answer questions in this run")
+    expect(body).toContain("give your final reply again, with any open point stated rather than asked")
     expect(result.parts.some((part) => part.type === "text" && part.text === "Done: wrote out.txt.")).toBe(true)
+  }),
+)
+
+it.instance("12-08: the question nudge fires once per turn", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Question once",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "write out.txt" }],
+    })
+    yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
+    yield* llm.text("Want me to continue?")
+    yield* llm.text("Wrote out.txt. Want me to add a second file?")
+    yield* llm.text("Done.")
+    process.env.PRAEX_HEADLESS = "1"
+    const result = yield* prompt
+      .loop({ sessionID: session.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(3)
+    expect(yield* llm.pending).toBe(1)
+    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Nobody can answer questions in this run")
+    expect(result.parts.some((part) => part.type === "text" && part.text.endsWith("add a second file?"))).toBe(true)
+  }),
+)
+
+it.instance("12-08: a headless run with no tool use that ends on a question ends there", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig(providerCfg)
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Headless clarification",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "fix the bug" }],
+    })
+    yield* llm.text("Which file do you mean?")
+    process.env.PRAEX_HEADLESS = "1"
+    yield* prompt
+      .loop({ sessionID: session.id })
+      .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(1)
+  }),
+)
+
+it.instance("12-08: no nudge after the agent's forced last step", () =>
+  Effect.gen(function* () {
+    const { llm } = yield* useServerConfig((url) => ({ ...providerCfg(url), agent: { build: { steps: 2 } } }))
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const a = yield* sessions.create({
+      title: "Step limit, empty",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: a.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "list the markdown files" }],
+    })
+    yield* llm.tool("glob", { pattern: "*.md" })
+    yield* llm.text("")
+    yield* prompt.loop({ sessionID: a.id })
+    expect(yield* llm.calls).toBe(2)
+    expect(JSON.stringify((yield* llm.hits)[1].body)).toContain("MAXIMUM STEPS REACHED")
+
+    const b = yield* sessions.create({
+      title: "Step limit, question",
+      permission: [{ permission: "*", pattern: "*", action: "allow" }],
+    })
+    yield* prompt.prompt({
+      sessionID: b.id,
+      agent: "build",
+      noReply: true,
+      parts: [{ type: "text", text: "write out.txt" }],
+    })
+    yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
+    yield* llm.text("Steps ran out before the file was checked. Want me to continue?")
+    process.env.PRAEX_HEADLESS = "1"
+    yield* prompt.loop({ sessionID: b.id }).pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
+    expect(yield* llm.calls).toBe(4)
+    expect(JSON.stringify((yield* llm.hits)[3].body)).toContain("MAXIMUM STEPS REACHED")
   }),
 )
 
@@ -929,7 +1025,9 @@ it.instance("12-08: an empty reply after tool use gets a nudge, in an interactiv
     yield* llm.text("Done.")
     const result = yield* prompt.loop({ sessionID: session.id })
     expect(yield* llm.calls).toBe(3)
-    expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Your last reply was empty")
+    const body = JSON.stringify((yield* llm.hits)[2].body)
+    expect(body).toContain("Your last reply was empty")
+    expect(body).toContain("If it is, give your final reply.")
     expect(result.parts.some((part) => part.type === "text" && part.text === "Done.")).toBe(true)
   }),
 )

@@ -11,6 +11,7 @@ import { Image } from "@/image/image"
 import { Agent } from "../../src/agent/agent"
 import { LLM } from "../../src/session/llm"
 import { SessionCompaction } from "../../src/session/compaction"
+import { NUDGE_TEXT } from "../../src/session/nudge"
 import { Token } from "@/util/token"
 import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
@@ -1005,7 +1006,7 @@ describe("session.compaction.process", () => {
       const keep = yield* createUserMessage(session.id, "second")
       yield* createUserMessage(session.id, "Continue: carry out the step you just described.", true)
       yield* createUserMessage(session.id, "third")
-      yield* createUserMessage(session.id, "Before you finish, check your work.", true)
+      yield* createUserMessage(session.id, NUDGE_TEXT.empty, true)
       yield* createSummaryCompaction(session.id)
 
       const msgs = yield* ssn.messages({ sessionID: session.id })

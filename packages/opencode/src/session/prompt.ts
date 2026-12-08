@@ -1196,6 +1196,11 @@ export const layer = Layer.effect(
         let step = 0
         let emptySteps = 0
         let nudges = 0
+        // 12-08: the "question" nudge comes at most once per turn: each one has the model write its reply again.
+        let questioned = false
+        // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
+        // a nudge, so none follows it.
+        let atStepLimit = false
         let session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         while (true) {
@@ -1263,11 +1268,17 @@ export const layer = Layer.effect(
             // 10-23: a step that only announced its next action (or wrote a tool call as text, or was cut at
             // the output limit) gets a hidden "continue" instead of ending the turn (nudge.ts).
             // 12-08: this replaces the headless completion check, which in 856 release-check runs rescued none,
-            // caused 2 failures and took a median 10.5 s per run. An empty reply after the turn used tools gets a
-            // nudge in every mode; a closing question only in a headless top-level run, where nobody can answer.
-            const reason =
+            // caused 2 failures and took a median 10.5 s per run. After the turn used tools, an empty reply gets a
+            // nudge in every mode, and a closing question gets one (once per turn) only in a headless top-level
+            // run, where nobody can answer. No nudge follows the agent's forced last step.
+            const found =
               // plan mode only plans: "carry out the step" would push it to act (audit C10)
-              !orphan && nudges < MAX_NUDGES && !lastAssistant.error && !lastAssistant.summary && lastUser.agent !== "plan"
+              !orphan &&
+              !atStepLimit &&
+              nudges < MAX_NUDGES &&
+              !lastAssistant.error &&
+              !lastAssistant.summary &&
+              lastUser.agent !== "plan"
                 ? nudgeReason(
                     lastAssistant.finish,
                     (lastAssistantMsg?.parts ?? [])
@@ -1284,8 +1295,10 @@ export const layer = Layer.effect(
                     },
                   )
                 : undefined
+            const reason = found === "question" && questioned ? undefined : found
             if (reason) {
               nudges++
+              if (reason === "question") questioned = true
               yield* Effect.logInfo("nudging the model to continue", { "session.id": sessionID, reason, nudges })
               const nudgeMsg: SessionV1.User = {
                 id: MessageID.ascending(),
@@ -1396,6 +1409,7 @@ export const layer = Layer.effect(
           }
           const maxSteps = agent.steps ?? Infinity
           const isLastStep = step >= maxSteps
+          atStepLimit = isLastStep
           msgs = yield* SessionReminders.apply({ messages: msgs, agent, session }).pipe(
             Effect.provideService(RuntimeFlags.Service, flags),
             Effect.provideService(FSUtil.Service, fsys),
