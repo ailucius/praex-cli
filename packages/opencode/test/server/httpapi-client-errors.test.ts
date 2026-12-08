@@ -5,6 +5,7 @@ import path from "node:path"
 import { Exit, JsonSchema, Schema, SchemaRepresentation } from "effect"
 import { HttpApi, OpenApi } from "effect/unstable/httpapi"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
+import { Integration } from "@opencode-ai/core/integration"
 import { Server } from "../../src/server/server"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
 import { OpenCodeHttpApi } from "../../src/server/routes/instance/httpapi/api"
@@ -266,6 +267,27 @@ describe("client mistakes on the /api integration and file routes", () => {
 
     // Cancel stays idempotent: an attempt that is gone (finished, expired or never made) is cancelled already.
     expect((await send("DELETE", "/api/integration/attempt/con_missing", tmp.path)).status).toBe(204)
+  })
+
+  // The attempt id param takes only ids with the core's prefix. An id the core itself makes must pass it on every
+  // attempt route and reach the handler, so a change of the core's prefix fails here instead of turning every real
+  // attempt into a 400.
+  test("an attempt id made by the core passes the attempt id param on every attempt route", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const attemptID = Integration.AttemptID.create()
+    const missing = {
+      _tag: "IntegrationAttemptNotFoundError",
+      attemptID,
+      message: `Integration attempt not found: ${attemptID}`,
+    }
+
+    const status = await get(`/api/integration/attempt/${attemptID}`, tmp.path)
+    expect(status.status).toBe(404)
+    expect(await status.json()).toEqual(missing)
+    const complete = await post(`/api/integration/attempt/${attemptID}/complete`, tmp.path, {})
+    expect(complete.status).toBe(404)
+    expect(await complete.json()).toEqual(missing)
+    expect((await send("DELETE", `/api/integration/attempt/${attemptID}`, tmp.path)).status).toBe(204)
   })
 
   // Attempt ids are made as "con_" plus an identifier. An id without that prefix can never name an attempt, so the
