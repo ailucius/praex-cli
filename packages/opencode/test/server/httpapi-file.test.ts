@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { NodeFileSystem } from "@effect/platform-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Cause, Context, Effect, Exit, FileSystem, Layer } from "effect"
@@ -28,6 +28,52 @@ function request(route: string, directory: string, query?: Record<string, string
     }),
     context,
   )
+}
+
+// Runs a request and keeps what the server printed meanwhile, so a test can check what a 500 logged.
+async function requestWithOutput(route: string, directory: string, query?: Record<string, string>) {
+  const output: string[] = []
+  const record = (...args: unknown[]) => {
+    output.push(args.map((arg) => (typeof arg === "string" ? arg : Bun.inspect(arg))).join(" "))
+  }
+  const spies = [
+    ...(["log", "info", "warn", "error", "debug"] as const).map((name) =>
+      spyOn(console, name).mockImplementation(record),
+    ),
+    ...[process.stdout, process.stderr].map((stream) =>
+      spyOn(stream, "write").mockImplementation((chunk: unknown) => {
+        output.push(String(chunk))
+        return true
+      }),
+    ),
+  ]
+  try {
+    const response = await request(route, directory, query)
+    return { status: response.status, text: await response.text(), output: output.join("\n") }
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+  }
+}
+
+// FSUtil on the platform filesystem with some calls replaced, so every FSUtil helper sees the stub.
+function stubbedFS(calls: Partial<FileSystem.FileSystem>) {
+  return FSUtil.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const real = yield* FileSystem.FileSystem
+          return FileSystem.FileSystem.of({ ...real, ...calls })
+        }),
+      ).pipe(Layer.provide(NodeFileSystem.layer)),
+    ),
+  )
+}
+
+// A call that fails the way the Node filesystem reports a fault: EACCES is PermissionDenied, EIO is Unknown.
+function fault(tag: PlatformError.SystemErrorTag, method: string) {
+  return (target: string) =>
+    Effect.fail(PlatformError.systemError({ _tag: tag, module: "FileSystem", method, pathOrDescriptor: target }))
 }
 
 afterEach(async () => {
@@ -173,5 +219,146 @@ describe("file HttpApi", () => {
     )
 
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(failure)
+  })
+
+  // Only a path that does not resolve (ENOENT, ENOTDIR) is missing. A fault in the existence check (EACCES on a
+  // parent, EIO on a dropped mount) is no client mistake: the listing's failure is raised again, so it stays the
+  // logged 500 instead of a 404.
+  test("list re-check raises the failure again when the existence check faults", async () => {
+    await using tmp = await tmpdir({ git: true, init: (dir) => fs.mkdir(path.join(dir, "inside")) })
+    for (const tag of ["PermissionDenied", "Unknown"] as const) {
+      const failure = new Error(`listing failed (${tag})`)
+      const exit = await Effect.runPromiseExit(
+        listFailure(tmp.path, "inside/sub", Cause.die(failure)).pipe(
+          Effect.provide(stubbedFS({ exists: fault(tag, "access") })),
+        ),
+      )
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause), tag).toBe(failure)
+    }
+  })
+
+  // A fault in the re-check itself must not take the listing's place: the response is the listing's 500, and the
+  // cause the error middleware logs is the listing's, not the re-check's.
+  test("list re-check raises the listing's failure when its own realPath fails", async () => {
+    await using tmp = await tmpdir({ git: true, init: (dir) => fs.mkdir(path.join(dir, "inside")) })
+    const failure = new Error("listing failed")
+    const realPaths = {
+      fails: fault("Unknown", "realPath"),
+      dies: (target: string) => Effect.die(new Error(`FileSystem.realPath died (${target})`)),
+    }
+    for (const [how, realPath] of Object.entries(realPaths)) {
+      const exit = await Effect.runPromiseExit(
+        listFailure(tmp.path, "inside", Cause.die(failure)).pipe(Effect.provide(stubbedFS({ realPath }))),
+      )
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause), how).toBe(failure)
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause), how).not.toContain("FileSystem.realPath")
+    }
+  })
+
+  // Deleted between the existence check and the type check: the 404 a missing path gets.
+  test("list re-check answers 404 when the path is gone by the type check", async () => {
+    await using tmp = await tmpdir({ git: true, init: (dir) => fs.mkdir(path.join(dir, "inside")) })
+    const exit = await Effect.runPromiseExit(
+      listFailure(tmp.path, "inside", Cause.die(new Error("listing failed"))).pipe(
+        Effect.provide(stubbedFS({ stat: fault("NotFound", "stat") })),
+      ),
+    )
+    const raised = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+    expect(raised).toBeInstanceOf(FileNotFoundError)
+    expect(raised instanceof FileNotFoundError && { path: raised.path, message: raised.message }).toEqual({
+      path: "inside",
+      message: "Path not found: inside",
+    })
+  })
+
+  // A folder the server may not read, or a path under a folder it may not search, is no client mistake whether or
+  // not the path exists: the logged 500 of the listing's own failure, not the existence check's, and not a 404.
+  ;(process.platform === "win32" || process.getuid?.() === 0 ? test.skip : test)(
+    "list answers a logged 500 for a folder the server may not read, or a path under it",
+    async () => {
+      await using tmp = await tmpdir({
+        git: true,
+        init: async (dir) => {
+          await fs.mkdir(path.join(dir, "locked", "inner"), { recursive: true })
+          await fs.chmod(path.join(dir, "locked"), 0o000)
+        },
+        dispose: (dir) => fs.chmod(path.join(dir, "locked"), 0o755),
+      })
+
+      for (const requested of ["locked", "locked/inner", "locked/missing"]) {
+        const { status, text, output } = await requestWithOutput(FilePaths.list, tmp.path, { path: requested })
+        expect(status, requested).toBe(500)
+        const body = JSON.parse(text)
+        expect(body, requested).toMatchObject({ name: "UnknownError" })
+        expect(output, requested).toContain(body.data.ref)
+        expect(output, requested).toMatch(/EACCES|PermissionDenied/)
+        expect(output, requested).not.toContain("FileSystem.access")
+      }
+    },
+  )
+
+  test("list on a path through a file answers 404, like a missing path", async () => {
+    await using tmp = await tmpdir({ git: true, init: (dir) => Bun.write(path.join(dir, "a", "b.txt"), "b") })
+
+    for (const requested of ["a/b.txt/sub", "a/missing"]) {
+      const response = await request(FilePaths.list, tmp.path, { path: requested })
+      expect(response.status, requested).toBe(404)
+      expect(await response.json(), requested).toMatchObject({
+        path: requested,
+        message: `Path not found: ${requested}`,
+      })
+    }
+  })
+
+  // A path that leads outside the location answers one 400 whether or not its target exists (live, dangling,
+  // chained, or a relative link climbing out with ..), so the answer tells nothing about paths outside. A dangling
+  // symlink whose target stays inside is a missing path. A symlink loop is a broken tree on the server, like EIO:
+  // the logged 500, as on /api.
+  test("list answers one 400 for a path that leads outside, whether or not its target exists", async () => {
+    await using outside = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "secret.txt"), "secret")
+        await fs.mkdir(path.join(dir, "folder"))
+      },
+    })
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await fs.symlink(path.join(outside.path, "secret.txt"), path.join(dir, "secret-link"))
+        await fs.symlink(path.join(outside.path, "missing.txt"), path.join(dir, "dangling-link"))
+        await fs.symlink("dangling-link", path.join(dir, "chain-link"))
+        await fs.symlink(path.relative(dir, path.join(outside.path, "missing.txt")), path.join(dir, "relative-link"))
+        await fs.symlink(outside.path, path.join(dir, "out"))
+        await fs.symlink("missing-inside", path.join(dir, "dangling-inside"))
+        await fs.symlink("self", path.join(dir, "self"))
+      },
+    })
+
+    const answers = await Promise.all(
+      ["secret-link", "dangling-link", "chain-link", "relative-link", "out/folder", "out/missing"].map(
+        async (requested) => {
+          const response = await request(FilePaths.list, tmp.path, { path: requested })
+          return { requested, status: response.status, text: await response.text() }
+        },
+      ),
+    )
+    expect(JSON.parse(answers[0].text)).toEqual({
+      name: "BadRequest",
+      data: { message: "Path escapes the location", kind: "Query" },
+    })
+    for (const answer of answers) {
+      expect(answer.status, answer.requested).toBe(400)
+      expect(answer.text, answer.requested).toBe(answers[0].text)
+      expect(answer.text, answer.requested).not.toContain(tmp.path)
+      expect(answer.text, answer.requested).not.toContain(outside.path)
+    }
+
+    const inside = await request(FilePaths.list, tmp.path, { path: "dangling-inside" })
+    expect(inside.status).toBe(404)
+    expect(await inside.json()).toMatchObject({ path: "dangling-inside", message: "Path not found: dangling-inside" })
+
+    const loop = await requestWithOutput(FilePaths.list, tmp.path, { path: "self" })
+    expect(loop.status).toBe(500)
+    expect(loop.output).toContain(JSON.parse(loop.text).data.ref)
   })
 })

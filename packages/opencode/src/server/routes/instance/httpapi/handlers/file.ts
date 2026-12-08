@@ -6,6 +6,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Location } from "@opencode-ai/core/location"
 import { AbsolutePath, RelativePath } from "@opencode-ai/core/schema"
 import { Cause, Effect, Layer, Option } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import ignore from "ignore"
 import path from "path"
 import { HttpServerResponse } from "effect/unstable/http"
@@ -32,15 +33,97 @@ const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: 
   return !FSUtil.contains(root, real)
 })
 
+// Whether a path resolves: "missing" when it does not (ENOENT, or ENOTDIR, which the platform reports as BadResource
+// like ELOOP; the walk in listRefusal then finds a loop and treats it as a fault). Any other failure (EACCES, EIO) is
+// a fault, not a missing path, and fails with its error.
+const pathPresence = (target: string): Effect.Effect<"present" | "missing", PlatformError, FSUtil.Service> =>
+  FSUtil.Service.use((fs) => fs.exists(target)).pipe(
+    Effect.map((exists) => (exists ? ("present" as const) : ("missing" as const))),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing" as const)),
+    Effect.catchReason("PlatformError", "BadResource", () => Effect.succeed("missing" as const)),
+  )
+
+// Linux follows at most 40 symlinks on one path; so does the walk below.
+const maxLinks = 40
+
+// What one filesystem call says about a path: its result, "missing" when the path does not resolve, or undefined
+// for a fault such as EACCES or EIO.
+const look = <A>(effect: Effect.Effect<A, PlatformError>) =>
+  effect.pipe(
+    Effect.map((value) => ({ value })),
+    Effect.catch((error) =>
+      Effect.succeed(
+        error.reason._tag === "NotFound" || error.reason._tag === "BadResource" ? ("missing" as const) : undefined,
+      ),
+    ),
+  )
+
+// The parts of a symlink's text after its root. A backslash separates parts only on Windows.
+const segments = (text: string) => text.slice(path.parse(text).root.length).split(path.sep === "/" ? "/" : /[\\/]/)
+
+// Where `parts` lead from the real folder `from`, following symlinks as the system does, for a path that does not
+// resolve: the end is missing, so a symlink whose target is missing is followed by its text. A link that points
+// outside then leads outside whether or not its target exists. undefined for a fault or too many links (a symlink
+// loop, which stays a logged 500 like any other broken tree on the server).
+const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<string>) => {
+  let links = 0
+  const walk = (start: string, steps: ReadonlyArray<string>): Effect.Effect<string | undefined> =>
+    Effect.gen(function* () {
+      let at = start
+      for (const [index, part] of steps.entries()) {
+        if (part === "" || part === ".") continue
+        if (part === "..") {
+          at = path.dirname(at)
+          continue
+        }
+        const next = path.join(at, part)
+        const real = yield* look(fsutil.realPath(next))
+        if (real === undefined) return undefined
+        if (real !== "missing") {
+          at = real.value
+          continue
+        }
+        // `next` does not resolve, so nothing below it exists: the path ends here, or where this symlink points.
+        const rest = steps.slice(index + 1)
+        const link = yield* look(fsutil.readLink(next))
+        if (link === undefined) return undefined
+        if (link === "missing") return path.join(next, ...rest)
+        if (++links > maxLinks) return undefined
+        const target = yield* walk(path.isAbsolute(link.value) ? path.parse(link.value).root : at, segments(link.value))
+        return target === undefined ? undefined : path.join(target, ...rest)
+      }
+      return at
+    })
+  return walk(from, parts)
+}
+
 // The client mistake that keeps GET /file from listing a path (the filesystem service dies on each), or
-// undefined when there is none. The path is the one the client sent, relative to the location.
+// undefined when there is none. The path is the one the client sent, relative to the location. Check it the way
+// the service does: it stays inside the location as written, leads inside the location's real folder, exists, and
+// is a folder. A fault in a check (EACCES, EIO) is no client mistake: undefined lets the listing run, so its own
+// failure is the logged 500. The only failure is the 404 for a missing path.
 const listRefusal = Effect.fnUntraced(function* (directory: string, requested: string) {
   const fs = yield* FSUtil.Service
   const target = path.resolve(directory, requested)
   const missing = () => new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
   if (!FSUtil.contains(directory, target)) return pathEscapes()
-  if (!(yield* fs.existsSafe(target))) return yield* missing()
-  if (yield* resolvesOutside(directory, target)) return pathEscapes()
+  const presence = yield* pathPresence(target).pipe(Effect.orElseSucceed(() => undefined))
+  if (presence === undefined) return undefined
+  const root = yield* look(fs.realPath(directory))
+  if (root === undefined) return undefined
+  if (root === "missing") return yield* missing()
+  if (presence === "missing") {
+    // Where the path leads, not whether its end exists, tells missing from outside: a symlink to a missing path
+    // outside is the same 400 as one to a path outside that exists.
+    const end = yield* leadsTo(fs, root.value, path.relative(directory, target).split(path.sep))
+    if (end === undefined) return undefined
+    if (!FSUtil.contains(root.value, end)) return pathEscapes()
+    return yield* missing()
+  }
+  const real = yield* look(fs.realPath(target))
+  if (real === undefined) return undefined
+  if (real === "missing") return yield* missing()
+  if (!FSUtil.contains(root.value, real.value)) return pathEscapes()
   // The type, "Gone" when it was deleted since the check above, or undefined for a fault (EIO, say). A fault is
   // no client mistake, so it stays the logged 500: the pre-check lets the listing run, and the re-check raises
   // the listing's failure again.
@@ -56,13 +139,14 @@ const listRefusal = Effect.fnUntraced(function* (directory: string, requested: s
 
 // A listing failed after listRefusal passed: the path changed in between (a folder deleted, a symlink
 // retargeted outside, a folder replaced by a file). Answer what it is now; re-raise any other failure, which
-// the error middleware logs and answers with a 500.
+// the error middleware logs and answers with a 500. A re-check that dies is no answer either: the listing's
+// failure is raised again, so the log shows its cause and not the re-check's.
 export const listFailure = Effect.fnUntraced(function* <E>(
   directory: string,
   requested: string,
   cause: Cause.Cause<E>,
 ) {
-  const refused = yield* listRefusal(directory, requested)
+  const refused = yield* listRefusal(directory, requested).pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
   if (refused) return refused
   return yield* Effect.failCause(cause)
 })
