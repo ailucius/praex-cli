@@ -1619,6 +1619,27 @@ describe("text run as a shell script", () => {
     expect(asks(command)).toBeUndefined()
   })
 
+  // bash fills in the expansions of a double-quoted or unquoted action when the trap is set, and parses the result when
+  // it fires: an expansion where a command name goes, or inside the action's single quotes, runs what the variable holds
+  test.each([
+    ["CMD='rm -rf ~'; trap \"$CMD\" EXIT", VARIABLE],
+    ["trap $CMD EXIT", VARIABLE],
+    ['trap "$CMD now" EXIT', VARIABLE],
+    ['trap "echo hi; $CMD" EXIT', VARIABLE],
+    ["d=~; trap \"rm -rf '$d'\" EXIT", VARIABLE],
+    ["trap \"rm -rf '$HOME'\" EXIT", VARIABLE],
+    ['trap "rm -rf $tmp" EXIT', EMPTY],
+  ])("a trap action filled in from a variable asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test.each(['trap "kill $pid" EXIT', 'server & pid=$!; trap "kill $pid" EXIT', 'trap "echo done $n" EXIT'])(
+    "a trap action with a variable as an argument keeps running: %s",
+    (command) => {
+      expect(asks(command)).toBeUndefined()
+    },
+  )
+
   test("a cleanup trap for a file in a temp folder keeps running, as the same rm inline does", () => {
     const scratch = { ...ctx, scratch: ["/tmp"] }
     expect(asks("trap 'rm -f /tmp/praex/x' EXIT", scratch)).toBeUndefined()
