@@ -101,6 +101,52 @@ describe("file tree listing", () => {
     expect(files.dirState("")?.error).toBe(error.message)
   })
 
+  // The watcher refreshes the root on every top-level unlink, so deleting the project folder lists the
+  // missing root many times, one after another.
+  test("a missing root shows one toast while it stays missing", async () => {
+    let answer: FileNode[] | Error = [node("src", "directory")]
+    const errors: string[] = []
+    const files = tree(
+      client(() => answer),
+      errors,
+    )
+    await files.listDir("")
+
+    const gone = missing("")
+    answer = gone
+    await files.listDir("", { force: true })
+    await files.listDir("", { force: true })
+    await files.listDir("", { force: true })
+
+    expect(errors).toEqual([gone.message])
+    expect(files.dirState("")?.error).toBe(gone.message)
+
+    // a failure with a different message is news
+    const offline = new Error("network error (no response)")
+    answer = offline
+    await files.listDir("", { force: true })
+    expect(errors).toEqual([gone.message, offline.message])
+  })
+
+  test("a success in between re-arms the toast", async () => {
+    const gone = missing("")
+    let answer: FileNode[] | Error = gone
+    const errors: string[] = []
+    const files = tree(
+      client(() => answer),
+      errors,
+    )
+
+    await files.listDir("", { force: true })
+    answer = [node("src", "directory")]
+    await files.listDir("", { force: true })
+    expect(files.dirState("")?.error).toBeUndefined()
+    answer = gone
+    await files.listDir("", { force: true })
+
+    expect(errors).toEqual([gone.message, gone.message])
+  })
+
   test("any other failure still reaches the error toast", async () => {
     const failures = [
       // the workspace middleware's 404 is not a missing folder

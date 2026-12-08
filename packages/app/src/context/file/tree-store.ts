@@ -49,6 +49,10 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     const pending = inflight.get(dir)
     if (pending) return pending
 
+    // The error this dir's last listing ended with (none after a success). The same error again is not news:
+    // the watcher refreshes a missing project root on every top-level unlink.
+    const failed = current?.error
+
     setTree(
       "dir",
       dir,
@@ -117,7 +121,7 @@ export function createFileTreeStore(options: TreeStoreOptions) {
             draft.error = e.message
           }),
         )
-        options.onError(e.message)
+        if (e.message !== failed) options.onError(e.message)
       })
       .finally(() => {
         inflight.delete(dir)
