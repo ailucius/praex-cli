@@ -147,6 +147,28 @@ describe("file tree listing", () => {
     expect(errors).toEqual([gone.message, gone.message])
   })
 
+  // Only the watcher's forced refreshes are deduped. A listing the user starts always answers, so a folder
+  // that cannot be listed does not look empty the second time it is opened.
+  test("a folder that fails to list toasts again each time the user expands it", async () => {
+    const denied = failure(500, { name: "UnknownError", data: { message: "EACCES: permission denied" } })
+    const errors: string[] = []
+    const files = tree(
+      client((dir) => (dir === "" ? [node("data", "directory")] : denied)),
+      errors,
+    )
+    await files.listDir("")
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    files.expandDir("data")
+    await settle()
+    files.collapseDir("data")
+    files.expandDir("data")
+    await settle()
+
+    expect(errors).toEqual([denied.message, denied.message])
+    expect(files.dirState("data")?.error).toBe(denied.message)
+  })
+
   test("any other failure still reaches the error toast", async () => {
     const failures = [
       // the workspace middleware's 404 is not a missing folder

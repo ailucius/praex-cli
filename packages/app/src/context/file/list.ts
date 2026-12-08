@@ -9,8 +9,9 @@ const ROOT = new Set(["", ".", "/"])
 
 // GET /file answers 404 FileNotFoundError for a folder deleted while the tree has it open. List a subfolder as
 // empty, so the tree drops its old children, instead of showing an error toast. The project root itself is
-// rethrown, so the tree's error toast tells the user the project folder is gone. Any other failure (a 404 for
-// an unknown workspace, a 400 for a path to a file) still throws.
+// rethrown, so the tree shows its "Failed to list files" toast with the server's message as the description
+// (for the root, "Path not found: "). Any other failure (a 404 for an unknown workspace, a 400 for a path to a
+// file) still throws.
 export function listDirectory(client: OpencodeClient, dir: string): Promise<FileNode[]> {
   return client.file
     .list({ path: dir })
