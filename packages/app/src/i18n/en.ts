@@ -547,6 +547,8 @@ export const dict = {
   "error.page.report.prefix": "Please report this error to the Praex team",
   "error.page.report.discord": "on GitHub",
   "error.page.version": "Version: {{version}}",
+  "error.lazyLoad.message": "This part of Praex could not load. Reload to continue.",
+  "error.lazyLoad.reload": "Reload",
 
   "error.dev.rootNotFound":
     "Root element not found. Did you forget to add it to your index.html? Or maybe the id attribute got misspelled?",

@@ -23,6 +23,7 @@ import {
   type JSX,
   lazy,
   onCleanup,
+  onMount,
   type ParentProps,
   Show,
 } from "solid-js"
@@ -34,6 +35,8 @@ import { ServerSDKProvider } from "@/context/server-sdk"
 import { ServerSyncProvider } from "@/context/server-sync"
 import { GlobalProvider } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
+import { installLazyLoadNotice } from "@/utils/lazy-load-notice"
+import { showToast } from "@/utils/toast"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { LayoutProvider } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
@@ -169,6 +172,25 @@ function UiI18nBridge(props: ParentProps) {
   return <I18nProvider value={{ locale: language.intl, t: language.t }}>{props.children}</I18nProvider>
 }
 
+// Installed here because the web and desktop entries both mount AppBaseProviders.
+function LazyLoadNoticeHost() {
+  const language = useLanguage()
+  onMount(() => {
+    const stop = installLazyLoadNotice(
+      (notice) =>
+        showToast({
+          variant: "error",
+          description: notice.message,
+          persistent: true,
+          actions: [{ label: notice.actionLabel, onClick: notice.onAction }],
+        }),
+      () => ({ message: language.t("error.lazyLoad.message"), actionLabel: language.t("error.lazyLoad.reload") }),
+    )
+    onCleanup(stop)
+  })
+  return null
+}
+
 declare global {
   interface Window {
     __OPENCODE__?: {
@@ -276,6 +298,7 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
       >
         <LanguageProvider locale={props.locale}>
           <UiI18nBridge>
+            <LazyLoadNoticeHost />
             <ErrorBoundary
               fallback={(error) => {
                 Sentry.captureException(error)

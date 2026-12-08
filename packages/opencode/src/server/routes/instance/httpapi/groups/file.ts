@@ -11,6 +11,8 @@ import {
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
 import { described } from "./metadata"
+import { QueryNumber } from "./query"
+import { FileNotFoundError } from "../errors"
 
 export const FileQuery = Schema.Struct({
   ...WorkspaceRoutingQueryFields,
@@ -28,7 +30,7 @@ export const FindFileQuery = Schema.Struct({
   dirs: Schema.optional(Schema.Literals(["true", "false"])),
   type: Schema.optional(Schema.Literals(["file", "directory"])),
   limit: Schema.optional(
-    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
+    QueryNumber.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
   ),
 })
 
@@ -138,6 +140,10 @@ export const FileApi = HttpApi.make("file")
         HttpApiEndpoint.get("list", FilePaths.list, {
           query: FileQuery,
           success: described(Schema.Array(LegacyEntry), "Files and directories"),
+          // A path outside the location (a symlink included) answers 400 on list and content with the legacy
+          // body a bad query gets. The middlewares declare that 400 (documented as BadRequestError); declaring
+          // it here again would split the documented 400 in two.
+          error: FileNotFoundError,
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "file.list",
