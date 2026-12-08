@@ -41,10 +41,17 @@ export function required(config: Info) {
   return Option.isSome(config.password) && config.password.value !== ""
 }
 
+// The Praex server's Config (same service key, packages/opencode/src/server/auth.ts) defaults the username to
+// "praex", and its legacy routes still accept the pre-rename "opencode" with the right password. /api accepts
+// the same names, so a client that signs in on one set of routes signs in on the other.
+const DEFAULT_USERNAME = "praex"
+const LEGACY_USERNAME = "opencode"
+
 export function authorized(credentials: DecodedCredentials, config: Info) {
   return (
     Option.isSome(config.password) &&
-    credentials.username === config.username &&
+    (credentials.username === config.username ||
+      (config.username === DEFAULT_USERNAME && credentials.username === LEGACY_USERNAME)) &&
     Redacted.value(credentials.password) === config.password.value
   )
 }

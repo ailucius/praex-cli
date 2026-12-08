@@ -78,4 +78,57 @@ describe("HttpApi instance route authorization", () => {
     await cancelBody(authed)
     expect(authed.status).toBe(404)
   })
+
+  // /api is guarded by the server package's middleware and the legacy routes by this package's. Both read the
+  // same ServerAuthConfig, so a client that signs in on one must sign in on the other, legacy "opencode" name included.
+  test("/api accepts the same credentials as the legacy routes", async () => {
+    const cases: { config: { password: string; username?: string }; accepted: string[]; rejected: string[][] }[] = [
+      {
+        config: { password: "secret" },
+        accepted: ["praex", "opencode"],
+        rejected: [
+          ["praex", "wrong"],
+          ["opencode", "wrong"],
+          ["kit", "secret"],
+        ],
+      },
+      {
+        config: { password: "secret", username: "praex" },
+        accepted: ["praex", "opencode"],
+        rejected: [["kit", "secret"]],
+      },
+      {
+        config: { password: "secret", username: "kit" },
+        accepted: ["kit"],
+        rejected: [
+          ["opencode", "secret"],
+          ["praex", "secret"],
+        ],
+      },
+    ]
+    const status = async (server: ReturnType<typeof app>, path: string, authorization: string) => {
+      const response = await server.request(path, { headers: { authorization } })
+      await cancelBody(response)
+      return response.status
+    }
+
+    const seen: string[] = []
+    const expected: string[] = []
+    for (const item of cases) {
+      const server = app(item.config)
+      const tried = [
+        ...item.accepted.map((username) => ({ username, password: "secret", status: 200 })),
+        ...item.rejected.map(([username, password]) => ({ username, password, status: 401 })),
+      ]
+      for (const credential of tried) {
+        const authorization = basic(credential.username, credential.password)
+        const row = `server ${item.config.username ?? "(default)"} client ${credential.username}:${credential.password}`
+        const legacy = await status(server, "/global/health", authorization)
+        const api = await status(server, "/api/health", authorization)
+        seen.push(`${row} legacy=${legacy} api=${api}`)
+        expected.push(`${row} legacy=${credential.status} api=${credential.status}`)
+      }
+    }
+    expect(seen).toEqual(expected)
+  })
 })
