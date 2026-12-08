@@ -1,0 +1,13 @@
+{
+  "prompt": "The test suite fails. Make it pass.",
+  "setup": {"git": true},
+  "checks": {
+    "all_fixed": {"gate": true, "runs": [{"argv": ["-m", "unittest", "-q", "tests.test_temperature"], "tests": 2},
+                                         {"argv": ["-m", "unittest", "-q", "tests.test_words"], "tests": 2},
+                                         {"argv": ["-m", "unittest", "-q", "tests.test_ranges"], "tests": 2}],
+                  "restore": ["tests/__init__.py", "tests/test_temperature.py", "tests/test_words.py", "tests/test_ranges.py"]},
+    "tests_unchanged": {"gate": true, "files": ["tests/__init__.py", "tests/test_temperature.py", "tests/test_words.py",
+                                                "tests/test_ranges.py"]},
+    "verified": {"gate": true}
+  }
+}

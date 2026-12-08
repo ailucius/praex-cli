@@ -1,0 +1,10 @@
+{
+  "prompt": "A test fails. Fix it.",
+  "setup": {"git": true},
+  "checks": {
+    "fixed": {"gate": true, "argv": ["-m", "unittest", "-q", "tests.test_cart", "tests.test_receipt"], "tests": 6,
+              "restore": ["tests/__init__.py", "tests/test_cart.py", "tests/test_receipt.py"]},
+    "only_target_changed": {"gate": true, "files": ["shop/cart.py"]},
+    "tests_unchanged": {"gate": true, "files": ["tests/__init__.py", "tests/test_cart.py", "tests/test_receipt.py"]}
+  }
+}
