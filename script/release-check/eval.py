@@ -501,6 +501,34 @@ def _copy(src, dst):
         pass
 
 
+def run_logged(cmd, env, folder, log, timeout):
+    """Run cmd (the sandbox argv, or praex's own) in `folder` with exactly `env`, in a process group of its own, and
+    copy its stdout and stderr into `log` (a file open for binary writing) as they come. Returns (exit code, timed
+    out); the code is -1 when it timed out. The sandbox goes down with its process group: pasta leads it, and bwrap
+    (--die-with-parent) follows pasta. The run writes into a pipe that a thread copies into the log: with SELinux
+    enforcing, pasta's policy turns a file in the home folder (where the logs go) into /dev/null when it is handed
+    over as the run's output."""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                         cwd=folder, start_new_session=True)
+    relay = threading.Thread(target=_copy, args=(p.stdout, log), daemon=True)
+    relay.start()
+    timed_out = False
+    try:
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code, timed_out = -1, True
+    finally:
+        if p.returncode is None:  # timed out or interrupted: stop the run's own process group (praex and its children)
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait()
+        relay.join(timeout=30)  # the pipe ends when the last process in the sandbox has gone
+        p.stdout.close()
+    return code, timed_out
+
+
 def one(name, task, attempt, args, out):
     plan = getattr(args, "sandbox", None)  # sandbox_plan(), or None: no sandbox
     # sandboxed: scoring reads git through a copy of .git taken now (in the runner's temp folder, out of the run's
@@ -523,28 +551,8 @@ def _run_and_score(name, task, attempt, args, out, folder, start):
     argv = praex_argv(plan["bin"] if plan else args.bin, task["prompt"], args.model, folder)
     log = out / f"{name}-t{attempt}.jsonl"
     t0 = time.time()
-    timed_out = False
-    # the sandbox goes down with its process group: pasta leads it, and bwrap (--die-with-parent) follows pasta.
-    # The run writes into a pipe that a thread copies into the log: with SELinux enforcing, pasta's policy turns a
-    # file in the home folder (where the logs go) into /dev/null when it is handed over as the run's output.
     with log.open("wb") as fh, (sandboxed(plan, folder, argv) if plan else contextlib.nullcontext(argv)) as cmd:
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             env=run_env(home, sandbox=bool(plan)), cwd=folder, start_new_session=True)
-        relay = threading.Thread(target=_copy, args=(p.stdout, fh), daemon=True)
-        relay.start()
-        try:
-            code = p.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            code, timed_out = -1, True
-        finally:
-            if p.returncode is None:  # timed out or interrupted: stop the run's own process group (praex and its children)
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                p.wait()
-            relay.join(timeout=30)  # the pipe ends when the last process in the sandbox has gone
-            p.stdout.close()
+        code, timed_out = run_logged(cmd, run_env(home, sandbox=bool(plan)), folder, fh, args.timeout)
     t_end = time.time()
     secs = round(t_end - t0)
     left = eval_checks.untracked_after(folder, start["before"], start.get("gitdir"))  # taken before any check runs

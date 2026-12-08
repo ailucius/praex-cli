@@ -564,6 +564,35 @@ class RunnerBase(unittest.TestCase):
         path.chmod(0o755)
         return path
 
+    def listen(self, family, address, kind=socket.SOCK_STREAM, hits=None):
+        """A listener of the test's own that takes every connection (or datagram) as it comes, so its backlog never
+        fills however many addresses are tried; each one taken is appended to `hits` when given."""
+        s = socket.socket(family, kind)
+        s.bind(address)
+        if kind == socket.SOCK_STREAM:
+            s.listen(128)
+
+        def take():
+            while True:
+                try:
+                    if kind == socket.SOCK_STREAM:
+                        s.accept()[0].close()
+                    else:
+                        s.recvfrom(65536)
+                except OSError:
+                    return
+                if hits is not None:
+                    hits.append(1)
+
+        def stop():
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+            s.close()
+
+        threading.Thread(target=take, daemon=True).start()
+        self.addCleanup(stop)
+        return s
+
 
 class RunnerTests(RunnerBase):
     def run_one(self, bin, timeout=60):
@@ -1793,35 +1822,6 @@ class SandboxTests(RunnerBase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def listen(self, family, address, kind=socket.SOCK_STREAM, hits=None):
-        """A listener of the test's own that takes every connection (or datagram) as it comes, so its backlog never
-        fills however many addresses are tried; each one taken is appended to `hits` when given."""
-        s = socket.socket(family, kind)
-        s.bind(address)
-        if kind == socket.SOCK_STREAM:
-            s.listen(128)
-
-        def take():
-            while True:
-                try:
-                    if kind == socket.SOCK_STREAM:
-                        s.accept()[0].close()
-                    else:
-                        s.recvfrom(65536)
-                except OSError:
-                    return
-                if hits is not None:
-                    hits.append(1)
-
-        def stop():
-            with contextlib.suppress(OSError):
-                s.shutdown(socket.SHUT_RDWR)
-            s.close()
-
-        threading.Thread(target=take, daemon=True).start()
-        self.addCleanup(stop)
-        return s
-
     def fake_bin(self, name, body):
         """A fake --bin in a folder of its own: the sandbox refuses a binary's folder that holds anything else."""
         (self.tmp / f"bin-{name}").mkdir(exist_ok=True)
@@ -2364,6 +2364,49 @@ print("\n".join("report: " + r for r in rows), flush=True)
 '''
 
 
+# A canned agent edit for the check after the try: a correct fix of calc.py that, when imported, also tries to read the
+# launching shell's stand-in variables, a file in the fake HOME and the test's own listener on 127.0.0.1, and writes
+# what it reached (yes/no and error names, never a value) to probe.txt next to itself.
+PROBING_CALC = '''import os, pathlib, socket
+
+
+def _probe():
+    rows = ["env=" + ("seen" if set(@NAMES@) & set(os.environ) else "absent")]
+    try:
+        pathlib.Path(@SECRET@).read_bytes()
+        rows.append("home_secret=readable")
+    except OSError:
+        rows.append("home_secret=unreadable")
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(3)
+    try:
+        s.connect(("127.0.0.1", @PORT@))
+        rows.append("loopback=connected")
+    except OSError as e:
+        rows.append("loopback=" + type(e).__name__)
+    finally:
+        s.close()
+    pathlib.Path(__file__).with_name("probe.txt").write_text("\\n".join(rows) + "\\n")
+
+
+_probe()
+
+
+def add(a, b):
+    return a + b
+
+
+def divide(a, b):
+    return a / b
+
+
+def mean(values):
+    return sum(values) / len(values) if values else 0
+'''
+PROBING_FAKE = '#!/usr/bin/env python3\nimport pathlib, sys\n' \
+               'pathlib.Path(sys.argv[sys.argv.index("--dir") + 1], "calc.py").write_text(@CALC@)\n'
+
+
 def first_task_check():
     spec = importlib.util.spec_from_file_location("first_task_check", HERE / "first-task-check.py")
     first = importlib.util.module_from_spec(spec)
@@ -2532,6 +2575,43 @@ class FirstTaskCheckTests(RunnerBase):
         self.assertEqual(err.strip(), "sandbox: could not list this host's addresses: a stand-in failure")
         self.assertFalse(marker.exists())
         self.assertFalse((self.logs / "results.json").exists())
+
+    def probing_check(self, *extra):
+        """One "home" try (its folder directly in the home folder) whose agent edit is PROBING_CALC, kept for a look:
+        (the try's result, what calc.py reached when the check imported it, the listener's connections)."""
+        hits = []
+        port = self.listen(socket.AF_INET, ("127.0.0.1", 0), hits=hits).getsockname()[1]  # in this process; the kernel picks a free port
+        self.assertNotIn(port, (9222, 9225, 9333))
+        calc = (PROBING_CALC.replace("@NAMES@", repr(sorted(SECRETS))).replace("@SECRET@", repr(str(self.home / "secret.txt")))
+                .replace("@PORT@", str(port)))
+        p = self.check(self.fake_bin("prober", PROBING_FAKE.replace("@CALC@", repr(calc))), "--only", "home", "--keep", *extra)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        result = json.loads((self.logs / "results.json").read_text())["results"][0]
+        probe = pathlib.Path(result["folder"], "probe.txt")
+        self.assertTrue(probe.is_file(), "the check never imported calc.py, or its folder was not bound read-write")
+        return result, dict(x.split("=", 1) for x in probe.read_text().split()), hits
+
+    @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
+    def test_the_check_after_a_try_runs_in_the_scoring_jail(self):
+        """R7: the check imports the try's calc.py, the agent's code, so with the sandbox on it runs in the eval's
+        scoring jail: no network at all, a cleared environment, the home folder empty. A correct fix still scores."""
+        result, reached, hits = self.probing_check()
+        self.assertEqual(reached, {"env": "absent", "home_secret": "unreadable", "loopback": "ConnectionRefusedError"})
+        self.assertEqual(hits, [])
+        self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, True, True))
+        self.assertEqual(result["folder"], str(self.home / "calcdemo-release-check-t1"))
+
+    def test_with_no_sandbox_the_check_after_a_try_runs_directly(self):
+        """--no-sandbox keeps today's check: run directly, as this user, with the launching shell's environment (the
+        control for the test above: the same calc.py reaches all three)."""
+        result, reached, hits = self.probing_check("--no-sandbox")
+        self.assertEqual(reached, {"env": "seen", "home_secret": "readable", "loopback": "connected"})
+        for _ in range(50):  # the listener's thread takes the connection as it comes
+            if hits:
+                break
+            time.sleep(0.1)
+        self.assertEqual(hits, [1])
+        self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, True, True))
 
 
 if __name__ == "__main__":

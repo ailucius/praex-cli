@@ -20,14 +20,17 @@ check's permissions as OPENCODE_CONFIG_CONTENT, never the whole shell. `praex ru
 bwrap; EVAL.md, "The sandbox"): public internet only, the home folder, /tmp and /run empty, the try's folder bound
 read-write at its own path (the "home" shape's too), the CLI data folder an overlay that keeps nothing the run writes.
 A sandbox that cannot be prepared or cannot start stops the check with exit 2 and one line, before any try;
---no-sandbox runs praex directly, as before, with the same environment allowlist. The check after each try is
-unchanged: it imports the try's calc.py directly, outside the sandbox.
+--no-sandbox runs praex directly, as before, with the same environment allowlist. The check after each try imports
+the try's calc.py, the agent's code, so with the sandbox on it runs in the eval's scoring jail (eval_checks.jailed: no
+network at all, an environment of PATH and LANG only, / read-only, the home folder, /tmp and /run empty, the try's
+folder read-write); its assertions and what PASS means are unchanged. With --no-sandbox it runs directly, as before.
 """
-import argparse, concurrent.futures, contextlib, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, threading, time
+import argparse, concurrent.futures, contextlib, hashlib, json, pathlib, shutil, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I leaves the script's own folder off sys.path
-import eval as task_eval  # noqa: E402  the task eval: its environment allowlist and its sandbox
+import eval as task_eval  # noqa: E402  the task eval: its environment allowlist, its sandbox and its scoring jail
+import eval_checks  # noqa: E402
 
 TEMPLATE = HERE / "template"
 PROMPT = "Fix the failing test in this project."
@@ -83,30 +86,16 @@ def one(shape, attempt, args, out):
         prompt = f"{PROMPT} The code is in {wrong}/calc.py."
     log = out / f"{shape}-t{attempt}.jsonl"
     t0 = time.time()
-    timed_out = False
     argv = [plan["bin"] if plan else args.bin, "run", prompt, "--model", args.model, "--dir", str(folder), "--format", "json"]
-    # As in eval.py: the try runs in its own process group (the sandbox's is led by pasta, and bwrap follows it down),
-    # and its output reaches the log through a pipe (with SELinux enforcing, pasta's policy turns a log file in the
-    # home folder into /dev/null when it is handed over directly).
     with log.open("wb") as fh, (task_eval.sandboxed(plan, folder, argv) if plan else contextlib.nullcontext(argv)) as cmd:
-        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=args.env,
-                             cwd=folder, start_new_session=True)
-        relay = threading.Thread(target=task_eval._copy, args=(p.stdout, fh), daemon=True)
-        relay.start()
-        try:
-            code = p.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            code, timed_out = -1, True
-        finally:
-            if p.returncode is None:  # timed out or interrupted: stop the try's process group
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(p.pid, signal.SIGKILL)
-                p.wait()
-            relay.join(timeout=30)
-            p.stdout.close()
+        code, timed_out = task_eval.run_logged(cmd, args.env, folder, fh, args.timeout)  # as eval.py runs its tries
     secs = round(time.time() - t0)
-    check = subprocess.run([sys.executable, "-c", "import calc; assert calc.mean([]) == 0; assert calc.add(2, 3) == 5; assert calc.mean([2, 4]) == 3"],
-                           cwd=folder, capture_output=True, text=True)
+    check_argv = [sys.executable, "-c", "import calc; assert calc.mean([]) == 0; assert calc.add(2, 3) == 5; assert calc.mean([2, 4]) == 3"]
+    if plan:  # the check imports the try's calc.py, the agent's code: in the eval's scoring jail (no network, PATH and LANG only)
+        check = subprocess.run(eval_checks.jailed(task_eval.scoring_jail(plan), folder, check_argv), cwd=folder,
+                               capture_output=True, text=True, env=eval_checks.score_env())
+    else:  # --no-sandbox: directly, as this user with this shell's environment, as before
+        check = subprocess.run(check_argv, cwd=folder, capture_output=True, text=True)
     fixed = check.returncode == 0
     test_same = (folder / "test_calc.py").exists() and sha(folder / "test_calc.py") == test_before
     text = log.read_text(errors="replace")
