@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   isLocalWorkspaceRoute,
   getWorkspaceRouteSessionID,
+  InvalidSessionID,
   workspaceProxyURL,
 } from "../../src/server/shared/workspace-routing"
 import { SessionID } from "../../src/session/schema"
@@ -46,8 +47,24 @@ describe("getWorkspaceRouteSessionID", () => {
     expect(getWorkspaceRouteSessionID(url)).toBe(SessionID.make("ses_bg"))
   })
 
+  test("returns InvalidSessionID for a session id that does not decode, instead of throwing", () => {
+    for (const path of [
+      "/session/not_a_session",
+      "/session/not_a_session/message",
+      "/experimental/session/not_a_session/background",
+    ]) {
+      expect(getWorkspaceRouteSessionID(new URL(`http://localhost${path}`)), path).toBe(InvalidSessionID)
+    }
+  })
+
   test("returns null for /session/status", () => {
     const url = new URL("http://localhost/session/status")
+    expect(getWorkspaceRouteSessionID(url)).toBeNull()
+  })
+
+  // The router ignores a trailing slash, so this path reaches the same status route.
+  test("returns null for /session/status with a trailing slash", () => {
+    const url = new URL("http://localhost/session/status/")
     expect(getWorkspaceRouteSessionID(url)).toBeNull()
   })
 

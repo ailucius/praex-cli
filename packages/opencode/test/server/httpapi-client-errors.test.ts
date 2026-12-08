@@ -7,9 +7,11 @@ import { HttpApi, OpenApi } from "effect/unstable/httpapi"
 import { createOpencodeClient } from "@opencode-ai/sdk/v2"
 import { Server } from "../../src/server/server"
 import { PublicApi } from "../../src/server/routes/instance/httpapi/public"
+import { OpenCodeHttpApi } from "../../src/server/routes/instance/httpapi/api"
 import { FilePaths } from "../../src/server/routes/instance/httpapi/groups/file"
 import * as Query from "../../src/server/routes/instance/httpapi/groups/query"
 import { WorkspaceRoutingMiddleware } from "../../src/server/routes/instance/httpapi/middleware/workspace-routing"
+import { SessionID } from "../../src/session/schema"
 import { resetDatabase } from "../fixture/db"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 
@@ -26,6 +28,10 @@ afterEach(async () => {
 
 function get(route: string, directory: string) {
   return Server.Default().app.request(route, { headers: { "x-opencode-directory": directory } })
+}
+
+function send(method: string, route: string, directory: string) {
+  return Server.Default().app.request(route, { method, headers: { "x-opencode-directory": directory } })
 }
 
 // Component names a response may answer with, whether it is one $ref or a union of them.
@@ -132,6 +138,63 @@ describe("client errors on instance routes", () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ type: "text", content: "" })
+  })
+})
+
+describe("session ids in the path", () => {
+  test("a malformed session id answers the legacy 400 that names it", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+
+    for (const [method, route] of [
+      ["GET", "/session/not_a_session"],
+      ["POST", "/experimental/session/not_a_session/background"],
+    ]) {
+      const response = await send(method, route, tmp.path)
+      expect(response.status, route).toBe(400)
+      expect(await response.json(), route).toEqual({
+        name: "BadRequest",
+        data: { message: "Invalid session id: not_a_session", kind: "Params" },
+      })
+    }
+  })
+
+  // The answers measured before the malformed-id 400 existed: an unknown id still reaches the handler.
+  test("a well-formed session id that was never created keeps the handler's answer", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const missing = SessionID.descending()
+
+    const session = await send("GET", `/session/${missing}`, tmp.path)
+    expect(session.status).toBe(404)
+    expect(await session.json()).toEqual({ name: "NotFoundError", data: { message: `Session not found: ${missing}` } })
+
+    const background = await send("POST", `/experimental/session/${missing}/background`, tmp.path)
+    expect(background.status).toBe(200)
+    expect(await background.json()).toBe(false)
+  })
+
+  // A literal segment after /session/ is a route of its own, not a session id. Each status was measured before the
+  // malformed-id 400 existed. A new literal route fails the first check until its status is added here.
+  test("every /session/<literal> route answers its own path as before", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const before: Record<string, number> = { "GET /session/status": 200 }
+
+    const literal: string[] = []
+    HttpApi.reflect(OpenCodeHttpApi, {
+      onGroup: () => {},
+      onEndpoint: ({ endpoint }) => {
+        const segment = endpoint.path.match(/^\/(?:experimental\/)?session\/([^/]+)/)?.[1]
+        if (segment && !segment.startsWith(":")) literal.push(`${endpoint.method} ${endpoint.path}`)
+      },
+    })
+    expect(literal.sort()).toEqual(Object.keys(before).sort())
+
+    for (const route of literal) {
+      const [method, path] = route.split(" ")
+      expect((await send(method, path, tmp.path)).status, route).toBe(before[route])
+      // The router ignores a trailing slash, so the path with one reaches the same route and answers the same.
+      // Before, workspace routing read the segment as a session id there and answered 500.
+      expect((await send(method, `${path}/`, tmp.path)).status, `${route}/`).toBe(before[route])
+    }
   })
 })
 

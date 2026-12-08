@@ -5,7 +5,13 @@ import { WorkspaceAdapterRuntime } from "@/control-plane/workspace-adapter-runti
 import { Session } from "@/session/session"
 import { HttpApiProxy } from "./proxy"
 import * as Fence from "@/server/shared/fence"
-import { getWorkspaceRouteSessionID, isLocalWorkspaceRoute, workspaceProxyURL } from "@/server/shared/workspace-routing"
+import {
+  getWorkspaceRouteSessionID,
+  getWorkspaceRouteSessionSegment,
+  InvalidSessionID,
+  isLocalWorkspaceRoute,
+  workspaceProxyURL,
+} from "@/server/shared/workspace-routing"
 import { NotFoundError } from "@/storage/storage"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Context, Data, Effect, Layer, Option, Schema } from "effect"
@@ -116,6 +122,18 @@ function invalidWorkspaceResponse(api: boolean): HttpServerResponse.HttpServerRe
   }
   return HttpServerResponse.jsonUnsafe(
     { name: "BadRequest", data: { message: invalidWorkspaceMessage, kind: "Query" } },
+    { status: 400 },
+  )
+}
+
+// A session id in the path that does not decode gets the same 400, naming the id as sent. Only legacy routes carry
+// one (/session/:sessionID and /experimental/session/:sessionID/background), so the body is always the legacy one.
+function invalidSessionResponse(url: URL): HttpServerResponse.HttpServerResponse {
+  return HttpServerResponse.jsonUnsafe(
+    {
+      name: "BadRequest",
+      data: { message: `Invalid session id: ${getWorkspaceRouteSessionSegment(url)}`, kind: "Params" },
+    },
     { status: 400 },
   )
 }
@@ -234,7 +252,9 @@ function routeHttpApiWorkspace<E>(
 > {
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    const sessionID = getWorkspaceRouteSessionID(requestURL(request))
+    const url = requestURL(request)
+    const sessionID = getWorkspaceRouteSessionID(url)
+    if (sessionID === InvalidSessionID) return invalidSessionResponse(url)
     const session = sessionID
       ? yield* Session.Service.use((svc) => svc.get(sessionID)).pipe(
           Effect.catchIf(
