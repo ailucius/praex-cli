@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { installLazyLoadNotice, isLazyLoadFailure, markToastRegionMounted } from "./lazy-load-notice"
 
 const TEXT = "This part of Praex could not load. Reload to continue."
@@ -75,6 +75,82 @@ describe("installLazyLoadNotice", () => {
     expect(shown[0].message).toBe(TEXT)
     expect(shown[0].actionLabel).toBe("Reload")
     expect(typeof shown[0].onAction).toBe("function")
+  })
+
+  test("a second failure is not cancelled and shows no second toast", () => {
+    region = markToastRegionMounted()
+    let calls = 0
+    off = installLazyLoadNotice(() => calls++)
+    const first = rejection(new TypeError("Failed to fetch dynamically imported module: https://x/a.js"))
+    const second = rejection(new TypeError("Failed to fetch dynamically imported module: https://x/b.js"))
+    const third = rejection(new TypeError("Importing a module script failed."))
+    expect(first.defaultPrevented).toBe(true)
+    // the toast is already up, so later failures reach the console
+    expect(second.defaultPrevented).toBe(false)
+    expect(third.defaultPrevented).toBe(false)
+    expect(calls).toBe(1)
+  })
+
+  test("after a preload toast a lazy-load rejection is not cancelled", () => {
+    region = markToastRegionMounted()
+    let calls = 0
+    off = installLazyLoadNotice(() => calls++)
+    preload(new Error("Unable to preload CSS"))
+    const event = rejection(new TypeError("Failed to fetch dynamically imported module: https://x/a.js"))
+    expect(event.defaultPrevented).toBe(false)
+    expect(calls).toBe(1)
+  })
+
+  test("show throwing leaves the notice armed", () => {
+    region = markToastRegionMounted()
+    const logged = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const boom = new Error("toast failed")
+      let attempts = 0
+      const shown: { message: string }[] = []
+      off = installLazyLoadNotice((notice) => {
+        attempts++
+        if (attempts < 3) throw boom
+        shown.push(notice)
+      })
+
+      // nothing was shown, so the rejection is not cancelled and the throw is logged once
+      const first = rejection(new TypeError("Failed to fetch dynamically imported module: https://x/a.js"))
+      expect(first.defaultPrevented).toBe(false)
+      expect(logged).toHaveBeenCalledTimes(1)
+      expect(logged.mock.calls[0]).toContain(boom)
+
+      // the same holds when vite:preloadError is the failure that tries
+      expect(preload(new Error("Unable to preload CSS")).defaultPrevented).toBe(false)
+      expect(logged).toHaveBeenCalledTimes(2)
+
+      // the next failure tries again and shows the notice
+      const third = rejection(new TypeError("Importing a module script failed."))
+      expect(third.defaultPrevented).toBe(true)
+      expect(shown).toHaveLength(1)
+      expect(shown[0].message).toBe(TEXT)
+      expect(logged).toHaveBeenCalledTimes(2)
+
+      // and only once
+      expect(rejection(new TypeError("Importing a module script failed.")).defaultPrevented).toBe(false)
+      expect(attempts).toBe(3)
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  test("a non-import rejection is untouched", () => {
+    region = markToastRegionMounted()
+    let calls = 0
+    off = installLazyLoadNotice(() => calls++)
+    const before = rejection(new Error("boom"))
+    rejection(new TypeError("Failed to fetch dynamically imported module: https://x/a.js"))
+    const after = rejection(new TypeError("Load failed"))
+    const text = rejection("Failed to fetch dynamically imported module")
+    expect(before.defaultPrevented).toBe(false)
+    expect(after.defaultPrevented).toBe(false)
+    expect(text.defaultPrevented).toBe(false)
+    expect(calls).toBe(1)
   })
 
   test("vite:preloadError alone shows one notice and is not prevented", () => {

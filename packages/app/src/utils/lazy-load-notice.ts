@@ -34,25 +34,35 @@ export function markToastRegionMounted(): () => void {
  * Listens for failed dynamic imports (a lazy chunk that cannot be fetched) and
  * calls `show` once per install with a Reload action. It only acts while a
  * toast region is mounted, so a failure the user could not see is never
- * suppressed. `vite:preloadError` is never prevented: the import then rejects
- * with its original error, which reaches `unhandledrejection`. Any other
- * unhandled rejection is left untouched. Returns the uninstall function.
- * `text` is read at show time, so a locale switch is honoured.
+ * suppressed. Only the rejection that showed the notice is cancelled; later
+ * failures show nothing more and reach the console. If `show` throws, the
+ * error is logged and the next failure tries again. `vite:preloadError` is
+ * never prevented: the import then rejects with its original error, which
+ * reaches `unhandledrejection`. Any other unhandled rejection is left
+ * untouched. Returns the uninstall function. `text` is read at show time, so a
+ * locale switch is honoured.
  */
 export function installLazyLoadNotice(
   show: (notice: LazyLoadNotice) => void,
   text: () => { message?: string; actionLabel?: string } = () => ({}),
 ): () => void {
   let shown = false
+  // True only when this call showed the notice.
   const notify = () => {
-    if (shown) return
+    if (shown) return false
+    try {
+      const t = text()
+      show({
+        message: t.message ?? "This part of Praex could not load. Reload to continue.",
+        actionLabel: t.actionLabel ?? "Reload",
+        onAction: () => location.reload(),
+      })
+    } catch (error) {
+      console.error("Could not show the load failure notice", error)
+      return false
+    }
     shown = true
-    const t = text()
-    show({
-      message: t.message ?? "This part of Praex could not load. Reload to continue.",
-      actionLabel: t.actionLabel ?? "Reload",
-      onAction: () => location.reload(),
-    })
+    return true
   }
   const onPreload = () => {
     if (regions === 0) return
@@ -61,8 +71,7 @@ export function installLazyLoadNotice(
   const onRejection = (event: PromiseRejectionEvent) => {
     if (regions === 0) return
     if (!isLazyLoadFailure(event.reason)) return
-    event.preventDefault()
-    notify()
+    if (notify()) event.preventDefault()
   }
   window.addEventListener("vite:preloadError", onPreload)
   window.addEventListener("unhandledrejection", onRejection)

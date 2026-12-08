@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { FileNode, OpencodeClient } from "@opencode-ai/sdk/v2/client"
 import { listDirectory } from "./list"
+import { createPathHelpers } from "./path"
 import { createFileTreeStore } from "./tree-store"
 
 function node(path: string, type: FileNode["type"]): FileNode {
@@ -12,6 +13,11 @@ function node(path: string, type: FileNode["type"]): FileNode {
 // real server; a fake client is used here because other app tests replace the SDK client module.
 function failure(status: number, body: unknown) {
   return new Error("request failed", { cause: { status, body } })
+}
+
+// The GET /file answer for a path that does not exist.
+function missing(path: string) {
+  return failure(404, { _tag: "FileNotFoundError", path, message: `Path not found: ${path}` })
 }
 
 function client(answer: (path: string) => FileNode[] | Error) {
@@ -58,10 +64,49 @@ describe("file tree listing", () => {
     expect(files.node("src/lib")).toBeUndefined()
   })
 
+  test("missing subfolder lists empty", async () => {
+    for (const dir of ["src", "src/lib", ".github"]) {
+      const sdk = client(() => missing(dir))
+      expect(await listDirectory(sdk, dir)).toEqual([])
+    }
+  })
+
+  test("missing root rethrows", async () => {
+    for (const root of ["", ".", "/"]) {
+      const error = missing(root)
+      const sdk = client(() => error)
+      await expect(listDirectory(sdk, root)).rejects.toBe(error)
+    }
+
+    // Through the tree as the app wires it (real normalizeDir): the project folder deleted while open
+    // shows the error toast.
+    let gone = false
+    const error = missing("")
+    const sdk = client((dir) => (gone ? error : dir === "" ? [node("src", "directory")] : []))
+    const errors: string[] = []
+    const files = createFileTreeStore({
+      scope: () => "/repo",
+      normalizeDir: createPathHelpers(() => "/repo").normalizeDir,
+      list: (dir) => listDirectory(sdk, dir),
+      onError: (message) => errors.push(message),
+    })
+
+    await files.listDir("")
+    expect(files.children("").map((item) => item.path)).toEqual(["src"])
+
+    gone = true
+    await files.listDir("", { force: true })
+
+    expect(errors).toEqual([error.message])
+    expect(files.dirState("")?.error).toBe(error.message)
+  })
+
   test("any other failure still reaches the error toast", async () => {
     const failures = [
       // the workspace middleware's 404 is not a missing folder
       failure(404, { name: "NotFoundError", data: { message: "Workspace not found: wrk_x" } }),
+      // a path to a file
+      failure(400, { name: "BadRequest", data: { message: "Not a directory: README.md" } }),
       failure(500, { name: "UnknownError", data: { message: "Unexpected server error" } }),
       new Error("network error (no response)"),
     ]
