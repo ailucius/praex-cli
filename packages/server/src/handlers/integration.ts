@@ -63,7 +63,14 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.connect.key",
         Effect.fn(function* (ctx) {
           const service = yield* Integration.Service
-          yield* requireIntegration(service, ctx.params.integrationID)
+          const integration = yield* requireIntegration(service, ctx.params.integrationID)
+          // The core also dies on an integration that takes no key, so look for a key method too.
+          if (!integration.methods.some((method) => method.type === "key")) {
+            return yield* new InvalidRequestError({
+              message: `No key method for integration: ${ctx.params.integrationID}`,
+              kind: "integration_method",
+            })
+          }
           yield* authorize(
             service.connection.key({
               integrationID: ctx.params.integrationID,

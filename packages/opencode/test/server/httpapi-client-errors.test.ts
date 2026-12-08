@@ -290,6 +290,28 @@ describe("client mistakes on the /api integration and file routes", () => {
     expect((await send("DELETE", `/api/integration/attempt/${attemptID}`, tmp.path)).status).toBe(204)
   })
 
+  // An integration can have no key method: a config provider with only env names has none, and a plugin can register
+  // an OAuth-only one. The core dies on a key for it, so the route answers the 400 an unknown OAuth method gets.
+  test("a key for an integration with no key method answers 400 InvalidRequestError", async () => {
+    await using tmp = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false, provider: { "env-only": { env: ["ENV_ONLY_TEST_KEY"] } } },
+    })
+    const list = (await (await get("/api/integration", tmp.path)).json()) as {
+      data: Array<{ id: string; methods: Array<{ type: string }> }>
+    }
+    expect(list.data.find((item) => item.id === "env-only")?.methods.map((method) => method.type)).toEqual(["env"])
+
+    const response = await post("/api/integration/env-only/connect/key", tmp.path, { key: "test" })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      _tag: "InvalidRequestError",
+      message: "No key method for integration: env-only",
+      kind: "integration_method",
+    })
+  })
+
   // Attempt ids are made as "con_" plus an identifier. An id without that prefix can never name an attempt, so the
   // param schema rejects it with the 400 a bad param gets on /api.
   test("a malformed attempt id answers 400 on every attempt route", async () => {
