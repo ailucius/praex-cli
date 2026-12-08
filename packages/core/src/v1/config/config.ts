@@ -118,7 +118,14 @@ export const Info = Schema.Struct({
     description:
       "Enable or configure LSP servers. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides.",
   }),
-  hands: Schema.optional(Schema.Struct({ enabled: Schema.optional(Schema.Boolean) })).annotate({
+  hands: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.optional(Schema.Boolean),
+      testBrowser: Schema.optional(Schema.Boolean).annotate({
+        description: "Local addresses open in a clean browser Praex starts itself. Unset: on in web projects.",
+      }),
+    }),
+  ).annotate({
     description: "Browser control through the Praex Chrome extension. Set enabled to true to add the browser tools.",
   }),
   instructions: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({

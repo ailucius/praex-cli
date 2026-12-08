@@ -21780,6 +21780,10 @@
             "properties": {
               "enabled": {
                 "type": "boolean"
+              },
+              "testBrowser": {
+                "type": "boolean",
+                "description": "Local addresses open in a clean browser Praex starts itself. Unset: on in web projects."
               }
             },
             "additionalProperties": false
