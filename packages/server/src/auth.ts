@@ -1,5 +1,6 @@
 export * as ServerAuth from "./auth"
 
+import { createHash, timingSafeEqual } from "node:crypto"
 import { Config as EffectConfig, Context, Effect, Layer, Option, Redacted } from "effect"
 
 export type Credentials = {
@@ -42,17 +43,24 @@ export function required(config: Info) {
 }
 
 // The Praex server's Config (same service key, packages/opencode/src/server/auth.ts) defaults the username to
-// "praex", and its legacy routes still accept the pre-rename "opencode" with the right password. /api accepts
-// the same names, so a client that signs in on one set of routes signs in on the other.
+// "praex", and the pre-rename "opencode" still signs in with the right password. This is the one rule for every
+// route: the legacy routes re-export it, so a client that signs in on one set of routes signs in on the other.
 const DEFAULT_USERNAME = "praex"
 const LEGACY_USERNAME = "opencode"
+
+// Compares fixed-length digests in constant time, so neither the content nor the length of the secret leaks
+// through response timing. The digests cover the UTF-16 code units, so the answer matches === for every string.
+export function safeEqual(a: string, b: string) {
+  const digest = (value: string) => createHash("sha256").update(value, "utf16le").digest()
+  return timingSafeEqual(digest(a), digest(b))
+}
 
 export function authorized(credentials: DecodedCredentials, config: Info) {
   return (
     Option.isSome(config.password) &&
     (credentials.username === config.username ||
       (config.username === DEFAULT_USERNAME && credentials.username === LEGACY_USERNAME)) &&
-    Redacted.value(credentials.password) === config.password.value
+    safeEqual(Redacted.value(credentials.password), config.password.value)
   )
 }
 

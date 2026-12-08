@@ -30,14 +30,8 @@ export function required(config: Info) {
   return Option.isSome(config.password) && config.password.value !== ""
 }
 
-export function authorized(credentials: DecodedCredentials, config: Info) {
-  return (
-    Option.isSome(config.password) &&
-    (credentials.username === config.username ||
-      (config.username === DEFAULT_USERNAME && credentials.username === LEGACY_USERNAME)) &&
-    Redacted.value(credentials.password) === config.password.value
-  )
-}
+// One rule for every route: /api and the legacy routes check credentials with the same function.
+export { authorized } from "@opencode-ai/server/auth"
 
 export function header(credentials?: Credentials) {
   const password = credentials?.password ?? Flag.OPENCODE_SERVER_PASSWORD

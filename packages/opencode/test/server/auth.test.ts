@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Option, Redacted } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { ServerAuth as SharedServerAuth } from "@opencode-ai/server/auth"
 import { ServerAuth } from "../../src/server/auth"
 
 const original = {
@@ -64,7 +65,32 @@ describe("ServerAuth", () => {
     expect(ok("praex")).toBe(true)
     expect(ok("opencode")).toBe(true)
     expect(ok("praex", "wrong")).toBe(false)
+    expect(ok("praex", "secreT")).toBe(false)
+    expect(ok("opencode", "secreT")).toBe(false)
+    expect(ok("praex", "")).toBe(false)
     expect(ok("someone")).toBe(false)
+  })
+
+  test("without a configured password no sign-in is required and none is authorized", () => {
+    const none = { password: Option.none<string>(), username: ServerAuth.DEFAULT_USERNAME }
+    expect(ServerAuth.required(none)).toBe(false)
+    expect(ServerAuth.authorized({ username: "praex", password: Redacted.make("") }, none)).toBe(false)
+    expect(ServerAuth.required({ password: Option.some(""), username: ServerAuth.DEFAULT_USERNAME })).toBe(false)
+  })
+
+  test("the legacy routes and /api share one rule", () => {
+    expect(ServerAuth.authorized).toBe(SharedServerAuth.authorized)
+  })
+
+  test("safeEqual is true only for the same string, whatever the lengths", () => {
+    expect(SharedServerAuth.safeEqual("secret", "secret")).toBe(true)
+    expect(SharedServerAuth.safeEqual("", "")).toBe(true)
+    expect(SharedServerAuth.safeEqual("secret", "secreT")).toBe(false)
+    expect(SharedServerAuth.safeEqual("secret", "secret2")).toBe(false)
+    expect(SharedServerAuth.safeEqual("", "secret")).toBe(false)
+    expect(SharedServerAuth.safeEqual("secret", "")).toBe(false)
+    // Agrees with === even for strings that are not well-formed UTF-16.
+    expect(SharedServerAuth.safeEqual("\uD800", "\uDC00")).toBe(false)
   })
 
   test("an explicitly configured username accepts only that name", () => {
