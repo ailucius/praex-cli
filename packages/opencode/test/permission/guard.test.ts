@@ -1628,6 +1628,8 @@ describe("text run as a shell script", () => {
     ['trap "echo hi; $CMD" EXIT', VARIABLE],
     ["d=~; trap \"rm -rf '$d'\" EXIT", VARIABLE],
     ["trap \"rm -rf '$HOME'\" EXIT", VARIABLE],
+    ["trap \"rm -rf '$(echo ~)'\" EXIT", VARIABLE],
+    ["trap \"rm -rf '`echo ~`'\" EXIT", VARIABLE],
     ['trap "rm -rf $tmp" EXIT', EMPTY],
   ])("a trap action filled in from a variable asks: %s", (command, reason) => {
     expect(asks(command)).toBe(reason)

@@ -1487,12 +1487,13 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
     if (action && signals.length) {
       // An action with an expansion is filled in when the trap is set and parsed when it fires: an expansion where a
       // command name goes ("$CMD", "echo hi; $CMD") runs what the variable holds, and so does one inside the action's
-      // single quotes ("rm -rf '$d'"), where the parse here reads it as text. Elsewhere ("kill $pid") it is an argument.
+      // single quotes ("rm -rf '$d'", "rm -rf '`cmd`'"), where the parse here reads it as text. Elsewhere ("kill $pid")
+      // it is an argument.
       if (action.dynamic) {
         const commands = parseShell(action.text).flat()
         if (
           commands.some((inner) => unwrap(inner).words[0]?.dynamic) ||
-          commands.some((inner) => inner.some((word) => !word.dynamic && word.text.includes("$")))
+          commands.some((inner) => inner.some((word) => !word.dynamic && /[$`]/.test(word.text)))
         )
           return "Runs a command built from a variable"
       }
