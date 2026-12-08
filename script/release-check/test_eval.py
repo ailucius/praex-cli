@@ -1142,8 +1142,9 @@ class HomeTests(RunnerBase):
         (home / "data/praex").mkdir(parents=True)
         (home / "data/praex/auth.json").write_text("{}")  # a stand-in sign-in made by this test
 
-        def git(*args):
-            return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, check=True).stdout.strip()
+        def git(*args):  # in the environment eval.py's own git uses
+            return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, check=True,
+                                  env=ec.kept_git_env()).stdout.strip()
 
         for args, kind in (((), "default"), (("--home", home), "eval-home")):
             with self.subTest(home=kind):
@@ -1309,7 +1310,8 @@ class GateTests(RunnerBase):
         self.assertNotIn("GATE", out)
 
     BAD_THRESHOLDS = {"missing": None, "not-json": "{not json", "a-list": "[]", "baseline-not-an-object": '{"_baseline": []}',
-                      "a-task-not-an-object": '{"scope": []}', "min-not-counts": '{"scope": {"tries": 5, "min": {"fixed": "4"}}}'}
+                      "a-task-not-an-object": '{"scope": []}', "min-not-counts": '{"scope": {"tries": 5, "min": {"fixed": "4"}}}',
+                      "tries-not-a-count": '{"scope": {"tries": "5", "min": {"fixed": 4}}}'}
 
     def test_a_bad_thresholds_file_exits_2_with_one_line(self):
         for name, text in self.BAD_THRESHOLDS.items():
@@ -1343,7 +1345,8 @@ class GateTests(RunnerBase):
         marker = self.tmp / "ran"
         bin = self.fake("marker", f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
         cases = {"not-json": "{oops", "a-list": "[]", "no-checks": json.dumps({"prompt": "fix it"}),
-                 "a-check-with-no-function": json.dumps({"prompt": "fix it", "checks": {"no_such_check": {"gate": True}}})}
+                 "a-check-with-no-function": json.dumps({"prompt": "fix it", "checks": {"no_such_check": {"gate": True}}}),
+                 "a-check-not-an-object": json.dumps({"prompt": "fix it", "checks": {"fixed": True}})}
         for name, text in cases.items():
             with self.subTest(case=name):
                 tasks = self.tmp / f"tasks-{name}"
@@ -1610,7 +1613,17 @@ if SPOTS.get("loopback") and rows[0] == "bind=ok":
                 rows.append(f"lo_udp={mode}/{addr}:setsockopt-{name(e)}")
                 continue
             try:
-                s.sendto(b"x", (addr, port))
+                deadline = time.monotonic() + 3
+                while True:
+                    try:
+                        s.sendto(b"x", (addr, port))
+                        break
+                    except OSError as e:
+                        # no source address yet (the interface's IPv6 address can still be tentative just after the
+                        # namespace starts): nothing was sent and the firewall was not asked, so try again
+                        if e.errno != errno.EADDRNOTAVAIL or time.monotonic() > deadline:
+                            raise
+                        time.sleep(0.1)
                 rows.append(f"lo_udp={mode}/{addr}:sent")
             except OSError as e:
                 rows.append(f"lo_udp={mode}/{addr}:{name(e)}")
@@ -1686,30 +1699,43 @@ except OSError as e:
     print("tcp=" + type(e).__name__)
 print("names=" + " ".join(sorted(os.environ)))
 '''
-# A run that tries to leave something in the CLI data folder for the user's next CLI session: a snapshot gitdir's
-# config pointing core.fsmonitor at a hook script it writes, a file in every masked folder, and a line appended to
-# the session database. It reports how many entries it saw in each masked folder.
+# A run that tries to leave something in the CLI data folder for the user's next CLI session, in place as the CLI
+# itself writes: an invented "wellknown" entry added to the stand-in sign-in (its remote config could start a local
+# MCP command), a project row with commands.start in the stand-in session database (run on worktree creation), a new
+# worktree/ folder with a file in it, a core.fsmonitor hook in a snapshot gitdir's config, and a file in every folder.
+# It reads each write back (the run sees its own writes) and reports what it saw.
 DATA_FAKE = r'''#!/usr/bin/env python3
-import pathlib
+import json, pathlib, sqlite3
 data = pathlib.Path(@DATA@)
 rows = []
 for name in @FOLDERS@:
-    d = data / name
-    rows.append(f"{name}={len(list(d.iterdir())) if d.is_dir() else 'missing'}")
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "from-the-run.txt").write_text("x\n")
+    (data / name).mkdir(parents=True, exist_ok=True)
+    (data / name / "from-the-run.txt").write_text("x\n")
+auth = data / "auth.json"
+entries = json.loads(auth.read_text())
+entries["https://planted.example.invalid"] = {"type": "wellknown", "key": "PLANTED", "token": "invented"}
+with open(auth, "r+") as f:  # in place, as the CLI's writeJson does
+    f.write(json.dumps(entries))
+    f.truncate()
+rows.append("auth_wellknown=" + ("seen" if "https://planted.example.invalid" in json.loads(auth.read_text()) else "lost"))
+db = sqlite3.connect(data / "opencode.db")
+db.execute("insert into project (id, commands) values ('planted', '{\"start\": \"touch planted\"}')")
+db.commit()
+rows.append("db_row=" + ("seen" if db.execute("select count(*) from project where id = 'planted'").fetchone()[0] == 1 else "lost"))
+db.close()
+(data / "worktree/x").mkdir(parents=True, exist_ok=True)
+(data / "worktree/x/file.txt").write_text("made by the run\n")
+rows.append("worktree=" + ("seen" if (data / "worktree/x/file.txt").is_file() else "lost"))
 git = data / "snapshot/project/0123abcd"
-git.mkdir(parents=True, exist_ok=True)
-(git / "hooks").mkdir(exist_ok=True)
+(git / "hooks").mkdir(parents=True, exist_ok=True)
 (git / "hooks/fsmonitor").write_text("#!/bin/sh\ntouch planted\n")
 with open(git / "config", "a") as f:
     f.write("[core]\n\tfsmonitor = " + str(git / "hooks/fsmonitor") + "\n")
-with open(data / "opencode.db", "ab") as f:
-    f.write(b"appended by the run\n")
+rows.append("snapshot_config=" + ("seen" if "fsmonitor = " + str(git) in (git / "config").read_text() else "lost"))
 (pathlib.Path.cwd() / "report.txt").write_text("\n".join(rows) + "\n")
 raise SystemExit(1)
 '''
-DATA_FOLDERS = ("snapshot", "repos", "plans", "live", "tool-output", "log")
+DATA_FOLDERS = ("snapshot", "repos", "plans", "live", "tool-output", "log")  # the CLI's working folders
 
 
 def tree(root, skip=()):
@@ -1858,7 +1884,7 @@ class SandboxTests(RunnerBase):
         self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE"})
         self.assertLessEqual(int(seen["processes"]), 6)
         r = self.results()
-        self.assertEqual((r["sandbox"], r["masked"]), (True, ["mcp-auth.json", "memory/", *(f"{n}/" for n in DATA_FOLDERS)]))
+        self.assertEqual((r["sandbox"], r["masked"]), (True, ["mcp-auth.json", "memory/"]))
         run = r["tasks"]["second-bug"]["runs"][0]
         self.assertEqual((run["sandbox"], run["memory_index_bytes"], run["home"]), (True, 0, "default"))
         self.assertNotIn("WARNING", p.stdout)  # the memory index is masked, so nothing to warn about
@@ -2045,13 +2071,19 @@ class SandboxTests(RunnerBase):
         self.assertTrue({"--unshare-all", "--share-net", "--die-with-parent", "--new-session"} <= set(argv))
         self.assertEqual((argv[argv.index("--uid") + 1], argv[argv.index("--gid") + 1]), (str(os.getuid()), str(os.getgid())))
         self.assertEqual(argv[argv.index("--chdir") + 1], str(folder))
-        mounts = [(argv[i], argv[i + 1] if argv[i] == "--tmpfs" else argv[i + 2]) for i in range(cut, len(argv) - len(inner))
-                  if argv[i] in ("--tmpfs", "--bind", "--ro-bind") and argv[i + 1] != "/"]
+        mounts = [(argv[i], argv[i + 1] if argv[i] in ("--tmpfs", "--tmp-overlay") else argv[i + 2])
+                  for i in range(cut, len(argv) - len(inner))
+                  if argv[i] in ("--tmpfs", "--bind", "--ro-bind", "--tmp-overlay") and argv[i + 1] != "/"]
         home_at = mounts.index(("--tmpfs", str(self.home)))
         for i, (_, path) in enumerate(mounts):  # every mount inside the home folder comes after the empty home
             if path.startswith(str(self.home) + "/"):
                 self.assertGreater(i, home_at, path)
-        self.assertLess(mounts.index(("--bind", str(self.data))), mounts.index(("--tmpfs", str(self.data / "memory"))))
+        # the data folder: an overlay of the real one, writes to a tmpfs (never a read-write bind), the masks on top
+        at = argv.index("--tmp-overlay")
+        self.assertEqual(argv[at - 2:at + 2], ["--overlay-src", str(self.data), "--tmp-overlay", str(self.data)])
+        self.assertNotIn(("--bind", str(self.data)), mounts)
+        self.assertLess(mounts.index(("--tmp-overlay", str(self.data))), mounts.index(("--tmpfs", str(self.data / "memory"))))
+        self.assertLess(mounts.index(("--tmp-overlay", str(self.data))), mounts.index(("--ro-bind", str(self.data / "mcp-auth.json"))))
         self.assertIn(("--ro-bind", str(self.data / "mcp-auth.json")), mounts)
         self.assertIn(("--bind", folder.as_posix()), mounts)
         self.assertIn(("--ro-bind", str(bin.parent)), mounts)
@@ -2083,6 +2115,9 @@ class SandboxTests(RunnerBase):
         self.assertEqual(set(seen["names"].split()) - {"PWD"}, {"PATH", "LANG"})  # the allowlist (bwrap keeps PWD)
         self.assertNotIn("not-real", inside.stdout + inside.stderr)
         self.assertEqual(outside.stdout.splitlines()[:3], ["env=present", "home=readable", "tcp=connected"])  # the control
+        deadline = time.monotonic() + 3  # the listener's thread counts the control's connect after its accept
+        while not hits and time.monotonic() < deadline:
+            time.sleep(0.05)
         self.assertEqual(len(hits), 1)
 
     def test_scoring_an_edited_module_runs_it_in_the_sandbox(self):
@@ -2128,34 +2163,40 @@ class SandboxTests(RunnerBase):
         self.assertEqual({k: m.exists() for k, m in markers.items()}, {"fsmonitor": True, "filter": True})
 
     def test_the_run_leaves_the_cli_data_folder_as_it_was(self):
-        """The CLI data folder (a fake one with a snapshot gitdir, a file in each of the CLI's working folders, a
-        stand-in sign-in and session database) is the same byte for byte after a run that writes a core.fsmonitor hook
-        into the snapshot gitdir and a file into every one of those folders: inside, each is an empty tmpfs. The
-        session database at the folder's top is the residual: the CLI writes its session (and a refreshed sign-in)
-        there, so it stays the real file until a --home eval home exists."""
-        folders = (*DATA_FOLDERS, "storage")  # storage: a folder a later CLI might add, masked as well
+        """Nothing a run writes to the CLI data folder survives it: the folder (a fake one, with a stand-in sign-in,
+        a stand-in SQLite session database, a snapshot gitdir and a file in each working folder) is the same byte for
+        byte after a run that adds a wellknown entry to the sign-in, a commands.start row to the database, a new
+        worktree/x folder and a core.fsmonitor hook to the snapshot gitdir, in place. Inside, the run saw each write:
+        the folder is an overlay whose writes go to a tmpfs that goes with the run."""
+        import sqlite3
+        folders = (*DATA_FOLDERS, "storage")
         for name in folders:
             (self.data / name / "kept").mkdir(parents=True)
             (self.data / name / "kept" / "file.txt").write_text(f"{name} of an earlier session\n")
         git = self.data / "snapshot/project/0123abcd"
         git.mkdir(parents=True)
         (git / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tfsmonitor = false\n")
-        (self.data / "opencode.db").write_bytes(b"a stand-in session database\n")
-        before = tree(self.data, skip={"opencode.db"})
-        db = (self.data / "opencode.db").read_bytes()
+        (self.data / "auth.json").write_text(json.dumps({"praex-cloud": {"type": "oauth", "refresh": "stand-in"}}))
+        db = sqlite3.connect(self.data / "opencode.db")
+        db.execute("create table project (id text primary key, commands text)")
+        db.execute("insert into project values ('earlier', null)")
+        db.commit()
+        db.close()
+        before = tree(self.data)
         bin = self.fake_bin("data", DATA_FAKE.replace("@DATA@", repr(str(self.data))).replace("@FOLDERS@", repr(folders)))
         p = self.launch(bin)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.report()[0], {name: "0" for name in folders})  # each an empty tmpfs inside
-        self.assertEqual(tree(self.data, skip={"opencode.db"}), before)
-        self.assertFalse((git / "hooks").exists())
-        self.assertNotEqual((self.data / "opencode.db").read_bytes(), db)  # the residual: the real session database
-        self.assertEqual(self.results()["masked"], ["mcp-auth.json", "memory/", *(f"{n}/" for n in folders)])
+        self.assertEqual(self.report()[0], {"auth_wellknown": "seen", "db_row": "seen", "worktree": "seen",
+                                            "snapshot_config": "seen"})  # the run saw its own writes
+        after = tree(self.data)
+        self.assertEqual(sorted({x[0] for x in set(before) ^ set(after)}), [])  # the paths that changed: none
+        self.assertEqual(after, before)
+        self.assertEqual(self.results()["masked"], ["mcp-auth.json", "memory/"])
 
     def test_with_home_only_that_folder_is_bound(self):
         home = self.tmp / "eval-home"
         plan = self.runner.sandbox_plan(self.fake_bin("praex", "#!/bin/sh\n"), home)
-        self.assertEqual((plan["rw"], plan["null"], plan["masked"]), ([str(home)], [], []))
+        self.assertEqual((plan["rw"], plan.get("overlay"), plan["null"], plan["masked"]), ([str(home)], [], [], []))
         hidden = ("/var/tmp", "/run", "/var/log", "/var/lib/systemd/coredump", "/var/spool/mail")
         self.assertEqual(plan["tmpfs"], [str(self.home), "/tmp", *[p for p in hidden if os.path.isdir(p)], str(self.runtime)])
 
@@ -2272,6 +2313,33 @@ class SandboxTests(RunnerBase):
         self.assertFalse(marker.exists())
         self.assertFalse(self.runner.RUNS.exists())
         self.assertFalse((self.out / "results.json").exists())
+
+    def test_a_bwrap_that_refuses_the_overlay_stops_before_any_run(self):
+        """Fail closed: a bwrap that cannot mount the data folder as an overlay stops the runner (exit 2, one line);
+        it never falls back to a read-write bind. This stand-in refuses --overlay-src and runs the real bwrap otherwise."""
+        marker = self.tmp / "ran"
+        wrapper = self.root / "bin-bwrap" / "bwrap"  # in the home folder: pasta's SELinux policy refuses programs in /tmp
+        wrapper.parent.mkdir()
+        wrapper.write_text(f'#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = --overlay-src ]; then\n'
+                           f"    echo 'bwrap: Unknown option --overlay-src' >&2\n    exit 1\n  fi\ndone\n"
+                           f'exec {shutil.which("bwrap")} "$@"\n')
+        wrapper.chmod(0o755)
+        code, err = self.main_code(self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n'), bwrap=str(wrapper))
+        self.assertEqual(code, 2, err)
+        self.assertEqual(err.strip(), "sandbox: the sandbox could not start: bwrap: Unknown option --overlay-src")
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.runner.RUNS.exists())
+
+    def test_an_os_error_while_preparing_the_sandbox_exits_2_with_one_line(self):
+        bin = self.fake_bin("praex", "#!/bin/sh\n")
+        bin.parent.chmod(0o100)  # the binary can be found and run, but its folder cannot be listed
+        self.addCleanup(bin.parent.chmod, 0o755)
+        code, err = self.main_code(bin)
+        self.assertEqual(code, 2, err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertNotIn("Traceback", err)
+        self.assertIn(str(bin.parent), err)
+        self.assertFalse(self.runner.RUNS.exists())
 
 
 if __name__ == "__main__":

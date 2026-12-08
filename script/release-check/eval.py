@@ -49,10 +49,11 @@ new (no ancestor process and its environment is visible); the network is pasta's
 only: no forwarded port, no localhost or abstract socket of the host, and an nftables firewall plus blackhole routes
 (sandbox_net.py) for the host's own addresses, its LAN and the private ranges. So the CLI still reaches the hosted gateway, with DNS through
 the host resolver's socket. Visible inside: the run folder (read-write), the folder holding
---bin (read-only; it may hold only the binary), and the CLI data folder (read-write): DIR with --home, else only
-$XDG_DATA_HOME/praex, with mcp-auth.json masked (when it exists) and memory/ and every working folder in it
-(DATA_MASKS: snapshot/ and the rest) an empty tmpfs, so memory_index_bytes is 0 and only its top-level files (the
-sign-in, which the CLI rewrites on a token refresh, and the session databases) are the real ones. Config, state and cache start empty (TMPDIR and the parent's
+--bin (read-only; it may hold only the binary), and the CLI data folder: DIR with --home (read-write), else only
+$XDG_DATA_HOME/praex as an overlay whose writes go to a tmpfs (nothing the run writes there survives it, a refreshed
+sign-in included; see the note above sandbox_plan), with mcp-auth.json masked (when it exists) and memory/ an empty
+tmpfs, so memory_index_bytes is 0. A bwrap that cannot mount the overlay fails the probe; there is no fallback to a
+read-write bind. Config, state and cache start empty (TMPDIR and the parent's
 XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME are not passed), so the user's global CLI config is not loaded:
 OPENCODE_CONFIG_CONTENT is the whole config. No bwrap, no pasta, no ip, no nft, a firewall that cannot load, a route
 that cannot be added, or a sandbox (the run's or the scoring one) that cannot start stops the runner (exit 2) before
@@ -93,13 +94,14 @@ IP = "ip"  # iproute2; looked up on PATH, then in /usr/sbin and /sbin, when the 
 NFT = "nft"  # nftables, the same way: the firewall layer, which socket options cannot get around
 NET_STEP = HERE / "sandbox_net.py"
 PRIVATE_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]
-# The CLI's working folders in its data folder, each an empty tmpfs in the sandbox without --home (and any other
-# folder found there): snapshot/ holds a git folder per project the CLI was used in, whose config a run could point
-# at a hook that the user's next ordinary CLI session in that project would run outside any sandbox; the others hold
-# cloned repos, plans, live state, tool output and logs. The data folder itself stays read-write, not an overlay: the
-# CLI rewrites auth.json when it refreshes the hosted sign-in (packages/opencode/src/plugin/praex-cloud.ts), and a
-# refreshed token lost with an overlay could sign the user's own CLI out.
-DATA_MASKS = ("snapshot", "repos", "plans", "live", "tool-output", "log")
+# Without --home the CLI data folder is an overlay in the sandbox (bwrap --overlay-src D --tmp-overlay D): the run
+# reads the real folder, and everything it writes there (the sign-in, the session databases, a snapshot gitdir's
+# config, a folder it makes) goes to a tmpfs that goes with the run. Through any of those the user's next ordinary
+# CLI session would run something outside the sandbox: a "wellknown" sign-in entry's remote config can start a local
+# MCP command, a project's commands.start runs on worktree creation, a gitdir's core.fsmonitor runs on the next
+# snapshot. The CLI rewrites auth.json when it refreshes the hosted sign-in (packages/opencode/src/plugin/
+# praex-cloud.ts); that rewrite is dropped too, which leaves the real sign-in as it was: a Firebase refresh token is
+# not revoked when it is used, so the user's own CLI refreshes again (the worst case, a rotation, is one login).
 # Hidden like the home folder, when they exist: the system logs (the user's own journal among them), the core dumps
 # (memory images of the user's programs, browser and desktop app included, readable to the user by ACL) and the mail
 # spool.
@@ -146,6 +148,9 @@ def load_tasks(only):
             stop(f"{n}/task.json: cannot read it as JSON ({e})")
         if not isinstance(task, dict) or not isinstance(task.get("prompt"), str) or not isinstance(task.get("checks"), dict):
             stop(f'{n}/task.json: it needs "prompt" (text) and "checks" (an object)')
+        flat = sorted(c for c, spec in task["checks"].items() if not isinstance(spec, dict))
+        if flat:
+            stop(f"{n}/task.json: each check needs an object (such as {{\"gate\": true}}); not one: {', '.join(flat)}")
         if eval_checks.check_names(task):
             stop(f"{n}/task.json names checks with no function: {', '.join(eval_checks.check_names(task))}")
         try:
@@ -265,19 +270,25 @@ def _inside(path, roots):
 
 def sandbox_plan(bin, home=None):
     """What every sandboxed run mounts besides its own run folder:
-    {"pasta", "ip", "bwrap", "bin" (absolute path), "ro", "rw", "tmpfs", "null" (paths), "masked" (names only, for
-    results.json)}.
+    {"pasta", "ip", "bwrap", "bin" (absolute path), "ro", "rw", "overlay", "tmpfs", "null" (paths), "masked" (names
+    only, for results.json)}.
     ro: the folder holding the binary (and the folder of its target when it is a link; each may hold only the binary
     and its link), and, with /run emptied, the host resolver's folder (/run/systemd/resolve, and the folder of
-    /etc/resolv.conf's target when that is under /run) so DNS still works. rw: DIR with --home, else the CLI data
-    folder. tmpfs: the home folder, /tmp, HIDDEN (/var/tmp; /run, which holds /run/user/<uid> and /run/media/<user>;
-    /var/log; the core dumps; the mail spool), the user runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and
-    without --home the data folder's memory/. The runtime
-    folder holds the sockets of the session bus, the ssh and key agents and the user's service manager, any of which
-    could start a process outside the sandbox. Without --home, the data folder's DATA_MASKS and any other folder in it
-    are tmpfs too (each made first when missing), so only the files at its top (the sign-in and the session databases)
-    are the real ones. null: without --home, the data folder's mcp-auth.json when it exists (read as empty). No file is
-    opened here. Raises SandboxError."""
+    /etc/resolv.conf's target when that is under /run) so DNS still works. rw: DIR with --home. overlay: without
+    --home, the CLI data folder (its writes go to a tmpfs and never reach it; see the note at the top). tmpfs: the home
+    folder, /tmp, HIDDEN (/var/tmp; /run, which holds /run/user/<uid> and /run/media/<user>; /var/log; the core dumps;
+    the mail spool), the user runtime folder ($XDG_RUNTIME_DIR) when it is elsewhere, and without --home the data
+    folder's memory/ (on the overlay). The runtime folder holds the sockets of the session bus, the ssh and key agents
+    and the user's service manager, any of which could start a process outside the sandbox. null: without --home, the
+    data folder's mcp-auth.json when it exists (read as empty). No file is opened or made here. Raises SandboxError,
+    an OSError included (one line)."""
+    try:
+        return _sandbox_plan(bin, home)
+    except OSError as e:
+        raise SandboxError(f"could not prepare the sandbox: {e}")
+
+
+def _sandbox_plan(bin, home):
     bwrap = shutil.which(BWRAP)
     if not bwrap:
         raise SandboxError(f"{BWRAP} (bubblewrap) was not found; install it, or pass --no-sandbox to run without the sandbox")
@@ -316,24 +327,19 @@ def sandbox_plan(bin, home=None):
         keep = {"/run/systemd/resolve", *([str(conf.parent)] if _inside(str(conf), ["/run"]) else [])}
         ro += sorted(p for p in keep if os.path.isdir(p) and p not in ro)
     if home is not None:
-        rw = [str(home)]
+        rw, overlay = [str(home)], []
     else:
         data = data_dir(None)
         if not data.is_dir():
             raise SandboxError(f"no CLI data folder at {data}; sign in once with `{bin} login`")
-        rw = [str(data)]
+        rw, overlay = [], [str(data)]
         if (data / "mcp-auth.json").exists():
             null.append(str(data / "mcp-auth.json"))
             masked.append("mcp-auth.json")
         tmpfs.append(str(data / "memory"))
         masked.append("memory/")
-        other = sorted(p.name for p in data.iterdir() if p.is_dir() and p.name not in ("memory", *DATA_MASKS))
-        for name in [*DATA_MASKS, *other]:
-            (data / name).mkdir(exist_ok=True)  # its mount point (the CLI makes these folders itself)
-            tmpfs.append(str(data / name))
-            masked.append(name + "/")
-    return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, tmpfs=tmpfs, null=null, masked=masked,
-                hide=hide)
+    return dict(pasta=pasta, ip=ip, nft=nft, bwrap=bwrap, bin=str(exe), ro=ro, rw=rw, overlay=overlay, tmpfs=tmpfs,
+                null=null, masked=masked, hide=hide)
 
 
 def scoring_jail(plan):
@@ -375,13 +381,16 @@ def sandbox_argv(plan, folder, argv, empty=None, blocks=()):
     execs bwrap. bwrap: new
     namespaces, keeping pasta's network, this user's uid and gid, / read-only, a fresh /dev and /proc, then the plan's
     mounts and the run folder (read-write), parents before children so a bind inside the home folder lands on the
-    empty tmpfs. Each masked file becomes a read-only bind of `empty`, an empty file (a bind of /dev/null is mounted
+    empty tmpfs, and the masks inside the data folder land on its overlay. Each overlay folder is mounted with
+    --overlay-src and --tmp-overlay, never as a bind: a bwrap without them fails the probe (exit 2), with no fallback.
+    Each masked file becomes a read-only bind of `empty`, an empty file (a bind of /dev/null is mounted
     nodev by bwrap and reads "Permission denied"; pasta closes inherited descriptors, so --ro-bind-data cannot be
     used). No value from the environment goes into argv: pasta and bwrap hand the subprocess's env (run_env) on."""
     if plan["null"] and empty is None:
         raise ValueError("the masked files need an empty file to bind")
     ops = [*((p, ["--tmpfs", p]) for p in plan["tmpfs"]), *((p, ["--ro-bind", p, p]) for p in plan["ro"]),
            *((p, ["--bind", p, p]) for p in [*plan["rw"], str(folder)]),
+           *((p, ["--overlay-src", p, "--tmp-overlay", p]) for p in plan.get("overlay", [])),
            *((p, ["--ro-bind", str(empty), p]) for p in plan["null"])]
     order = sorted(range(len(ops)), key=lambda i: (len(pathlib.PurePosixPath(ops[i][0]).parts), i))
     out = [plan["pasta"], *PASTA_ARGS, "--", sys.executable, "-I", str(NET_STEP), plan["ip"], plan["nft"], *blocks, "--",
@@ -399,9 +408,15 @@ def sandboxed(plan, folder, argv):
     blocks = [*host_blocks(plan["ip"]), *PRIVATE_NETS]
     empty = None
     if plan["null"]:
-        fd, empty = tempfile.mkstemp(prefix="praex-eval-empty-")
-        os.close(fd)
-        os.chmod(empty, 0o444)
+        try:
+            fd, empty = tempfile.mkstemp(prefix="praex-eval-empty-")
+            os.close(fd)
+            os.chmod(empty, 0o444)
+        except OSError as e:
+            if empty:
+                with contextlib.suppress(OSError):
+                    os.unlink(empty)
+            raise SandboxError(f"could not prepare the sandbox: {e}")
     try:
         yield sandbox_argv(plan, folder, argv, empty, blocks)
     finally:
@@ -606,9 +621,10 @@ def load_thresholds(path):
     if not isinstance(t, dict) or not isinstance(t.get("_baseline", {}), dict):
         raise ValueError('not a thresholds file: it needs an object of tasks, and "_baseline" (when there) an object')
     for name, v in t.items():
-        if not name.startswith("_") and (not isinstance(v, dict) or not isinstance(v.get("min", {}), dict)
+        if not name.startswith("_") and (not isinstance(v, dict) or not _count(v.get("tries"))
+                                         or not isinstance(v.get("min", {}), dict)
                                          or not all(_count(m) for m in v.get("min", {}).values())):
-            raise ValueError(f'task {name} needs an object with "tries" and "min" (an object of pass counts)')
+            raise ValueError(f'task {name} needs an object with "tries" (a count) and "min" (an object of pass counts)')
     return t
 
 
@@ -728,8 +744,9 @@ def main():
             sys.exit(2)
         print("sandbox: on (pasta + bwrap): public internet only (no host, LAN or localhost); home folder, /tmp, /var/tmp, "
               "/run, the user runtime folder, /var/log, core dumps and mail empty; config, state and cache fresh; "
-              "masked in the CLI data folder: "
-              f"{', '.join(masked) or 'nothing'}; scoring in a sandbox of its own (no network) and git through a copy "
+              + ("the CLI data folder an overlay (nothing the run writes there survives it), masked in it: "
+                 if args.sandbox["overlay"] else f"the CLI home {args.home} read-write, masked in its data folder: ")
+              + f"{', '.join(masked) or 'nothing'}; scoring in a sandbox of its own (no network) and git through a copy "
               "of .git kept before the run", flush=True)
     else:
         print("sandbox: OFF (--no-sandbox): the runs can read every file this user can, and scoring runs their code "
@@ -746,6 +763,8 @@ def main():
                 r = one(name, task, attempt, args, out)
             except SetupError as e:
                 stop(f"setup of {name} try {attempt}: {e}")
+            except SandboxError as e:  # the host's addresses could not be read, or the empty mask file not made
+                stop(f"sandbox, {name} try {attempt}: {e}")
             runs.append(r)
             tasks[name] = dict(runs=runs, passes={c: sum(x["checks"][c] for x in runs) for c in task["checks"]})
             (out / "results.json").write_text(json.dumps(dict(about, tasks=tasks), indent=1))

@@ -76,32 +76,41 @@ in the home folder or talk to the user's sockets, so inside the sandbox:
   of which could start a process outside the sandbox. `/var/log` holds the user's own journal. The core dumps are
   memory images of the user's programs (browser and desktop app included), readable to the user by ACL, and can carry
   session cookies. Only these are visible in the masked folders: the run folder (read-write), the folder holding
-  `--bin` (read-only), the CLI data folder (read-write), and the host resolver's folder (read-only).
+  `--bin` (read-only), the CLI data folder (an overlay: writable inside, and nothing written there survives the run),
+  and the host resolver's folder (read-only).
 - A sweep from inside the sandbox (2026-12-07, Fedora) looked for every regular file outside these folders and the
   binds that the run can read and that is the user's own or readable through an ACL entry for the user. Before the
   last three masks it found 56 (41 core dumps, 14 journal files, the mail spool); with them it found none.
 - The folder holding `--bin` may hold only the binary (and, for a link, the folder of its target only the target):
   the sandbox shows that folder whole, so anything else in it is refused with exit 2.
-- The CLI data folder is `DIR` with `--home DIR`. Without `--home` it is only `$XDG_DATA_HOME/praex` (default
-  `~/.local/share/praex`), bound read-write. In it, `mcp-auth.json` reads as an empty read-only file (when it exists;
-  a read-only bind of one empty file the runner makes and removes), and `memory/` and the CLI's working folders
-  (`snapshot/`, `repos/`, `plans/`, `live/`, `tool-output/`, `log/`, and any other folder found there) are empty
-  tmpfs, so no run carries the machine's memory index (`memory_index_bytes` is 0) and nothing a run writes there
-  outlives it. `snapshot/` matters most: it holds a git folder for every project the CLI was used in, and a hook
-  planted in one of their configs would run in the user's next ordinary CLI session in that project. Only the files
-  at the folder's top are the real ones: the sign-in (`auth.json`) and the session databases.
+- The CLI data folder is `DIR` with `--home DIR` (bound read-write: it is the eval's own). Without `--home` it is only
+  `$XDG_DATA_HOME/praex` (default `~/.local/share/praex`), mounted as an overlay
+  (`--overlay-src <data> --tmp-overlay <data>`): the run reads the real files, and everything it writes there, in
+  any file or folder, new ones included, goes to a tmpfs that goes with the run. Nothing a run writes to the data
+  folder survives it (tested: a stand-in sign-in, a stand-in SQLite session database, a snapshot gitdir's config and
+  a new `worktree/x` folder are byte-identical after a run that changed each of them in place and read its own
+  writes back). That closes every way a run could leave something that the user's next ordinary CLI session, outside
+  any sandbox, would run: a `wellknown` entry in `auth.json` (its remote config can start a local MCP command), a
+  project's `commands.start` in the session database (run when a worktree is created), a hook in a `snapshot/`
+  gitdir's config. On top of the overlay, `mcp-auth.json` reads as an empty read-only file (when it exists; a
+  read-only bind of one empty file the runner makes and removes) and `memory/` is an empty tmpfs, so no run carries
+  the machine's memory index (`memory_index_bytes` is 0). The overlay needs bwrap's `--overlay-src` and
+  `--tmp-overlay`; a bwrap without them fails the start-up probe (exit 2, one line), and the runner never falls back
+  to a read-write bind. A session database the run writes is copied into the run's tmpfs first (memory about its
+  size, per run).
 - The CLI's config, state and cache folders are not bound. They start empty on the tmpfs home folder, so the user's
   global CLI config (providers, MCP servers) is not loaded: `OPENCODE_CONFIG_CONTENT`, set by the runner, is the whole
   config.
 - The environment is the runner's allowlist (`PASS_ENV`, `LC_*` and the runner's own variables in `eval.py`), handed
   to pasta and bwrap as the process environment, never as argv. In the sandbox `TMPDIR` and the launching shell's
   `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are left out, so the CLI uses its defaults in the empty
-  home folder. `XDG_DATA_HOME` stays: the CLI finds the bound data folder through it.
+  home folder. `XDG_DATA_HOME` stays: the CLI finds its data folder through it.
 - The run's output reaches its log through a pipe the runner copies. With SELinux enforcing (Fedora), pasta's policy
   turns a log file in the home folder into `/dev/null` when it is handed over directly, and the log comes out empty.
 
-If `bwrap`, `pasta`, `ip` or `nft` is missing, or the sandbox cannot start, the runner stops with exit 2 and one line before
-any run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
+If `bwrap`, `pasta`, `ip` or `nft` is missing, the sandbox cannot be prepared (an error reading the binary's folder,
+for example) or cannot start (the data-folder overlay refused among the causes), the runner stops with exit 2 and one
+line before any run. `--no-sandbox` turns the sandbox off. `results.json` records `sandbox` and `masked` (names only).
 
 ### Scoring
 
@@ -124,13 +133,16 @@ The scoring sandbox is started once before any run, like the run's; if it cannot
 `results.json` records `scoring_sandbox`. With `--no-sandbox` the scoring runs as before: the tests directly, as the
 user, with the launching shell's environment, and git on the run folder's own `.git`.
 
-The agent's shell can still read and write what the CLI itself must use: the sign-in and the session databases at
-the top of the bound data folder. They stay read-write on purpose: the CLI rewrites `auth.json` when it refreshes the
-hosted sign-in (`packages/opencode/src/plugin/praex-cloud.ts`, through `client.auth.set`), so a copy-on-write overlay
-that dropped the rewrite could leave the user's own CLI with a stale token. That is the residual: a run could still
-read every past session, and change the session databases and the sign-in file that the user's next CLI session
-loads. It remains until the gate runs with a `--home DIR` eval home (its own one-time `praex login`), which leaves the
-machine's data folder out of the sandbox entirely.
+The CLI rewrites `auth.json` when it refreshes the hosted sign-in (`packages/opencode/src/plugin/praex-cloud.ts`,
+through `client.auth.set`). Inside the sandbox that rewrite lands in the overlay's tmpfs and is dropped with the run,
+so the real sign-in stays as it was. A Firebase refresh token stays valid until the user is deleted or disabled or the
+account has a major change; it is not revoked when it is used, so the user's own CLI simply refreshes again. If this
+account ever rotated it on use, the worst case is one `praex login`.
+
+What remains is what a run can do through the network allowlist. The run reads the real data folder (the overlay
+shows it): the sign-in token and every past session. The network reaches the public internet, so a run could send
+them out; it cannot change them, and it cannot reach the host, the LAN or localhost. A `--home DIR` eval home (its
+own one-time `praex login`) would keep the machine's sign-in and sessions out of the sandbox entirely.
 
 ## Baseline and thresholds
 
