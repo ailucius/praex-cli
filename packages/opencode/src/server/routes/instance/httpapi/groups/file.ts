@@ -140,9 +140,10 @@ export const FileApi = HttpApi.make("file")
         HttpApiEndpoint.get("list", FilePaths.list, {
           query: FileQuery,
           success: described(Schema.Array(LegacyEntry), "Files and directories"),
-          // A path outside the location (a symlink included) answers 400 on list and content with the legacy
-          // body a bad query gets. The middlewares declare that 400 (documented as BadRequestError); declaring
-          // it here again would split the documented 400 in two.
+          // 404 for a path that does not exist, a folder deleted while it is listed included. The 400s (a path
+          // outside the location, a symlink included, or a file path) send the legacy body a bad query gets,
+          // which the middlewares declare (documented as BadRequestError), so no 400 is declared here: a second
+          // one would split the documented 400 in two.
           error: FileNotFoundError,
         }).annotateMerge(
           OpenApi.annotations({

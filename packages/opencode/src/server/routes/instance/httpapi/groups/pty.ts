@@ -11,7 +11,7 @@ import {
   WorkspaceRoutingQuery,
   WorkspaceRoutingQueryFields,
 } from "../middleware/workspace-routing"
-import { PtyForbiddenError, PtyNotFoundError } from "../errors"
+import { ApiNotFoundError, PtyForbiddenError, PtyNotFoundError } from "../errors"
 import { described } from "./metadata"
 
 const root = "/pty"
@@ -140,11 +140,11 @@ export const PtyConnectApi = HttpApi.make("pty-connect").add(
   HttpApiGroup.make("pty-connect")
     .add(
       // Decode PTY connection query fields in the raw handler after checking
-      // existence, preserving the established empty-404 response ordering.
+      // existence, preserving the established 404-before-400 response ordering.
       HttpApiEndpoint.get("connect", PtyPaths.connect, {
         params: Params,
         success: described(Schema.Boolean, "Connected session"),
-        error: [HttpApiError.Forbidden, HttpApiError.NotFound],
+        error: [HttpApiError.Forbidden, ApiNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "pty.connect",

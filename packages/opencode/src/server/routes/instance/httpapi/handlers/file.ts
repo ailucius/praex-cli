@@ -5,7 +5,7 @@ import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Location } from "@opencode-ai/core/location"
 import { AbsolutePath, RelativePath } from "@opencode-ai/core/schema"
-import { Effect, Layer, Option } from "effect"
+import { Cause, Effect, Layer, Option } from "effect"
 import ignore from "ignore"
 import path from "path"
 import { HttpServerResponse } from "effect/unstable/http"
@@ -14,12 +14,14 @@ import { InstanceHttpApi } from "../api"
 import { FileNotFoundError } from "../errors"
 
 // The 400 these routes document (BadRequestError) is the legacy body SchemaErrorMiddleware sends for a bad
-// query, so a path escape sends that body too: one shape per documented status. Fixed text, no server path.
+// query, so a bad path sends that body too: one shape per documented status. The text names no server path
+// beyond what the client sent.
+function badPath(message: string) {
+  return HttpServerResponse.jsonUnsafe({ name: "BadRequest", data: { message, kind: "Query" } }, { status: 400 })
+}
+
 function pathEscapes() {
-  return HttpServerResponse.jsonUnsafe(
-    { name: "BadRequest", data: { message: "Path escapes the location", kind: "Query" } },
-    { status: 400 },
-  )
+  return badPath("Path escapes the location")
 }
 
 // A symlink inside the location can point outside it. The filesystem service compares real paths and
@@ -28,6 +30,32 @@ const resolvesOutside = Effect.fnUntraced(function* (directory: string, target: 
   const fs = yield* FSUtil.Service
   const [root, real] = yield* Effect.all([fs.realPath(directory), fs.realPath(target)]).pipe(Effect.orDie)
   return !FSUtil.contains(root, real)
+})
+
+// The client mistake that keeps GET /file from listing a path (the filesystem service dies on each), or
+// undefined when there is none. The path is the one the client sent, relative to the location.
+const listRefusal = Effect.fnUntraced(function* (directory: string, requested: string) {
+  const fs = yield* FSUtil.Service
+  const target = path.resolve(directory, requested)
+  if (!FSUtil.contains(directory, target)) return pathEscapes()
+  if (!(yield* fs.existsSafe(target)))
+    return yield* new FileNotFoundError({ path: requested, message: `Path not found: ${requested}` })
+  if (yield* resolvesOutside(directory, target)) return pathEscapes()
+  if (!(yield* fs.isDir(target))) return badPath(`Not a directory: ${requested}`)
+  return undefined
+})
+
+// A listing failed after listRefusal passed: the path changed in between (a folder deleted, a symlink
+// retargeted outside, a folder replaced by a file). Answer what it is now; re-raise any other failure, which
+// the error middleware logs and answers with a 500.
+export const listFailure = Effect.fnUntraced(function* <E>(
+  directory: string,
+  requested: string,
+  cause: Cause.Cause<E>,
+) {
+  const refused = yield* listRefusal(directory, requested)
+  if (refused) return refused
+  return yield* Effect.failCause(cause)
 })
 
 export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handlers) =>
@@ -84,12 +112,8 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
 
     const list = Effect.fn("FileHttpApi.list")(function* (ctx: { query: { path: string } }) {
       const directory = (yield* InstanceState.context).directory
-      // The filesystem service dies on both of these; they are client errors, so answer them here.
-      const target = path.resolve(directory, ctx.query.path)
-      if (!FSUtil.contains(directory, target)) return pathEscapes()
-      if (!(yield* FSUtil.Service.use((fs) => fs.existsSafe(target))))
-        return yield* new FileNotFoundError({ path: ctx.query.path, message: `Path not found: ${ctx.query.path}` })
-      if (yield* resolvesOutside(directory, target)) return pathEscapes()
+      const refused = yield* listRefusal(directory, ctx.query.path)
+      if (refused) return refused
       return yield* filesystem(
         Effect.gen(function* () {
           const fs = yield* FileSystem.Service
@@ -115,6 +139,11 @@ export const fileHandlers = HttpApiBuilder.group(InstanceHttpApi, "file", (handl
             ),
           }))
         }),
+      ).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) => listFailure(directory, ctx.query.path, cause),
+        ),
       )
     })
 

@@ -188,7 +188,10 @@ export const ptyConnectHandlers = HttpApiBuilder.group(PtyConnectApi, "pty-conne
           Effect.map((info) => info.status === "running"),
           Effect.catchTag("Pty.NotFoundError", () => Effect.succeed(false)),
         )
-        if (!exists) return HttpServerResponse.empty({ status: 404 })
+        if (!exists)
+          return HttpServerResponse.jsonUnsafe(ApiError.notFound(`PTY session not found: ${ctx.params.ptyID}`), {
+            status: 404,
+          })
 
         const query = Schema.decodeUnknownOption(CursorQuery)(yield* HttpServerRequest.ParsedSearchParams)
         if (Option.isNone(query)) return HttpServerResponse.empty({ status: 400 })

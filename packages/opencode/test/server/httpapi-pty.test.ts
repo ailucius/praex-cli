@@ -215,6 +215,22 @@ describe("pty HttpApi bridge", () => {
     expect(response.status).toBe(404)
   })
 
+  test("pty connect to an unknown pty answers 404 with a body", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const missingID = String(PtyID.ascending())
+
+    const response = await app().request(PtyPaths.connect.replace(":ptyID", missingID), {
+      headers: { "x-opencode-directory": tmp.path },
+    })
+
+    expect(response.status).toBe(404)
+    expect(response.headers.get("content-type")).toContain("application/json")
+    expect(await response.json()).toEqual({
+      name: "NotFoundError",
+      data: { message: `PTY session not found: ${missingID}` },
+    })
+  })
+
   test("returns typed not found errors for missing PTY HTTP resources", async () => {
     await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
     const headers = { "x-opencode-directory": tmp.path }
