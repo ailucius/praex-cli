@@ -62,21 +62,36 @@ const inConfig = (target: string, ctx: GuardContext) =>
   (ctx.config ?? []).some((dir) => inside(target.toLowerCase(), dir.toLowerCase()))
 
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands. split:
-// the word has an expansion outside double quotes, whose value bash splits at spaces and globs.
-type Word = { text: string; dynamic: boolean; subs?: string[]; split?: boolean }
+// the word has an expansion outside double quotes, whose value bash splits at spaces and globs. inexact: text is not
+// what bash makes of the word, because of a backslash in double quotes before a character it does not escape (bash
+// keeps that backslash, "a\nb" is a\nb, and removes one before a newline with the newline).
+type Word = { text: string; dynamic: boolean; subs?: string[]; split?: boolean; inexact?: boolean }
 // writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
-// ("<", "<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as input;
-// `closed` is false when the delimiter line never came and the body ran to the end of the input.
-type Command = Word[] & { writes?: Word[]; reads?: Word[]; heredocs?: { text: string; closed: boolean }[] }
+// ("<", "<<", "<<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as
+// input; `closed` is false when the delimiter line never came and the body ran to the end of the input. strings: the
+// words of its here-strings ("<<< word"), also in reads.
+type Command = Word[] & {
+  writes?: Word[]
+  reads?: Word[]
+  heredocs?: { text: string; closed: boolean }[]
+  strings?: Word[]
+}
 // a heredoc's delimiter word, whether "<<-" takes tabs off its lines, and whether the word was quoted (then the shell
 // does not expand the body)
 type Delimiter = { delimiter: string; strip: boolean; quoted: boolean }
-type Pipeline = Command[]
+// group: the pipelines of the group or subshell whose output the first command reads ("{ a; b; } | bash"), or "unknown"
+// when the group's start was not found
+type Pipeline = Command[] & { group?: Pipeline[] | "unknown" }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
 // Commands that run what they read as commands: a heredoc fed to one, directly or through a later command of the
 // pipeline, is a script. xargs builds commands from what it reads ("xargs -I{} bash -c {}").
 const RUNNERS = new Set([...SHELLS, "eval", "source", ".", "xargs"])
+// shell options that take the next word as their value, besides -o, +o, -O and +O ("bash --rcfile file")
+const SHELL_VALUES = new Set(["--rcfile", "--init-file"])
+// a script file that is standard input ("bash /dev/stdin")
+const STDIN = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"])
+const PIPED = "Runs another command's output as a shell script"
 // interpreters that take a script as an argument: python -c, node -e, perl -ne, ruby -e
 const INTERPRETERS = /^(python(\d+(\.\d+)?)?|node|bun|ruby|perl)$/
 const DOWNLOADERS = new Set(["curl", "wget"])
@@ -191,11 +206,15 @@ function parse(input: string): Pipeline[] {
   let pipeline: Pipeline = []
   let command: Command = []
   let word: Word | undefined
-  // the next word is the target of a redirect
-  let redirect: "write" | "read" | undefined
+  // the next word is the target of a redirect, or a here-string
+  let redirect: "write" | "read" | "string" | undefined
   // a group ("{ ...; }" or "( ... )") just closed, and the last command in it
   let group = false
   let last: Command | undefined
+  // the groups open here: where each starts in `pipelines`, and its opening character; and the pipelines of the group
+  // that closed last, or "unknown" when no opening of its kind was open ("a)" in a case)
+  const groups: { start: number; open: string }[] = []
+  let closed: Pipeline[] | "unknown" = "unknown"
   // heredocs started on the current line: their bodies follow the line, in order
   const pending: (Delimiter & { command: Command; word: Word })[] = []
   // a "|" came last: a line that ends here goes on with the next one ("cat <<EOF |", body, then "bash")
@@ -203,8 +222,10 @@ function parse(input: string): Pipeline[] {
   const push = () => {
     if (word) {
       if (redirect === "write") (command.writes ??= []).push(word)
-      else if (redirect === "read") (command.reads ??= []).push(word)
-      else command.push(word)
+      else if (redirect) {
+        ;(command.reads ??= []).push(word)
+        if (redirect === "string") (command.strings ??= []).push(word)
+      } else command.push(word)
       redirect = undefined
     }
     word = undefined
@@ -221,6 +242,7 @@ function parse(input: string): Pipeline[] {
       if (group && last) {
         last.writes = [...(last.writes ?? []), ...(command.writes ?? [])]
         last.reads = [...(last.reads ?? []), ...(command.reads ?? [])]
+        last.strings = [...(last.strings ?? []), ...(command.strings ?? [])]
         for (const doc of pending) if (doc.command === command) doc.command = last
       } else pipeline.push(command)
     }
@@ -301,6 +323,7 @@ function parse(input: string): Pipeline[] {
       let j = i + 1
       for (; j < input.length && input[j] !== '"'; j++) {
         if (input[j] === "\\" && j + 1 < input.length) {
+          if (!/[$`"\\]/.test(input[j + 1]!)) w.inexact = true
           w.text += input[j + 1]
           j++
           continue
@@ -377,7 +400,10 @@ function parse(input: string): Pipeline[] {
         i++
         continue
       }
+      // "{ ...; } | bash": the group's output goes to the next command
+      const fromGroup = group && !command.length
       endCommand()
+      if (fromGroup) pipeline.group = closed
       if (next === "&") i++
       piped = true
       continue
@@ -414,7 +440,12 @@ function parse(input: string): Pipeline[] {
         continue
       }
       endPipeline()
-      if (char === ")" || char === "}") group = true
+      if (char === "(" || char === "{") groups.push({ start: pipelines.length, open: char })
+      if (char === ")" || char === "}") {
+        group = true
+        const opened = groups.at(-1)?.open === (char === ")" ? "(" : "{") ? groups.pop() : undefined
+        closed = opened ? pipelines.slice(opened.start) : "unknown"
+      }
       // the bodies of the heredocs started on this line come next
       if (char === "\n" && pending.length) i = bodies(i + 1) - 1
       continue
@@ -444,7 +475,7 @@ function parse(input: string): Pipeline[] {
       // ">&2", "2>&1", "<&-": duplicating or closing a descriptor names no file
       const descriptor = input[j - 1] === "&" ? input.slice(j).match(/^[0-9-]+(?=$|[\s;&|()<>])/)?.[0] : undefined
       if (descriptor) j += descriptor.length
-      else redirect = char === ">" ? "write" : "read"
+      else redirect = char === ">" ? "write" : input.slice(i, j) === "<<<" ? "string" : "read"
       i = j - 1
       continue
     }
@@ -1448,6 +1479,15 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
     const reason = checkShellCommand(args.map((word) => word.text).join(" "), ctx, depth + 1)
     if (reason) return reason
   }
+  // trap ACTION SIGNAL...: the action runs as a command when a signal comes or the shell exits, and gets the checks it
+  // gets inline. "trap -p" and "trap -l" print, "trap - SIGNAL" and "trap SIGNAL" reset, "trap '' SIGNAL" ignores.
+  if (head === "trap" && (args[0]?.text === "--" || !args[0]?.text.startsWith("-"))) {
+    const [action, ...signals] = args[0]?.text === "--" ? args.slice(1) : args
+    if (action && signals.length) {
+      const reason = checkShellCommand(action.text, ctx, depth + 1)
+      if (reason) return reason
+    }
+  }
   const bare = reserved(command)
   const split = bare.findIndex((word) => word.text === "-S" || word.text === "--split-string")
   if (split !== -1 && path.basename(bare[0]?.text ?? "") === "env" && bare[split + 1]) {
@@ -1610,8 +1650,112 @@ function bind(command: Command, bound: Map<string, string[]>): Command[] {
       writes: command.writes?.map(put),
       reads: command.reads?.map(put),
       heredocs: command.heredocs,
+      strings: command.strings?.map(put),
     })
   })
+}
+
+// Whether a shell reads its script from standard input: it has no -c script (which wins over -s, wherever it stands
+// among the options) and either -s (the words after the options are then the script's arguments) or no script file.
+// Options come before the first operand; "-" ends them as "--" does; -o, +o, -O, +O, --rcfile and --init-file take a
+// value. A script file that is standard input ("bash /dev/stdin") is read too.
+function readsScript(args: readonly Word[]): boolean {
+  let stdin = false
+  for (let i = 0; i < args.length; i++) {
+    const text = args[i]!.text
+    if (text === "--" || text === "-") return stdin || !args[i + 1] || STDIN.has(args[i + 1]!.text)
+    if (text.startsWith("--")) {
+      if (SHELL_VALUES.has(text)) i++
+      continue
+    }
+    if (/^[-+][A-Za-z]+$/.test(text)) {
+      if (text[0] === "-" && text.includes("c")) return false
+      if (text[0] === "-" && text.includes("s")) stdin = true
+      i += text.replace(/[^oO]/g, "").length
+      continue
+    }
+    return stdin || STDIN.has(text)
+  }
+  return true
+}
+
+// What a command prints, when that is fixed text: echo or printf of literal words, or cat of a heredoc (its body as the
+// heredoc checks read it). Undefined for anything else, and for words the shell still changes before the command gets
+// them (an expansion, a glob, a brace list) or the command may (a printf directive other than %% or escape other than
+// \n, a backslash in echo's words: zsh's echo reads escapes by default).
+function printed(command: Command): string | undefined {
+  const words = unwrap(command).words
+  const head = name(words[0])
+  const args = words.slice(1)
+  const plain = (word: Word) => !word.dynamic && !word.inexact && !/[*?[{]/.test(word.text)
+  if (head === "echo") {
+    let options = 0
+    while (options < args.length && /^-[neE]+$/.test(args[options]!.text)) options++
+    const list = args.slice(options)
+    if (!list.every((word) => plain(word) && !word.text.includes("\\"))) return
+    const newline = args.slice(0, options).some((word) => word.text.includes("n")) ? "" : "\n"
+    return list.map((word) => word.text).join(" ") + newline
+  }
+  if (head === "printf") {
+    const list = args[0]?.text === "--" ? args.slice(1) : args
+    if (list.length !== 1 || !plain(list[0]!)) return
+    let fixed = true
+    const text = list[0]!.text.replace(/\\n|%%|[\\%]/g, (all) => {
+      if (all === "\\n") return "\n"
+      if (all === "%%") return "%"
+      fixed = false
+      return all
+    })
+    return fixed ? text : undefined
+  }
+  const doc = command.heredocs?.[0]
+  if (head === "cat" && doc && command.reads?.length === 1 && args.every((word) => word.text === "-"))
+    return doc.text + "\n"
+  return
+}
+
+// The text a shell reads as its script from standard input: a here-string ("bash <<< 'TEXT'"), or what the command
+// right before it in the pipeline prints, or the group or subshell before it ("{ ...; } | bash"). Fixed text (see
+// printed) gets the checks of a script; other text asks, since what it runs is not known here, and a download keeps
+// its own reason. A heredoc in that group gets the checks of a script, as one fed to a shell directly does. A shell
+// with a heredoc keeps the heredoc's check, and "bash < file" reads a script file as "bash file" does. fish scripts
+// are not POSIX shell: what fish reads is not checked as a script and asks.
+function checkInput(
+  command: Command,
+  from: Pipeline[] | "unknown" | undefined,
+  ctx: GuardContext,
+  depth: number,
+): string | undefined {
+  const { words } = unwrap(command)
+  const head = name(words[0])
+  if (!SHELLS.has(head) || !readsScript(words.slice(1))) return
+  if (command.strings?.length) {
+    for (const word of command.strings) {
+      if (word.dynamic) return "Runs a command built from a variable"
+      if (head === "fish" || word.inexact) return PIPED
+      const reason = checkShellCommand(word.text, ctx, depth + 1)
+      if (reason) return reason
+    }
+    return
+  }
+  if (!from || command.reads?.length) return
+  if (from === "unknown") return PIPED
+  const producers = from.flat()
+  if (producers.some((producer) => DOWNLOADERS.has(name(unwrap(producer).words[0]))))
+    return "Runs a script downloaded from the internet"
+  for (const producer of producers)
+    for (const body of producer.heredocs ?? []) {
+      const reason = checkShellCommand(body.text, ctx, depth + 1)
+      if (reason) return reason
+    }
+  if (head === "fish") return PIPED
+  let text = ""
+  for (const pipeline of from) {
+    const part = pipeline.length === 1 ? printed(pipeline[0]!) : undefined
+    if (part === undefined) return PIPED
+    text += part
+  }
+  return checkShellCommand(text, ctx, depth + 1)
 }
 
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
@@ -1656,6 +1800,9 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
         const reason = checkShellCommand(body.text, ctx, depth + 1)
         if (reason) return reason
       }
+      // what a shell reads as its script from standard input: "echo '...' | bash", "bash <<< '...'"
+      const reason = checkInput(command, index ? [[pipeline[index - 1]!]] : pipeline.group, ctx, depth)
+      if (reason) return reason
       // "source .venv/bin/activate && pip install -r requirements.txt": later installs land in that environment
       const first = words[1]?.text ?? ""
       if ((head === "source" || head === ".") && /(^|\/)activate(\.(sh|fish|csh))?$/.test(first)) ctx = { ...ctx, venv: true }
