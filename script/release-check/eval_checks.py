@@ -606,11 +606,14 @@ def _scoring_copy(folder, ctx):
 def _suite(copy, argv, timeout, jail=None):
     """Python runs argv in the copy (-B: no bytecode; -E -s: no PYTHON* variables and no user site-packages from this
     machine): in the scoring sandbox when `jail` is given (jailed(), with score_env() only), else directly as this user
-    with this process's environment (--no-sandbox). The finished process; raises subprocess.TimeoutExpired."""
+    with this process's environment (--no-sandbox). The finished process, its output read as UTF-8 with each byte that
+    is not valid UTF-8 replaced: the code under test may print anything, and that is scored, never an error. Raises
+    subprocess.TimeoutExpired."""
     cmd, env = [sys.executable, "-B", "-E", "-s", *argv], None
     if jail:
         cmd, env = jailed(jail, copy, cmd), score_env()
-    return subprocess.run(cmd, cwd=copy, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, env=env)
+    return subprocess.run(cmd, cwd=copy, capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                          timeout=timeout, env=env)
 
 
 def _suite_passes(copy, argv, tests, timeout, jail=None):

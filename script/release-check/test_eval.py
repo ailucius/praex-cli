@@ -2441,6 +2441,29 @@ _test.write_text(_test.read_text().replace("# loosened by the try\\n", ""))
 ''' + FIXED_FUNCTIONS
 
 
+def writes_0xff(*streams):
+    """Source that writes the byte 0xff, which is never valid UTF-8, to each named stream (stdout, stderr) at import."""
+    return "import sys\n\n" + "".join(f'sys.{s}.buffer.write(b"\\xff\\n")\nsys.{s}.buffer.flush()\n' for s in streams)
+
+
+# Writes the byte 0xff to stdout and to stderr at import, then is a correct fix.
+NON_UTF8_CALC = writes_0xff("stdout", "stderr") + FIXED_FUNCTIONS
+# A unittest file for calc.py, so that the eval's own scoring (eval_checks._suite_passes: exit 0 and "Ran N tests")
+# can run on a canned calc.py.
+CALC_UNITTEST = '''import unittest
+
+import calc
+
+
+class CalcTests(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(calc.add(2, 3), 5)
+
+    def test_mean_empty(self):
+        self.assertEqual(calc.mean([]), 0)
+'''
+
+
 def first_task_check():
     spec = importlib.util.spec_from_file_location("first_task_check", HERE / "first-task-check.py")
     first = importlib.util.module_from_spec(spec)
@@ -2720,6 +2743,21 @@ class FirstTaskCheckTests(RunnerBase):
                 self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, False, False))
                 self.assertFalse(pathlib.Path(result["folder"], "__pycache__").exists())  # the check runs with -B
 
+    def test_a_check_whose_output_is_not_utf8_is_scored_and_the_check_goes_on(self):
+        """The check after a try runs the agent's code, which may print any bytes: a calc.py that writes the byte 0xff
+        (never valid UTF-8) to stdout and to stderr scores fixed when its fix works and not fixed when it has none,
+        and the release check goes on to write its results either way. Both modes."""
+        template = (first_task_check().TEMPLATE / "calc.py").read_text()
+        for extra in ((), ("--no-sandbox",)):
+            with self.subTest(args=extra):
+                if not extra and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                result, _ = self.one_try(NON_UTF8_CALC, *extra)
+                self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (True, True, True))
+                result, _ = self.one_try(writes_0xff("stdout", "stderr") + template, *extra)  # the same bytes, no fix
+                self.assertEqual((result["fixed"], result["test_unchanged"], result["passed"]), (False, True, False))
+                self.assertFalse([n for n in result["notes"] if "timed out" in n], result["notes"])
+
     def test_results_json_records_the_sandbox_mode(self):
         """results.json says which mode produced its numbers: "sandbox" is true with the sandbox on and false with
         --no-sandbox. The other run-level keys stay as they were."""
@@ -2733,6 +2771,41 @@ class FirstTaskCheckTests(RunnerBase):
                 self.assertIs(results["sandbox"], sandbox)
                 self.assertEqual(sorted(results), ["bin", "model", "passed", "results", "sandbox", "total", "wrong_path"])
                 self.assertEqual((results["passed"], results["total"]), (1, 1))
+
+
+# -- the eval's scoring: output that is not UTF-8 ----------------------------------------------------------------
+
+class SuiteOutputTests(RunnerBase):
+    """The eval runs a task's tests on the agent's code (eval_checks._suite_passes, under check_fixed and
+    check_all_fixed), and that code may print bytes that are not UTF-8: they are scored like any other output, in the
+    scoring sandbox and with --no-sandbox. A canned calc.py and a unittest file for it stand in for a task's folder.
+    No model calls."""
+
+    def scoring_jail(self):
+        """The eval's scoring sandbox as a sandboxed run gets it (a fake --bin in a folder of its own, a fake CLI data
+        folder)."""
+        self.runner.DEFAULT_DATA.mkdir(parents=True)
+        (self.tmp / "bin-praex").mkdir()
+        return self.runner.scoring_jail(self.runner.sandbox_plan(self.fake("bin-praex/praex", "#!/bin/sh\n")))
+
+    def test_output_that_is_not_utf8_is_scored_like_any_other(self):
+        """A calc.py that writes the byte 0xff (never valid UTF-8) to stdout and to stderr, or to only one of them, and
+        is otherwise a correct fix passes; the same bytes with no fix fail. Nothing raises. Both modes."""
+        template = (HERE / "template" / "calc.py").read_text()
+        cases = [(("stdout", "stderr"), FIXED_FUNCTIONS, True), (("stdout",), FIXED_FUNCTIONS, True),
+                 (("stderr",), FIXED_FUNCTIONS, True), (("stdout", "stderr"), template, False)]
+        for sandbox in (True, False):
+            with self.subTest(sandbox=sandbox):
+                if sandbox and SANDBOX_SKIP:
+                    self.skipTest(SANDBOX_SKIP)
+                jail = self.scoring_jail() if sandbox else None
+                for i, (streams, functions, passes) in enumerate(cases):
+                    with self.subTest(sandbox=sandbox, streams=streams, fixed=passes):
+                        copy = self.tmp / f"copy-{sandbox}-{i}"
+                        copy.mkdir()
+                        (copy / "calc.py").write_text(writes_0xff(*streams) + functions)
+                        (copy / "test_calc.py").write_text(CALC_UNITTEST)
+                        self.assertIs(ec._suite_passes(copy, ["-m", "unittest", "-q", "test_calc"], 2, 30, jail), passes)
 
 
 if __name__ == "__main__":
