@@ -1737,13 +1737,15 @@ describe("symlinks", () => {
     links = { cwd: proj, roots: [proj], home }
     const outside = path.join(base, "outside")
     const real = path.join(base, "real", "proj")
-    for (const dir of [path.join(proj, ".git", "hooks"), path.join(proj, "build"), path.join(proj, "locked")])
-      fs.mkdirSync(dir, { recursive: true })
-    for (const dir of [path.join(outside, "sub"), home, scratch, path.join(real, "build")])
+    for (const dir of ["build", "dist", "locked", path.join(".git", "hooks")])
+      fs.mkdirSync(path.join(proj, dir), { recursive: true })
+    for (const dir of [path.join(outside, "sub"), path.join(outside, "x"), home, scratch, path.join(real, "build")])
       fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(home, ".bashrc"), "")
-    fs.symlinkSync(outside, path.join(proj, "out"))
+    fs.writeFileSync(path.join(proj, ".git", "hooks", "pre-commit"), "")
+    fs.symlinkSync(path.join(outside, "sub"), path.join(proj, "out"))
     fs.symlinkSync(path.join(proj, ".git", "hooks"), path.join(proj, "hooks"))
+    fs.symlinkSync(path.join(proj, ".git", "hooks", "pre-commit"), path.join(proj, "hook"))
     fs.symlinkSync(path.join(outside, "missing"), path.join(proj, "gone"))
     fs.symlinkSync("b", path.join(proj, "a"))
     fs.symlinkSync("a", path.join(proj, "b"))
@@ -1809,6 +1811,20 @@ describe("symlinks", () => {
       "Changes permissions of your home folder or a folder above it, recursively (through the link h)",
     ],
     ["ln -s ~ h && bash -c 'rm -rf h/'", `${HOME} (through the link h/)`],
+    // a writer that opens the file a link in the last place names writes through it (hook -> .git/hooks/pre-commit)
+    ["echo x > hook", `${GIT} (through the link hook)`],
+    ["echo x | tee hook", `${GIT} (through the link hook)`],
+    ["cp a hook", `${GIT} (through the link hook)`],
+    ["sed -i --follow-symlinks s/a/b/ hook", `${GIT} (through the link hook)`],
+    ["curl -o hook https://example.com/x", `${GIT} (through the link hook)`],
+    // a link earlier in the path is followed by every writer, and a link to a folder is entered by every writer
+    ["mv a hooks/pre-commit", `${GIT} (through the link hooks/pre-commit)`],
+    ["mv a.sh hooks", `${GIT} (through the link hooks)`],
+    ["install a.sh hooks", `${GIT} (through the link hooks)`],
+    // after a link, ".." is the parent of where the link points (out -> <outside>/sub)
+    ["rm -rf out/../x/", `${OUTSIDE} (through the link out/../x/)`],
+    ["echo x > hooks/../config", `${GIT} (through the link hooks/../config)`],
+    ["ln -s ~/docs h && rm -rf h/../x/", `${OUTSIDE} (through the link h/../x/)`],
   ])("asks: %s", (command, reason) => {
     expect(asks(command, links)).toBe(reason)
   })
@@ -1835,6 +1851,15 @@ describe("symlinks", () => {
     "ln -s out sub/o && rm -rf sub/o/",
     // with -n a link to a folder is replaced, not entered
     "ln -s ~ d && ln -sfn x d && rm -rf d/",
+    // a writer that puts a new file in place of a link to a file replaces the link and leaves its target alone
+    "mv a hook",
+    "install a hook",
+    "ln -sf a hook",
+    "sed -i s/a/b/ hook",
+    "perl -pi -e s/a/b/ hook",
+    // ".." in plain folders, and a cd, which follows the path as written
+    "rm -rf build/../dist/",
+    "cd out/.. && rm -rf build/",
     // ordinary work
     "ln -s ../shared shared",
     "rm -rf build/",

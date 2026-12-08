@@ -839,21 +839,30 @@ const MAX_LINKS = 40
 
 // Where an absolute path lands once the links on it are followed, place by place from the root: the links made earlier
 // in the same input (see GuardContext.links) and the links on disk, so a path that exists becomes its real path and one
-// that does not becomes the real path of its deepest place that exists with the rest on it. `follow`: a link in the
-// last place is followed too; otherwise the path names that link itself. Undefined when the links made in the input
-// run in a loop. Disk access never throws: a place that does not resolve (missing, a dangling link, a loop on disk, a
-// folder that cannot be read) stays as written, and so does the rest after it.
+// that does not becomes the real path of its deepest place that exists with the rest on it. As the system reads a path,
+// ".." is the parent of the place reached so far: after a link, of where the link points ("out/../x" with out ->
+// /a/sub is /a/x), so the path comes with its ".." as written (see walked). `follow`: a link in the last place is
+// followed too; otherwise the path names that link itself. Undefined when the links made in the input run in a loop.
+// Disk access never throws: a place that does not resolve (missing, a dangling link, a loop on disk, a folder that
+// cannot be read) stays as written, and so does the rest after it.
 function landing(target: string, links: GuardContext["links"], follow = true, hops = 0): string | undefined {
   const root = path.parse(target).root
-  const parts = target.slice(root.length).split(path.sep).filter(Boolean)
+  const parts = target
+    .slice(root.length)
+    .split(SEPARATOR)
+    .filter((part) => part && part !== ".")
   let place = root
   let resolves = true
   for (const [i, part] of parts.entries()) {
+    if (part === "..") {
+      place = path.dirname(place)
+      continue
+    }
     const next = path.join(place, part)
     if (!follow && i === parts.length - 1) return next
     const made = links?.get(next)
     if (made !== undefined)
-      return hops < MAX_LINKS ? landing(path.join(made, ...parts.slice(i + 1)), links, follow, hops + 1) : undefined
+      return hops < MAX_LINKS ? landing([made, ...parts.slice(i + 1)].join("/"), links, follow, hops + 1) : undefined
     place = next
     if (resolves)
       try {
@@ -865,10 +874,27 @@ function landing(target: string, links: GuardContext["links"], follow = true, ho
   return place
 }
 
-// Where a path lands when a link on it leads elsewhere (see landing), or undefined.
-function elsewhere(target: string, follow: boolean, ctx: GuardContext): string | undefined {
-  const place = landing(target, ctx.links, follow)
-  return place === target ? undefined : place
+// The absolute path a word names, with its ".." kept as written for landing (path.resolve would take them away). A "~"
+// in front is the home folder.
+function walked(text: string, ctx: GuardContext) {
+  const expanded = expandHome(text, ctx.home)
+  return path.isAbsolute(expanded) ? expanded : `${ctx.cwd}/${expanded}`
+}
+
+// Where a path lands when a link on it leads elsewhere than `written`, the same path tidied: undefined when it does
+// not. `walk` is the path with its ".." as written (see walked, targetPath).
+function elsewhere(written: string, walk: string, follow: boolean, ctx: GuardContext): string | undefined {
+  const place = landing(walk, ctx.links, follow)
+  return place === written ? undefined : place
+}
+
+// A folder on disk, where the path lands; false when it cannot be read
+function isFolder(place: string) {
+  try {
+    return fs.lstatSync(place).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 // The context with its folders by their real paths (see landing), to judge a place a link leads to as a path is judged
@@ -931,9 +957,10 @@ function runsCode(target: string, ctx: GuardContext, located = true): string | u
 
 // A shell write to a file that runs code by itself, or into one of Praex's own config folders. A target built from a
 // variable is left alone (the guard stays narrow), and so is scratch work in a temp folder outside the project. A write
-// goes where a link on its path points, a link in the last place too ("echo x > link" writes the file it names): it is
-// judged there as well (see riskyPath).
-function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | undefined {
+// goes where the links on its path point, and it is judged there as well (see riskyPath). `opens`: the writer opens the
+// file a link in the last place names ("echo x > link"); one that puts a new file in the link's place instead (mv)
+// leaves the link's target alone, while a link to a folder is entered by every writer, as the folder itself would be.
+function checkCodeWrites(targets: readonly Word[], ctx: GuardContext, opens = true): string | undefined {
   for (const word of targets) {
     if (word.dynamic) continue
     for (const text of braces(word.text)) {
@@ -946,12 +973,24 @@ function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | 
       const reason = judge(target, ctx)
       if (reason) return `${reason} (${text})`
       // a path relative to a folder that is not known has no place to follow links from
-      const place = located ? elsewhere(target, true, ctx) : undefined
+      if (!located) continue
+      const walk = walked(text, ctx)
+      const follow = opens || isFolder(landing(walk, ctx.links) ?? "")
+      const place = elsewhere(target, walk, follow, ctx)
       const landed = place && judge(place, realContext(ctx))
       if (landed) return through(landed, text)
     }
   }
   return
+}
+
+// Whether a command opens the files writtenFiles names, so it writes through a link in their last place as a redirect
+// does: tee, cp and the downloads do (tar and unzip write names not known here, which no link can be); mv, install and
+// ln put a new file in the link's place, and so do sed -i and perl -i unless given --follow-symlinks.
+function opensFiles(words: Command): boolean {
+  const head = name(words[0])
+  if (head === "sed" || head === "perl") return flags(words.slice(1)).long.has("--follow-symlinks")
+  return !["mv", "install", "ln"].includes(head)
 }
 
 const INSTALL_VALUES = ["-m", "-o", "-g", "--mode", "--owner", "--group"]
@@ -1237,8 +1276,9 @@ const HIDDEN = new RegExp(String.raw`^\.(?:[*?]|${BRACKET})+$`)
 // about the cwd, "src/*/*" about src/). Before more path, "**" can stand for no folder at all (zsh, bash with
 // globstar) and is left out, and a hidden-names segment counts as "..". Undefined when the path starts in a folder
 // that is not known here: a relative path after "cd $DIR", and "~+" and "~-" (the shell's current and previous
-// folders) wherever they stand.
-function targetPath(raw: string, ctx: GuardContext): { path: string; contents: boolean } | undefined {
+// folders) wherever they stand. `walk` is the same path (or folder) with each ".." as written, to follow links on (see
+// landing): after a link ".." is the parent of where the link points, which no tidying here can know.
+function targetPath(raw: string, ctx: GuardContext): { path: string; contents: boolean; walk: string } | undefined {
   if (/^~([+-]\d*|\d+)(\/|$)/.test(raw)) return
   if (ctx.unknownCwd && !path.isAbsolute(raw) && !raw.startsWith("~")) return
   const text = expandHome(raw, ctx.home)
@@ -1248,8 +1288,11 @@ function targetPath(raw: string, ctx: GuardContext): { path: string; contents: b
   // the folder it is in ("*//*", "*/./*" are "*/*"), and "entry/.." the folder the entry is in ("*/*/../*" is "*/*").
   // "**" can be no folder and a hidden-names segment can be "..", so a ".." after them stays ("src/**/..").
   const parts: string[] = []
+  // the same segments with every ".." kept, for `walk`
+  const steps: string[] = []
   for (const [i, part] of text.split(SEPARATOR).entries()) {
     if (i > 0 && (part === "" || part === ".")) continue
+    steps.push(part)
     const top = parts.at(-1)
     const entry =
       top !== undefined &&
@@ -1260,15 +1303,28 @@ function targetPath(raw: string, ctx: GuardContext): { path: string; contents: b
     if (part === ".." && entry) parts.pop()
     else parts.push(part)
   }
-  let end = parts.length
-  if (end > 0 && HIDDEN.test(parts[end - 1]!)) end--
-  while (end > 0 && WILD.test(parts[end - 1]!)) end--
+  // how many segments name the folder in front of a last run of wildcards or hidden names
+  const front = (list: string[]) => {
+    let end = list.length
+    if (end > 0 && HIDDEN.test(list[end - 1]!)) end--
+    while (end > 0 && WILD.test(list[end - 1]!)) end--
+    return end
+  }
+  // "**" left out, a hidden-names segment as "..", joined as a path
+  const join = (list: string[]) => {
+    const named = list.flatMap((part) => (/^\*\*+$/.test(part) ? [] : HIDDEN.test(part) ? [".."] : [part]))
+    return rooted ? `${named[0]}/${named.slice(1).join("/")}` : named.join("/")
+  }
+  const end = front(parts)
   const contents = end < parts.length
   // a name in place of the folder's contents, so the folder is its dirname ("/*" is about "/")
-  const kept = contents ? [...parts.slice(0, end), "x"] : parts
-  const named = kept.flatMap((part) => (/^\*\*+$/.test(part) ? [] : HIDDEN.test(part) ? [".."] : [part]))
-  const target = path.resolve(ctx.cwd, rooted ? `${named[0]}/${named.slice(1).join("/")}` : named.join("/"))
-  return { path: contents ? path.dirname(target) : target, contents }
+  const target = path.resolve(ctx.cwd, join(contents ? [...parts.slice(0, end), "x"] : parts))
+  const walk = join(steps.slice(0, front(steps)))
+  return {
+    path: contents ? path.dirname(target) : target,
+    contents,
+    walk: rooted ? walk : `${ctx.cwd}/${walk}`,
+  }
 }
 
 // A segment whose only glob is a run of "*" at its end also matches its fixed part alone: ".git*" matches .git, "src*"
@@ -1323,7 +1379,7 @@ function riskyPath(raw: string, ctx: GuardContext, verb: "delete" | "change", ta
   }
   const reason = judge(named.path, ctx, path.resolve(ctx.cwd, expandHome(raw, ctx.home)))
   if (reason) return reason + tail
-  const place = elsewhere(named.path, follows(raw, named.contents, verb), ctx)
+  const place = elsewhere(named.path, named.walk, follows(raw, named.contents, verb), ctx)
   const landed = place && judge(place, realContext(ctx))
   return landed ? through(landed + tail, raw) : undefined
 }
@@ -1385,7 +1441,7 @@ function checkRm(args: Command, ctx: GuardContext) {
       if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home)))) return HISTORY
       const reason = judge(named.path, named.contents, ctx)
       if (reason) return reason
-      const place = elsewhere(named.path, follows(text, named.contents, "delete"), ctx)
+      const place = elsewhere(named.path, named.walk, follows(text, named.contents, "delete"), ctx)
       const landed = place && (gitHistory(place) ? HISTORY : judge(place, named.contents, realContext(ctx)))
       if (landed) return through(landed, text)
     }
@@ -1423,7 +1479,7 @@ function checkFind(args: Command, ctx: GuardContext, depth: number) {
       const target = targetPath(start.text, ctx)
       if (target && ctx.roots.some((root) => inside(target.path, root))) {
         // and inside it where a link on the path leads, if one does ("find out/" goes into the folder out points to)
-        const place = elsewhere(target.path, follows(start.text, target.contents, "delete"), ctx)
+        const place = elsewhere(target.path, target.walk, follows(start.text, target.contents, "delete"), ctx)
         if (!place || realContext(ctx).roots.some((root) => inside(place, root))) continue
       }
     }
@@ -1574,7 +1630,8 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
   if (sudo) return "Runs a command as root (sudo)"
   const args = words.slice(1)
   if (ROOT_RUNNERS[head]) return ROOT_RUNNERS[head]
-  const written = checkCodeWrites([...(command.writes ?? []), ...writtenFiles(words)], ctx)
+  const written =
+    checkCodeWrites(command.writes ?? [], ctx) ?? checkCodeWrites(writtenFiles(words), ctx, opensFiles(words))
   if (written) return written
   // a command given as a string: bash -c "...", eval "...", env -S "..."
   if (SHELLS.has(head)) {
@@ -1907,16 +1964,8 @@ function symlinks(args: Command, ctx: GuardContext): GuardContext {
   // a folder on disk, through the links on its path (a link made earlier in the input too); with -n a link in the last
   // place is not followed
   const exists = (word: Word) => {
-    const place = landing(
-      path.resolve(ctx.cwd, expandHome(word.text, ctx.home)),
-      ctx.links,
-      !has("-n", "--no-dereference"),
-    )
-    try {
-      return place !== undefined && fs.lstatSync(place).isDirectory()
-    } catch {
-      return false
-    }
+    const place = landing(walked(word.text, ctx), ctx.links, !has("-n", "--no-dereference"))
+    return place !== undefined && isFolder(place)
   }
   const into =
     folder ??
@@ -1935,11 +1984,13 @@ function symlinks(args: Command, ctx: GuardContext): GuardContext {
     const name = into ? within(into, { text: path.basename(target), dynamic: false }) : last
     const text = expandHome(name.text, ctx.home)
     if (name.dynamic || !known(text)) continue
-    const place = landing(path.resolve(ctx.cwd, text), ctx.links, false)
+    const place = landing(walked(text, ctx), ctx.links, false)
     if (place === undefined) continue
+    // kept as written, ".." and all, for landing to read after any link on the way
+    const from = (folder: string) => (path.isAbsolute(target) ? target : `${folder}/${target}`)
     if (has("-r", "--relative")) {
-      if (known(target)) links.set(place, path.resolve(ctx.cwd, target))
-    } else links.set(place, path.resolve(path.dirname(place), target))
+      if (known(target)) links.set(place, from(ctx.cwd))
+    } else links.set(place, from(path.dirname(place)))
   }
   return { ...ctx, links }
 }
