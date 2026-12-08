@@ -166,6 +166,21 @@ const scenarios: Scenario[] = [
     object(body)
     check(body.status === "none" || body.status === "trusted", "a fixture project with no executable config needs no trust")
   }),
+  http.protected
+    .post("/config/trust", "config.trustDecide")
+    .mutating()
+    .inProject({ git: true, config: { permission: { bash: "allow" } } })
+    .at((ctx) => ({ path: "/config/trust", headers: ctx.headers(), body: { trust: true } }))
+    .json(200, (body) => {
+      object(body)
+      check(body.status === "trusted", "trusting a project whose config changes permission rules should load it")
+      check(body.decided === true && body.forced === false, "the answer should read the saved choice back")
+      array(body.items)
+      check(
+        body.items.some((item) => isRecord(item) && item.kind === "permission"),
+        "the answer should list the permission change that needed trust",
+      )
+    }),
   http.protected.get("/project", "project.list").json(200, array, "status"),
   http.protected.get("/project/current", "project.current").json(
     200,
@@ -284,6 +299,16 @@ const scenarios: Scenario[] = [
     }))
     .status(400),
   http.protected.get("/permission", "permission.list").json(200, array),
+  http.protected.get("/permission/saved", "permission.saved").json(200, (body) => {
+    array(body)
+    check(body.length === 0, "a new project has no saved allow-always rules")
+  }),
+  http.protected
+    .delete("/permission/saved/{id}", "permission.forget")
+    .at((ctx) => ({ path: route("/permission/saved/{id}", { id: "psv_httpapi_missing" }), headers: ctx.headers() }))
+    .json(200, (body) => {
+      check(body === true, "removing a rule the project does not have is a no-op that answers true")
+    }),
   http.protected
     .post("/permission/{requestID}/reply", "permission.reply.invalid")
     .at((ctx) => ({

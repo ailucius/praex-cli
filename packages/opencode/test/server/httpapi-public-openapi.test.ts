@@ -47,6 +47,24 @@ function v2Operations(spec: OpenApiSpec) {
   )
 }
 
+function operations(spec: OpenApiSpec) {
+  return Object.entries(spec.paths).flatMap(([path, item]) =>
+    methods.flatMap((method) => {
+      const operation = item[method]
+      return operation ? [{ method, path, operation }] : []
+    }),
+  )
+}
+
+// Every anyOf/oneOf arm list inside a value, nested ones included.
+function unions(input: unknown): unknown[][] {
+  if (Array.isArray(input)) return input.flatMap(unions)
+  if (!input || typeof input !== "object") return []
+  const schema = input as { readonly anyOf?: unknown; readonly oneOf?: unknown }
+  const own = [schema.anyOf, schema.oneOf].filter((arms): arms is unknown[] => Array.isArray(arms))
+  return [...own, ...Object.values(input).flatMap(unions)]
+}
+
 function responseRef(response: OpenApiResponse | undefined) {
   return response?.content?.["application/json"]?.schema?.$ref
 }
@@ -321,5 +339,42 @@ describe("PublicApi OpenAPI v2 errors", () => {
       "ProjectNotFoundError",
       "NotFoundError",
     ])
+  })
+})
+
+describe("PublicApi OpenAPI error names and unions", () => {
+  // Legacy routes send every 400 as the legacy body, which the document names BadRequestError, so the name
+  // InvalidRequestError must not appear there, in a union arm or a description. /api routes send
+  // InvalidRequestError itself and keep it.
+  test("no response refers to InvalidRequestError", () => {
+    const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
+    const named = operations(spec)
+      .filter((route) => !route.path.startsWith("/api/"))
+      .filter((route) => JSON.stringify(route.operation.responses ?? {}).includes("InvalidRequestError"))
+      .map((route) => `${route.method.toUpperCase()} ${route.path}`)
+
+    expect(named, `${named.length} operations`).toEqual([])
+  })
+
+  test("no response union repeats an arm", () => {
+    const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
+    const repeated = operations(spec)
+      .filter((route) =>
+        unions(route.operation.responses ?? {}).some((arms) => {
+          const keys = arms.map((arm) => JSON.stringify(arm))
+          return new Set(keys).size !== keys.length
+        }),
+      )
+      .map((route) => `${route.method.toUpperCase()} ${route.path}`)
+
+    expect(repeated, `${repeated.length} operations`).toEqual([])
+  })
+
+  test("pty connect 404 is NotFoundError only", () => {
+    const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
+
+    expect(spec.paths["/pty/{ptyID}/connect"]?.get?.responses?.["404"]?.content?.["application/json"]?.schema).toEqual({
+      $ref: "#/components/schemas/NotFoundError",
+    })
   })
 })

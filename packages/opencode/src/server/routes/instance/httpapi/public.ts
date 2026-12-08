@@ -152,6 +152,7 @@ function matchLegacyOpenApi(input: Record<string, unknown>) {
         normalizeLegacyErrorResponses(operation)
       }
       normalizeLegacyOperation(operation, path, method)
+      for (const response of Object.values(operation.responses ?? {})) removeRepeatedArms(response)
       if ((path === "/event" || path === "/global/event") && method === "get") {
         // HttpApi has no first-class SSE response schema, and these handlers are
         // raw/streaming routes. Document the actual wire protocol explicitly.
@@ -344,6 +345,8 @@ function rewriteRefs(input: unknown, from: string, to: string): void {
 function normalizeLegacyErrorResponses(operation: OpenApiOperation) {
   if (operation.responses?.["400"] && isLegacyBadRequestResponse(operation.responses["400"])) {
     operation.responses["400"] = legacyErrorResponse("Bad request", "BadRequestError")
+  } else if (operation.responses?.["400"]) {
+    renameLegacyBadRequestArm(operation.responses["400"])
   }
   if (operation.responses?.["404"] && isBuiltInErrorResponse(operation.responses["404"], "NotFound")) {
     operation.responses["404"] = legacyErrorResponse("Not found", "NotFoundError")
@@ -398,6 +401,46 @@ function isBuiltInErrorResponse(response: OpenApiResponse, name: "BadRequest" | 
 
 function isLegacyBadRequestResponse(response: OpenApiResponse) {
   return isBuiltInErrorResponse(response, "BadRequest") || isRefResponse(response, "InvalidRequestError")
+}
+
+// A route that declares its own 400 keeps a union. Its InvalidRequestError arm (schema rejections, the
+// workspace-routing middleware) goes out as the legacy body on these routes, so it takes that body's name.
+function renameLegacyBadRequestArm(response: OpenApiResponse) {
+  const from = "#/components/schemas/InvalidRequestError"
+  const schema = response.content?.["application/json"]?.schema
+  const arms = schema?.anyOf ?? schema?.oneOf
+  if (!arms?.some((arm) => arm.$ref === from)) return
+  for (const arm of arms) if (arm.$ref === from) arm.$ref = "#/components/schemas/BadRequestError"
+  if (response.description) {
+    const names = response.description
+      .split(" | ")
+      .map((name) => (name === "InvalidRequestError" ? "BadRequestError" : name))
+    response.description = [...new Set(names)].join(" | ")
+  }
+}
+
+// A status declared twice (by an endpoint and by its middleware, say) lists the same arm twice. Keep one;
+// a union left with one arm becomes that arm.
+function removeRepeatedArms(response: OpenApiResponse) {
+  for (const content of Object.values(response.content ?? {})) {
+    const schema = content.schema
+    const key = schema?.anyOf ? "anyOf" : schema?.oneOf ? "oneOf" : undefined
+    if (!schema || !key) continue
+    const seen = new Set<string>()
+    const arms = schema[key]!.filter((arm) => {
+      const id = JSON.stringify(arm)
+      if (seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
+    if (arms.length === schema[key]!.length) continue
+    if (arms.length > 1) {
+      schema[key] = arms
+      continue
+    }
+    delete schema[key]
+    content.schema = { ...schema, ...arms[0] }
+  }
 }
 
 function legacyErrorResponse(description: string, name: "BadRequestError" | "NotFoundError"): OpenApiResponse {

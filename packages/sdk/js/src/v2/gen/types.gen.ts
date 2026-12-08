@@ -2813,10 +2813,6 @@ export type EffectHttpApiErrorForbidden = {
   _tag: "Forbidden"
 }
 
-export type EffectHttpApiErrorNotFound = {
-  _tag: "NotFound"
-}
-
 export type EventTuiPromptAppend2 = {
   id: string
   type: "tui.prompt.append"
@@ -5200,9 +5196,9 @@ export type AuthRemoveData = {
 
 export type AuthRemoveErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
 }
 
 export type AuthRemoveError = AuthRemoveErrors[keyof AuthRemoveErrors]
@@ -5227,9 +5223,9 @@ export type AuthSetData = {
 
 export type AuthSetErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
 }
 
 export type AuthSetError = AuthSetErrors[keyof AuthSetErrors]
@@ -5271,9 +5267,9 @@ export type AppLogData = {
 
 export type AppLogErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
 }
 
 export type AppLogError = AppLogErrors[keyof AppLogErrors]
@@ -5300,9 +5296,9 @@ export type ExperimentalControlPlaneMoveSessionData = {
 
 export type ExperimentalControlPlaneMoveSessionErrors = {
   /**
-   * MoveSessionError | InvalidRequestError
+   * MoveSessionError | BadRequestError
    */
-  400: MoveSessionError | InvalidRequestError
+  400: MoveSessionError | BadRequestError
 }
 
 export type ExperimentalControlPlaneMoveSessionError =
@@ -5405,9 +5401,9 @@ export type GlobalConfigUpdateData = {
 
 export type GlobalConfigUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
 }
 
 export type GlobalConfigUpdateError = GlobalConfigUpdateErrors[keyof GlobalConfigUpdateErrors]
@@ -5457,9 +5453,9 @@ export type GlobalUpgradeData = {
 
 export type GlobalUpgradeErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
 }
 
 export type GlobalUpgradeError = GlobalUpgradeErrors[keyof GlobalUpgradeErrors]
@@ -5557,9 +5553,9 @@ export type ConfigUpdateData = {
 
 export type ConfigUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -5810,9 +5806,9 @@ export type ToolListData = {
 
 export type ToolListErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -5842,9 +5838,9 @@ export type ToolIdsData = {
 
 export type ToolIdsErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -5874,9 +5870,9 @@ export type WorktreeRemoveData = {
 
 export type WorktreeRemoveErrors = {
   /**
-   * WorktreeError | InvalidRequestError
+   * WorktreeError | BadRequestError
    */
-  400: WorktreeError | InvalidRequestError
+  400: WorktreeError | BadRequestError
   /**
    * NotFoundError
    */
@@ -5906,9 +5902,9 @@ export type WorktreeListData = {
 
 export type WorktreeListErrors = {
   /**
-   * WorktreeError | InvalidRequestError
+   * WorktreeError | BadRequestError
    */
-  400: WorktreeError | InvalidRequestError
+  400: WorktreeError | BadRequestError
   /**
    * NotFoundError
    */
@@ -5938,9 +5934,9 @@ export type WorktreeCreateData = {
 
 export type WorktreeCreateErrors = {
   /**
-   * WorktreeError | InvalidRequestError
+   * WorktreeError | BadRequestError
    */
-  400: WorktreeError | InvalidRequestError
+  400: WorktreeError | BadRequestError
   /**
    * NotFoundError
    */
@@ -5970,9 +5966,9 @@ export type WorktreeResetData = {
 
 export type WorktreeResetErrors = {
   /**
-   * WorktreeError | InvalidRequestError
+   * WorktreeError | BadRequestError
    */
-  400: WorktreeError | InvalidRequestError
+  400: WorktreeError | BadRequestError
   /**
    * NotFoundError
    */
@@ -6042,9 +6038,9 @@ export type ExperimentalSessionBackgroundData = {
 
 export type ExperimentalSessionBackgroundErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -6523,9 +6519,9 @@ export type VcsApplyData = {
 
 export type VcsApplyErrors = {
   /**
-   * VcsApplyError | InvalidRequestError
+   * VcsApplyError | BadRequestError
    */
-  400: VcsApplyError | InvalidRequestError
+  400: VcsApplyError | BadRequestError
   /**
    * NotFoundError
    */
@@ -6759,9 +6755,9 @@ export type McpAddData = {
 
 export type McpAddErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -6831,9 +6827,9 @@ export type McpAuthStartData = {
 
 export type McpAuthStartErrors = {
   /**
-   * McpUnsupportedOAuthError | InvalidRequestError
+   * McpUnsupportedOAuthError | BadRequestError
    */
-  400: McpUnsupportedOAuthError | InvalidRequestError
+  400: McpUnsupportedOAuthError | BadRequestError
   /**
    * McpServerNotFoundError | NotFoundError
    */
@@ -6870,9 +6866,9 @@ export type McpAuthCallbackData = {
 
 export type McpAuthCallbackErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * McpServerNotFoundError | NotFoundError
    */
@@ -6904,9 +6900,9 @@ export type McpAuthAuthenticateData = {
 
 export type McpAuthAuthenticateErrors = {
   /**
-   * McpUnsupportedOAuthError | InvalidRequestError
+   * McpUnsupportedOAuthError | BadRequestError
    */
-  400: McpUnsupportedOAuthError | InvalidRequestError
+  400: McpUnsupportedOAuthError | BadRequestError
   /**
    * McpServerNotFoundError | NotFoundError
    */
@@ -7115,9 +7111,9 @@ export type ProjectUpdateData = {
 
 export type ProjectUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * ProjectNotFoundError | NotFoundError
    */
@@ -7297,9 +7293,9 @@ export type PtyCreateData = {
 
 export type PtyCreateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -7405,9 +7401,9 @@ export type PtyUpdateData = {
 
 export type PtyUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * PtyNotFoundError | NotFoundError
    */
@@ -7517,9 +7513,9 @@ export type QuestionReplyData = {
 
 export type QuestionReplyErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * QuestionNotFoundError | NotFoundError
    */
@@ -7551,9 +7547,9 @@ export type QuestionRejectData = {
 
 export type QuestionRejectErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * QuestionNotFoundError | NotFoundError
    */
@@ -7686,9 +7682,9 @@ export type PermissionReplyData = {
 
 export type PermissionReplyErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * PermissionNotFoundError | NotFoundError
    */
@@ -7800,9 +7796,9 @@ export type ProviderOauthAuthorizeData = {
 
 export type ProviderOauthAuthorizeErrors = {
   /**
-   * ProviderAuthError | InvalidRequestError
+   * ProviderAuthError | BadRequestError
    */
-  400: ProviderAuthError1 | InvalidRequestError
+  400: ProviderAuthError1 | BadRequestError
   /**
    * NotFoundError
    */
@@ -7840,9 +7836,9 @@ export type ProviderOauthCallbackData = {
 
 export type ProviderOauthCallbackErrors = {
   /**
-   * ProviderAuthError | InvalidRequestError
+   * ProviderAuthError | BadRequestError
    */
-  400: ProviderAuthError1 | InvalidRequestError
+  400: ProviderAuthError1 | BadRequestError
   /**
    * NotFoundError
    */
@@ -7924,9 +7920,9 @@ export type SessionCreateData = {
 
 export type SessionCreateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -7956,9 +7952,9 @@ export type SessionStatusData = {
 
 export type SessionStatusErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -7992,9 +7988,9 @@ export type SessionDeleteData = {
 
 export type SessionDeleteErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8026,9 +8022,9 @@ export type SessionGetData = {
 
 export type SessionGetErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8069,9 +8065,9 @@ export type SessionUpdateData = {
 
 export type SessionUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8103,9 +8099,9 @@ export type SessionChildrenData = {
 
 export type SessionChildrenErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8137,9 +8133,9 @@ export type SessionTodoData = {
 
 export type SessionTodoErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8208,9 +8204,9 @@ export type SessionMessagesData = {
 
 export type SessionMessagesErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8260,9 +8256,9 @@ export type SessionPromptData = {
 
 export type SessionPromptErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8298,9 +8294,9 @@ export type SessionDeleteMessageData = {
 
 export type SessionDeleteMessageErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8337,9 +8333,9 @@ export type SessionMessageData = {
 
 export type SessionMessageErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8376,9 +8372,9 @@ export type SessionForkData = {
 
 export type SessionForkErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8410,9 +8406,9 @@ export type SessionAbortData = {
 
 export type SessionAbortErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8448,9 +8444,9 @@ export type SessionInitData = {
 
 export type SessionInitErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8562,9 +8558,9 @@ export type SessionSummarizeData = {
 
 export type SessionSummarizeErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8611,9 +8607,9 @@ export type SessionPromptAsyncData = {
 
 export type SessionPromptAsyncErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8660,9 +8656,9 @@ export type SessionCommandData = {
 
 export type SessionCommandErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8705,9 +8701,9 @@ export type SessionShellData = {
 
 export type SessionShellErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8749,9 +8745,9 @@ export type SessionRevertData = {
 
 export type SessionRevertErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8787,9 +8783,9 @@ export type SessionUnrevertData = {
 
 export type SessionUnrevertErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8828,9 +8824,9 @@ export type PermissionRespondData = {
 
 export type PermissionRespondErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError | PermissionNotFoundError
    */
@@ -8864,9 +8860,9 @@ export type PartDeleteData = {
 
 export type PartDeleteErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8900,9 +8896,9 @@ export type PartUpdateData = {
 
 export type PartUpdateErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -8975,9 +8971,9 @@ export type SyncReplayData = {
 
 export type SyncReplayErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9011,9 +9007,9 @@ export type SyncStealData = {
 
 export type SyncStealErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9047,9 +9043,9 @@ export type SyncHistoryListData = {
 
 export type SyncHistoryListErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9089,9 +9085,9 @@ export type TuiAppendPromptData = {
 
 export type TuiAppendPromptErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9315,9 +9311,9 @@ export type TuiExecuteCommandData = {
 
 export type TuiExecuteCommandErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9384,9 +9380,9 @@ export type TuiPublishData = {
 
 export type TuiPublishErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9421,9 +9417,9 @@ export type TuiSelectSessionData = {
 
 export type TuiSelectSessionErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9596,9 +9592,9 @@ export type ExperimentalWorkspaceCreateData = {
 
 export type ExperimentalWorkspaceCreateErrors = {
   /**
-   * WorkspaceCreateError | BadRequest | InvalidRequestError
+   * WorkspaceCreateError | BadRequest | BadRequestError
    */
-  400: WorkspaceCreateError | EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: WorkspaceCreateError | EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9703,9 +9699,9 @@ export type ExperimentalWorkspaceRemoveData = {
 
 export type ExperimentalWorkspaceRemoveErrors = {
   /**
-   * BadRequest | InvalidRequestError
+   * BadRequest | BadRequestError
    */
-  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  400: EffectHttpApiErrorBadRequest | BadRequestError
   /**
    * NotFoundError
    */
@@ -9741,9 +9737,9 @@ export type ExperimentalWorkspaceWarpData = {
 
 export type ExperimentalWorkspaceWarpErrors = {
   /**
-   * WorkspaceWarpError | VcsApplyError | InvalidRequestError
+   * WorkspaceWarpError | VcsApplyError | BadRequestError
    */
-  400: WorkspaceWarpError | VcsApplyError | InvalidRequestError
+  400: WorkspaceWarpError | VcsApplyError | BadRequestError
   /**
    * NotFoundError
    */
@@ -11611,9 +11607,9 @@ export type V2ProjectCopyRemoveData = {
 
 export type V2ProjectCopyRemoveErrors = {
   /**
-   * ProjectCopyError | InvalidRequestError
+   * ProjectCopyError | BadRequestError
    */
-  400: ProjectCopyError | InvalidRequestError
+  400: ProjectCopyError | BadRequestError
 }
 
 export type V2ProjectCopyRemoveError = V2ProjectCopyRemoveErrors[keyof V2ProjectCopyRemoveErrors]
@@ -11647,9 +11643,9 @@ export type V2ProjectCopyCreateData = {
 
 export type V2ProjectCopyCreateErrors = {
   /**
-   * ProjectCopyError | InvalidRequestError
+   * ProjectCopyError | BadRequestError
    */
-  400: ProjectCopyError | InvalidRequestError
+  400: ProjectCopyError | BadRequestError
 }
 
 export type V2ProjectCopyCreateError = V2ProjectCopyCreateErrors[keyof V2ProjectCopyCreateErrors]
@@ -11679,9 +11675,9 @@ export type V2ProjectCopyRefreshData = {
 
 export type V2ProjectCopyRefreshErrors = {
   /**
-   * ProjectCopyError | InvalidRequestError
+   * ProjectCopyError | BadRequestError
    */
-  400: ProjectCopyError | InvalidRequestError
+  400: ProjectCopyError | BadRequestError
 }
 
 export type V2ProjectCopyRefreshError = V2ProjectCopyRefreshErrors[keyof V2ProjectCopyRefreshErrors]
@@ -11719,9 +11715,9 @@ export type PtyConnectErrors = {
    */
   403: EffectHttpApiErrorForbidden
   /**
-   * NotFound | NotFoundError
+   * NotFoundError
    */
-  404: EffectHttpApiErrorNotFound | NotFoundError
+  404: NotFoundError
 }
 
 export type PtyConnectError = PtyConnectErrors[keyof PtyConnectErrors]

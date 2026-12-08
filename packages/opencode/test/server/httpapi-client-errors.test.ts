@@ -151,8 +151,7 @@ describe("declared client errors in the OpenAPI document", () => {
     expect(responseComponents(responses?.["404"])).toEqual(["NotFoundError"])
   })
 
-  // A route that declares its own 400 keeps a union, where the public document leaves the
-  // InvalidRequestError arm unrenamed; either name stands for the declared routing 400.
+  // A route that declares its own 400 keeps a union, with the routing 400 as its BadRequestError arm.
   test("every workspace-routed endpoint declares the routing 400 and 404", () => {
     const routed: string[] = []
     HttpApi.reflect(PublicApi, {
@@ -175,9 +174,7 @@ describe("declared client errors in the OpenAPI document", () => {
       // public.ts (normalizeLegacyOperation) drops this one 400 on purpose
       const noBadRequest = route === "post /experimental/console/switch"
       return [
-        ...(noBadRequest || badRequest.includes("BadRequestError") || badRequest.includes("InvalidRequestError")
-          ? []
-          : [`${route} 400`]),
+        ...(noBadRequest || badRequest.includes("BadRequestError") ? [] : [`${route} 400`]),
         ...(responseComponents(responses?.["404"]).includes("NotFoundError") ? [] : [`${route} 404`]),
       ]
     })
