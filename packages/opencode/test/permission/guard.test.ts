@@ -1123,12 +1123,14 @@ describe("a loop variable over fixed words is checked with its values", () => {
 
 // 8 Dec: a segment with a glob names one entry of its folder, not the folder. "rm -rf */node_modules" and
 // "mv *.md docs/" asked as if they took the project folder, "rm -rf ~/*.log" as if it took the home folder. Only a
-// last segment of "*" or one that can match hidden names (".*") takes the folder's contents and counts as the folder.
+// last segment of wildcards ("*", "[!.]*") or a "." and wildcards (".*") takes the folder's contents and counts as the
+// folder, again while the new last segment is wildcards ("*/*" is the cwd). "name*" also matches "name" itself.
 describe("glob targets", () => {
   const HOME = "Deletes your home folder or a folder above it"
   const PROJECT = "Deletes the project folder or a folder above it"
   const OUTSIDE = "Deletes files outside the project folder"
   const UNKNOWN = "Deletes a relative path after a cd to a folder that is not known here"
+  const GIT = "Deletes a git repository's history (.git)"
 
   test.each([
     "rm -rf */node_modules",
@@ -1141,6 +1143,15 @@ describe("glob targets", () => {
     "rm -rf **/node_modules",
     "chmod -R 755 */bin",
     "find */ -name '*.pyc' -delete",
+    // the contents of each folder in src are inside src, as "rm -rf src" is
+    "rm -rf src/*/*",
+    // a "." with a name after it names entries, and "name*" also matches "name"
+    "rm -rf .eslintcache*",
+    "rm -rf .env.*",
+    "rm -rf src*",
+    "rm -rf node_modules*",
+    // "?" needs one more character: ".git?" does not match .git
+    "rm -rf .git?",
   ])("keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
   })
@@ -1159,8 +1170,18 @@ describe("glob targets", () => {
     ["rm -rf **", PROJECT],
     ["rm -rf **/*", PROJECT],
     ["rm -rf ?*", PROJECT],
-    // hidden names hold .git; before more path ".*" can match ".." (bash before 5.2, POSIX sh)
-    ["rm -rf .git*", PROJECT],
+    ["rm -rf [!.]*", PROJECT],
+    ["rm -rf [a-z]*", PROJECT],
+    // and again while the new last segment matches every name
+    ["rm -rf */*", PROJECT],
+    ["rm -rf ~/*/*", HOME],
+    // hidden names hold .git
+    ["rm -rf .??*", PROJECT],
+    ["rm -rf .[!.]*", PROJECT],
+    // ".git*" also matches .git
+    ["rm -rf .git*", GIT],
+    ["rm -rf ~/foo*", OUTSIDE],
+    // before more path ".*" can match ".." (bash before 5.2, POSIX sh)
     ["rm -rf .*/x", OUTSIDE],
     ["rm .*/x.txt", OUTSIDE],
     // a ".." after a glob climbs out of the entry

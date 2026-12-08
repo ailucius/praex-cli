@@ -932,33 +932,49 @@ function writtenFiles(words: Command): Word[] {
   return []
 }
 
-const GLOB = /[*?[]/
-// a glob that can match hidden names (".*", ".??*", ".[!.]*"); ".*" also matches "." and ".." in POSIX shells and in
-// bash before 5.2
-const hidden = (part: string) => part.startsWith(".") && GLOB.test(part)
+const SEPARATOR = path.sep === "\\" ? /[\\/]/ : "/"
+// a bracket expression: "[a-z]", "[!.]", "[]x]", "[[:alpha:]]"
+const BRACKET = String.raw`\[[!^]?\]?(?:\[:[a-z]+:\]|[^\]])*\]`
+// a segment of wildcards only ("*", "**", "?*", "[!.]*", "[a-z]*"): every name of the folder, or about every name
+const WILD = new RegExp(String.raw`^(?:[*?]|${BRACKET})+$`)
+// a "." and wildcards only (".*", ".??*", ".[!.]*"): the hidden names, which hold .git and settings. ".*" also matches
+// "." and ".." in POSIX shells and in bash before 5.2. ".git*" or ".env.*" names entries like any other glob.
+const HIDDEN = new RegExp(String.raw`^\.(?:[*?]|${BRACKET})+$`)
 
 // The path a delete, move or change target names, its globs read the way the shell matches them. A segment with a
 // glob names one entry of its folder: "*/node_modules" is <entry>/node_modules, "~/*.log" a file in the home folder.
-// The segment stays in the path as that entry's name. The last segment names all of the folder instead when it is
-// made of "*" and "?" ("*", "**", "?*"), which match about every name, or can match hidden names, which hold .git and
-// settings: the target is then that folder, with `contents` set ("build/*" is about build/, "*" about the cwd). Before
-// more path, "**" can stand for no folder at all (zsh, bash with globstar) and is left out, and a segment that can
-// match hidden names counts as "..". Undefined when the path starts in a folder that is not known here: a relative
-// path after "cd $DIR", and "~+" and "~-" (the shell's current and previous folders) wherever they stand.
+// The segment stays in the path as that entry's name. A last segment of wildcards (WILD) or hidden names (HIDDEN)
+// names all of its folder instead, and so does each segment of wildcards in front of it ("*/*" takes the cwd's
+// folders whole): the target is then the folder in front of them, with `contents` set ("build/*" is about build/, "*"
+// about the cwd, "src/*/*" about src/). Before more path, "**" can stand for no folder at all (zsh, bash with
+// globstar) and is left out, and a hidden-names segment counts as "..". Undefined when the path starts in a folder
+// that is not known here: a relative path after "cd $DIR", and "~+" and "~-" (the shell's current and previous
+// folders) wherever they stand.
 function targetPath(raw: string, ctx: GuardContext): { path: string; contents: boolean } | undefined {
   if (/^~([+-]\d*|\d+)(\/|$)/.test(raw)) return
   if (ctx.unknownCwd && !path.isAbsolute(raw) && !raw.startsWith("~")) return
-  const parts = expandHome(raw, ctx.home).split(path.sep === "\\" ? /[\\/]/ : "/")
-  // the last segment with a name: "build/*/" ends in "*"
-  let last = parts.length - 1
-  while (last > 0 && parts[last] === "") last--
-  const end = parts[last]!
-  const contents = /^[*?]*\*[*?]*$/.test(end) || hidden(end)
-  const named = parts.flatMap((part, i) =>
-    i >= last || !GLOB.test(part) ? [part] : /^\*\*+$/.test(part) ? [] : hidden(part) ? [".."] : [part],
-  )
+  const parts = expandHome(raw, ctx.home).split(SEPARATOR)
+  // up to the last segment with a name: "build/*/" ends in "*"
+  let end = parts.length
+  while (end > 1 && parts[end - 1] === "") end--
+  const last = end
+  if (HIDDEN.test(parts[end - 1]!)) end--
+  while (end > 0 && WILD.test(parts[end - 1]!)) end--
+  const contents = end < last
+  // a name in place of the folder's contents, so the folder is its dirname ("/*" is about "/")
+  const kept = contents ? [...parts.slice(0, end), "x"] : parts
+  const named = kept.flatMap((part) => (/^\*\*+$/.test(part) ? [] : HIDDEN.test(part) ? [".."] : [part]))
   const target = path.resolve(ctx.cwd, named.join("/"))
   return { path: contents ? path.dirname(target) : target, contents }
+}
+
+// A segment whose only glob is a run of "*" at its end also matches its fixed part alone: ".git*" matches .git, "src*"
+// matches src. The word, then the word with each such segment cut to its fixed part; the check that judges them takes
+// the first reason. A first segment that starts with "~" stays whole: with a glob in it, it is not a home folder.
+function prefixed(text: string): string[] {
+  const parts = text.split(SEPARATOR)
+  const cut = parts.map((part, i) => (i === 0 && part.startsWith("~") ? part : part.replace(/^([^*?[]+)\*+$/, "$1")))
+  return cut.some((part, i) => part !== parts[i]) ? [text, cut.join("/")] : [text]
 }
 
 // Why deleting (or recursively changing) this path needs a look, if it does. A word that took a glob's match unquoted
@@ -966,7 +982,7 @@ function targetPath(raw: string, ctx: GuardContext): { path: string; contents: b
 function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
   if (word.dynamic || word.split)
     return `${verb === "delete" ? "Deletes" : "Changes"} a path built from a variable that may be empty`
-  for (const text of braces(word.text)) {
+  for (const text of braces(word.text).flatMap(prefixed)) {
     const reason = riskyPath(text, ctx, verb)
     if (reason) return reason
   }
@@ -1032,7 +1048,7 @@ function checkRm(args: Command, ctx: GuardContext) {
       if (force) return "Deletes a path built from a variable that may be empty"
       continue
     }
-    for (const text of braces(target.text)) {
+    for (const text of braces(target.text).flatMap(prefixed)) {
       const named = targetPath(text, ctx)
       if (!named) return "Deletes a relative path after a cd to a folder that is not known here"
       if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home))))
