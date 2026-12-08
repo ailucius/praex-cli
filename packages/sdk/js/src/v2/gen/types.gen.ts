@@ -2796,6 +2796,24 @@ export type ProviderNotFoundError = {
   message: string
 }
 
+export type IntegrationNotFoundError = {
+  _tag: "IntegrationNotFoundError"
+  integrationID: string
+  message: string
+}
+
+export type IntegrationAttemptNotFoundError = {
+  _tag: "IntegrationAttemptNotFoundError"
+  attemptID: string
+  message: string
+}
+
+export type PathNotFoundError = {
+  _tag: "PathNotFoundError"
+  path: string
+  message: string
+}
+
 export type ForbiddenError = {
   _tag: "ForbiddenError"
   message: string
@@ -10420,6 +10438,10 @@ export type V2IntegrationConnectKeyErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * IntegrationNotFoundError
+   */
+  404: IntegrationNotFoundError
 }
 
 export type V2IntegrationConnectKeyError = V2IntegrationConnectKeyErrors[keyof V2IntegrationConnectKeyErrors]
@@ -10462,6 +10484,10 @@ export type V2IntegrationConnectOauthErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * IntegrationNotFoundError
+   */
+  404: IntegrationNotFoundError
 }
 
 export type V2IntegrationConnectOauthError = V2IntegrationConnectOauthErrors[keyof V2IntegrationConnectOauthErrors]
@@ -10539,6 +10565,10 @@ export type V2IntegrationAttemptStatusErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * IntegrationAttemptNotFoundError
+   */
+  404: IntegrationAttemptNotFoundError
 }
 
 export type V2IntegrationAttemptStatusError = V2IntegrationAttemptStatusErrors[keyof V2IntegrationAttemptStatusErrors]
@@ -10610,6 +10640,10 @@ export type V2IntegrationAttemptCompleteErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * IntegrationAttemptNotFoundError
+   */
+  404: IntegrationAttemptNotFoundError
 }
 
 export type V2IntegrationAttemptCompleteError =
@@ -10898,6 +10932,10 @@ export type V2FsReadErrors = {
    * UnauthorizedError
    */
   401: UnauthorizedError
+  /**
+   * PathNotFoundError
+   */
+  404: PathNotFoundError
 }
 
 export type V2FsReadError = V2FsReadErrors[keyof V2FsReadErrors]

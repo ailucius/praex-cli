@@ -99,3 +99,30 @@ export class PtyNotFoundError extends Schema.TaggedErrorClass<PtyNotFoundError>(
   },
   { httpApiStatus: 404 },
 ) {}
+
+export class IntegrationNotFoundError extends Schema.TaggedErrorClass<IntegrationNotFoundError>()(
+  "IntegrationNotFoundError",
+  {
+    integrationID: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {}
+
+export class IntegrationAttemptNotFoundError extends Schema.TaggedErrorClass<IntegrationAttemptNotFoundError>()(
+  "IntegrationAttemptNotFoundError",
+  {
+    attemptID: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {}
+
+export class PathNotFoundError extends Schema.TaggedErrorClass<PathNotFoundError>()(
+  "PathNotFoundError",
+  {
+    path: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 404 },
+) {}

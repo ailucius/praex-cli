@@ -2,10 +2,14 @@ import { Integration } from "@opencode-ai/core/integration"
 import { Location } from "@opencode-ai/core/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
-import { InvalidRequestError } from "../errors"
+import { IntegrationAttemptNotFoundError, IntegrationNotFoundError, InvalidRequestError } from "../errors"
 import { LocationMiddleware, LocationQuery, locationQueryOpenApi } from "./location"
 
 const Inputs = Schema.Record(Schema.String, Schema.String)
+
+// Attempt ids are made as "con_" plus an identifier (Integration.AttemptID.create). An id without the prefix can
+// never name an attempt, so the param rejects it with the 400 a bad param gets.
+const AttemptID = Integration.AttemptID.check(Schema.isStartsWith("con_"))
 
 export const IntegrationGroup = HttpApiGroup.make("server.integration")
   .add(
@@ -46,7 +50,7 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         label: Schema.optional(Schema.String),
       }),
       success: HttpApiSchema.NoContent,
-      error: InvalidRequestError,
+      error: [InvalidRequestError, IntegrationNotFoundError],
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
@@ -67,7 +71,7 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         label: Schema.optional(Schema.String),
       }),
       success: Location.response(Integration.Attempt),
-      error: InvalidRequestError,
+      error: [InvalidRequestError, IntegrationNotFoundError],
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
@@ -80,9 +84,10 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
   )
   .add(
     HttpApiEndpoint.get("integration.attempt.status", "/api/integration/attempt/:attemptID", {
-      params: { attemptID: Integration.AttemptID },
+      params: { attemptID: AttemptID },
       query: LocationQuery,
       success: Location.response(Integration.AttemptStatus),
+      error: IntegrationAttemptNotFoundError,
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
@@ -95,11 +100,11 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
   )
   .add(
     HttpApiEndpoint.post("integration.attempt.complete", "/api/integration/attempt/:attemptID/complete", {
-      params: { attemptID: Integration.AttemptID },
+      params: { attemptID: AttemptID },
       query: LocationQuery,
       payload: Schema.Struct({ code: Schema.optional(Schema.String) }),
       success: HttpApiSchema.NoContent,
-      error: InvalidRequestError,
+      error: [InvalidRequestError, IntegrationAttemptNotFoundError],
     })
       .annotateMerge(locationQueryOpenApi)
       .annotateMerge(
@@ -112,7 +117,7 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
   )
   .add(
     HttpApiEndpoint.delete("integration.attempt.cancel", "/api/integration/attempt/:attemptID", {
-      params: { attemptID: Integration.AttemptID },
+      params: { attemptID: AttemptID },
       query: LocationQuery,
       success: HttpApiSchema.NoContent,
     })

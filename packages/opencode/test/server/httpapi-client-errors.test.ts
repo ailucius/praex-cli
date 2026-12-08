@@ -17,8 +17,15 @@ import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 
 type OpenApiSchema = { readonly $ref?: string; readonly anyOf?: readonly OpenApiSchema[] }
 type OpenApiResponse = { readonly content?: Record<string, { readonly schema?: OpenApiSchema }> }
+type OpenApiParameter = { readonly name: string; readonly schema?: { readonly pattern?: string } }
 type OpenApiSpec = {
-  readonly paths: Record<string, Record<string, { readonly responses?: Record<string, OpenApiResponse> }>>
+  readonly paths: Record<
+    string,
+    Record<
+      string,
+      { readonly parameters?: readonly OpenApiParameter[]; readonly responses?: Record<string, OpenApiResponse> }
+    >
+  >
 }
 
 afterEach(async () => {
@@ -198,8 +205,151 @@ describe("session ids in the path", () => {
   })
 })
 
+describe("unknown integrations, attempts and files on /api", () => {
+  function post(route: string, directory: string, body: unknown) {
+    return Server.Default().app.request(route, {
+      method: "POST",
+      headers: { "x-opencode-directory": directory, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  }
+
+  test("an unknown integration answers 404 IntegrationNotFoundError on both connect routes", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+
+    for (const [route, body] of [
+      ["/api/integration/missing/connect/key", { key: "test" }],
+      ["/api/integration/missing/connect/oauth", { methodID: "missing", inputs: {} }],
+    ] as const) {
+      const response = await post(route, tmp.path, body)
+      expect(response.status, route).toBe(404)
+      expect(await response.json(), route).toEqual({
+        _tag: "IntegrationNotFoundError",
+        integrationID: "missing",
+        message: "Integration not found: missing",
+      })
+    }
+  })
+
+  // The key route stores the key without checking it, so a registered integration answers 204 for any key (measured
+  // before the 404 existed). The existence check must let it through.
+  test("a registered integration still takes a key", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const list = (await (await get("/api/integration", tmp.path)).json()) as {
+      data: Array<{ id: string; methods: Array<{ type: string }> }>
+    }
+    const known = list.data.find((item) => item.methods.some((method) => method.type === "key"))
+    if (!known) throw new Error("no registered integration has a key method")
+
+    const response = await post(`/api/integration/${known.id}/connect/key`, tmp.path, { key: "test" })
+
+    expect(response.status).toBe(204)
+  })
+
+  test("an unknown attempt answers 404 IntegrationAttemptNotFoundError; cancelling it answers 204 as before", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+    const missing = {
+      _tag: "IntegrationAttemptNotFoundError",
+      attemptID: "con_missing",
+      message: "Integration attempt not found: con_missing",
+    }
+
+    const status = await get("/api/integration/attempt/con_missing", tmp.path)
+    expect(status.status).toBe(404)
+    expect(await status.json()).toEqual(missing)
+
+    for (const body of [{}, { code: "1234" }]) {
+      const complete = await post("/api/integration/attempt/con_missing/complete", tmp.path, body)
+      expect(complete.status, JSON.stringify(body)).toBe(404)
+      expect(await complete.json(), JSON.stringify(body)).toEqual(missing)
+    }
+
+    // Cancel stays idempotent: an attempt that is gone (finished, expired or never made) is cancelled already.
+    expect((await send("DELETE", "/api/integration/attempt/con_missing", tmp.path)).status).toBe(204)
+  })
+
+  // Attempt ids are made as "con_" plus an identifier. An id without that prefix can never name an attempt, so the
+  // param schema rejects it with the 400 a bad param gets on /api.
+  test("a malformed attempt id answers 400 on every attempt route", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+
+    for (const response of [
+      await get("/api/integration/attempt/auth_attemptID", tmp.path),
+      await post("/api/integration/attempt/auth_attemptID/complete", tmp.path, {}),
+      await send("DELETE", "/api/integration/attempt/auth_attemptID", tmp.path),
+    ]) {
+      expect(response.status).toBe(400)
+      const body = (await response.json()) as { _tag: string; kind: string; message: string }
+      expect(body).toMatchObject({ _tag: "InvalidRequestError", kind: "Params" })
+      expect(body.message).toContain('"con_"')
+      expect(body.message).toContain("auth_attemptID")
+    }
+  })
+
+  test("a missing file answers 404 PathNotFoundError that names the path as sent", async () => {
+    await using tmp = await tmpdir({ git: true, config: { formatter: false, lsp: false } })
+
+    const response = await get("/api/fs/read/no/such/file.txt", tmp.path)
+    const text = await response.text()
+
+    expect(response.status).toBe(404)
+    expect(JSON.parse(text)).toEqual({
+      _tag: "PathNotFoundError",
+      path: "no/such/file.txt",
+      message: "Path not found: no/such/file.txt",
+    })
+    expect(text).not.toContain(tmp.path)
+    // A path outside the location never answers this 404: that would tell whether a file exists out there.
+    expect((await get("/api/fs/read/..%2Fno-such-file.txt", tmp.path)).status).not.toBe(404)
+  })
+
+  // Only "no such file" is the client's mistake. A file the server may not read stays the logged 500.
+  ;(process.platform === "win32" || process.getuid?.() === 0 ? test.skip : test)(
+    "a file the server may not read keeps its 500",
+    async () => {
+      await using tmp = await tmpdir({
+        git: true,
+        config: { formatter: false, lsp: false },
+        init: async (dir) => {
+          await Bun.write(path.join(dir, "locked.txt"), "locked\n")
+          await fs.chmod(path.join(dir, "locked.txt"), 0o000)
+        },
+      })
+
+      const response = await get("/api/fs/read/locked.txt", tmp.path)
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ name: "UnknownError" })
+    },
+  )
+})
+
 describe("declared client errors in the OpenAPI document", () => {
   const spec = OpenApi.fromApi(PublicApi) as OpenApiSpec
+
+  test("the /api integration and file routes declare their 404s", () => {
+    const notFound = (route: string, method: string) =>
+      responseComponents(spec.paths[route]?.[method]?.responses?.["404"])
+    expect(notFound("/api/integration/{integrationID}/connect/key", "post")).toEqual(["IntegrationNotFoundError"])
+    expect(notFound("/api/integration/{integrationID}/connect/oauth", "post")).toEqual(["IntegrationNotFoundError"])
+    expect(notFound("/api/integration/attempt/{attemptID}", "get")).toEqual(["IntegrationAttemptNotFoundError"])
+    expect(notFound("/api/integration/attempt/{attemptID}/complete", "post")).toEqual([
+      "IntegrationAttemptNotFoundError",
+    ])
+    expect(notFound("/api/integration/attempt/{attemptID}", "delete")).toEqual([])
+    expect(notFound("/api/fs/read/*", "get")).toEqual(["PathNotFoundError"])
+  })
+
+  test("every attempt route documents the attempt id prefix", () => {
+    for (const [route, method] of [
+      ["/api/integration/attempt/{attemptID}", "get"],
+      ["/api/integration/attempt/{attemptID}/complete", "post"],
+      ["/api/integration/attempt/{attemptID}", "delete"],
+    ]) {
+      const param = spec.paths[route]?.[method]?.parameters?.find((item) => item.name === "attemptID")
+      expect(param?.schema?.pattern, `${method} ${route}`).toBe("^con_")
+    }
+  })
 
   test("GET /file declares its 404 and the file routes keep their documented 400", () => {
     expect(responseComponents(spec.paths["/file"]?.get?.responses?.["404"])).toContain("FileNotFoundError")

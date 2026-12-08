@@ -12395,6 +12395,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "IntegrationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationNotFoundError"
+                }
+              }
+            }
           }
         },
         "description": "Run a key authentication method and store the resulting credential.",
@@ -12501,6 +12511,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "IntegrationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationNotFoundError"
+                }
+              }
+            }
           }
         },
         "description": "Start an OAuth attempt and return the authorization details.",
@@ -12548,7 +12568,8 @@
             "name": "attemptID",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^con_"
             },
             "required": true
           },
@@ -12873,6 +12894,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "IntegrationAttemptNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationAttemptNotFoundError"
+                }
+              }
+            }
           }
         },
         "description": "Poll the current status of an OAuth attempt.",
@@ -12892,7 +12923,8 @@
             "name": "attemptID",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^con_"
             },
             "required": true
           },
@@ -12961,7 +12993,8 @@
             "name": "attemptID",
             "in": "path",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^con_"
             },
             "required": true
           },
@@ -13006,6 +13039,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "IntegrationAttemptNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationAttemptNotFoundError"
                 }
               }
             }
@@ -13617,6 +13660,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnauthorizedError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PathNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathNotFoundError"
                 }
               }
             }
@@ -24025,6 +24078,57 @@
           }
         },
         "required": ["_tag", "providerID", "message"],
+        "additionalProperties": false
+      },
+      "IntegrationNotFoundError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["IntegrationNotFoundError"]
+          },
+          "integrationID": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "integrationID", "message"],
+        "additionalProperties": false
+      },
+      "IntegrationAttemptNotFoundError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["IntegrationAttemptNotFoundError"]
+          },
+          "attemptID": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "attemptID", "message"],
+        "additionalProperties": false
+      },
+      "PathNotFoundError": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["PathNotFoundError"]
+          },
+          "path": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "path", "message"],
         "additionalProperties": false
       },
       "ForbiddenError": {
