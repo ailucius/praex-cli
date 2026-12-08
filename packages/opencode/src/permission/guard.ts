@@ -832,11 +832,25 @@ function setsHome(command: Command): boolean {
   // "for HOME in ...", "select HOME in ...": the loop gives HOME its values
   for (let i = 0; i < command.length - 1; i++)
     if ((command[i]!.text === "for" || command[i]!.text === "select") && command[i + 1]!.text === "HOME") return true
+  // forms the variable tracking (see assigned) counts: "HOME[0]=x", "printf -v", namerefs, "let", "export $X"
+  const tracked = assigned([[command]])
+  if (tracked === undefined || tracked.has("HOME")) return true
+  // a child shell that starts without HOME: "env -i", "env -u HOME", "exec -c"
+  const named = command.map((word) => path.basename(word.text))
+  const rest = command.map((word) => word.text)
+  if (named.includes("env") && rest.some((text) => /^(-[A-Za-z]*[iu]\w*|--ignore-environment|--unset.*|-)$/.test(text))) return true
+  if (named.includes("exec") && rest.some((text) => /^-[A-Za-z]*c/.test(text))) return true
   const words = unwrap(command).words
   const head = name(words[0])
   if (head === "eval" || head === "source" || head === ".") return true
-  return (SETTERS.has(head) || head === "let" || head === "printf") && words.slice(1).some((word) => word.text === "HOME")
+  return (
+    (SETTERS.has(head) || head === "let" || head === "printf") &&
+    words.slice(1).some((word) => /^HOME(\[.*\])?$/.test(word.text))
+  )
 }
+
+// Input where text order is not execution order: a function, a trap or a loop can run a word after a later command
+const REORDERED = /\(\s*\)\s*\{|(^|[\s;&|({])(function|trap|for|while|until|select)(\s|$)/
 
 // Rewrites the words of one command (see HOME_WORD) in place
 function readHome(command: Command) {
@@ -2101,6 +2115,8 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
   // the loops around the current command, and the variables set other than by a loop (see loops, bind)
   const open: Loop[] = []
   const set = assigned(pipelines)
+  // with a function, trap or loop, a word before a setter may run after it: no reading for the whole input
+  if (!ctx.homeSet && REORDERED.test(input) && pipelines.flat().some(setsHome)) ctx = { ...ctx, homeSet: true }
   for (const pipeline of pipelines) {
     let downloaded = false
     const heads = pipeline.map((command) => name(unwrap(command).words[0]))

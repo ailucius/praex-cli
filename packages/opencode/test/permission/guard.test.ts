@@ -2105,4 +2105,57 @@ describe("12-08 HOME is read as ~", () => {
     expect(asks("cd $HOME/proj && rm -rf build", under)).toBe(asks("cd ~/proj && rm -rf build", under))
     expect(asks("cd $HOME/proj && rm -rf build", under)).toBeUndefined()
   })
+
+  // A word that runs after HOME changes keeps the variable answer, whichever way HOME is changed or cleared, and
+  // wherever the setter stands in the text (loops, functions and traps run words out of text order)
+  const home = { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" }
+  test.each([
+    "HOME[0]=/srv; rm -rf $HOME/proj/build",
+    "HOME[0]=/srv; cd $HOME/proj && rm -rf build",
+    "declare HOME[0]=/srv; rm -rf $HOME/proj/build",
+    "printf -vHOME %s /srv; rm -rf $HOME/proj/build",
+    "declare -n r=HOME; r=/srv; rm -rf $HOME/proj/build",
+    "local -n r=HOME; r=/srv; rm -rf $HOME/proj/build",
+    "let 'HOME = 0'; rm -rf $HOME/proj/build",
+    "for i in 1 2; do rm -rf $HOME/proj/build; HOME=/srv; done",
+    "for i in 1 2; do cd $HOME/proj && rm -rf build; HOME=/srv; done",
+    "f(){ rm -rf $HOME/proj/build; }; HOME=/srv; f",
+    "f(){ rm -rf $HOME/proj/build; }\nexport HOME=/srv\nf",
+    "f(){ cd $HOME/proj && rm -rf build; }; HOME=/srv; f",
+    "while true; do rm -rf $HOME/proj/build; HOME=/srv; done",
+    "until false; do rm -rf $HOME/proj/build; HOME=/srv; done",
+    "trap 'rm -rf $HOME/proj/build' EXIT; HOME=/srv",
+    "trap 'cd $HOME/proj && rm -rf build' EXIT; HOME=/srv",
+    "f(){ rm -rf $HOME/proj/build; }; source ./env.sh; f",
+    "trap 'rm -rf $HOME/proj/build' EXIT; . ./env.sh",
+    "env -i bash -c 'rm -rf $HOME/proj/build'",
+    "env -u HOME bash -c 'rm -rf $HOME/proj/build'",
+    "env --unset=HOME bash -c 'rm -rf $HOME/proj/build'",
+    "env -uHOME bash -c 'rm -rf $HOME/proj/build'",
+    "env - bash -c 'rm -rf $HOME/proj/build'",
+    "env --ignore-environment bash -c 'rm -rf $HOME/proj/build'",
+    "exec -c bash -c 'rm -rf $HOME/proj/build'",
+    "read HOME[0] <<< /srv; rm -rf $HOME/proj/build",
+    "unset HOME; rm -rf $HOME/proj/build",
+  ])("project under home, HOME changed or cleared: %s", (command) => expect(asks(command, home)).toBeDefined())
+  test.each([
+    "HOME[0]=/work/proj/.git; mv $HOME/hooks /tmp/x",
+    "for i in 1 2; do mv $HOME/hooks /tmp/x; HOME=/work/proj/.git; done",
+    "for i in 1 2; do bash -c \"$HOME/install.sh\"; HOME=/tmp/evil; done",
+    "f(){ mv $HOME/hooks /tmp/x; }; HOME=/work/proj/.git; f",
+    "f(){ bash -c \"$HOME/install.sh\"; }; HOME=/tmp/evil; f",
+    "while read x; do mv $HOME/hooks /tmp/x; HOME=/work/proj/.git; done",
+    "trap 'mv $HOME/hooks /tmp/x' EXIT; HOME=/work/proj/.git",
+  ])("project elsewhere, HOME changed or cleared: %s", (command) => expect(asks(command)).toBeDefined())
+
+  // in straight-line input the position rule holds: a word before the setter is read as ~
+  test.each([
+    "{ echo x >> $HOME/.bashrc; HOME=/srv; }",
+    "if true; then echo x >> $HOME/.bashrc; fi; HOME=/srv",
+    "echo 'echo x >> $HOME/.bashrc' | bash; HOME=/srv",
+    "echo x >> $HOME/.bashrc && source $HOME/.bashrc",
+  ])("straight-line input still reads the word before the setter as ~: %s", (command) => {
+    expect(asks(command)).toBe(SHELL)
+    expect(asks(command)).toBe(asks(command.replaceAll("$HOME", "~")))
+  })
 })
