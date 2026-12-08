@@ -38,11 +38,13 @@ const segments = (text: string) => text.slice(path.parse(text).root.length).spli
 
 // Where `parts` lead from the real folder `from`, following symlinks as the system does, for a path that does not
 // resolve or whose resolution faults. A symlink whose target is missing, or whose resolution faults, is followed by
-// its text, so a link that points outside leads outside whether or not its target exists. A fault (EACCES, EIO) in a
-// real folder outside `from`, a `..` out of one included, leads outside as well: the path has already left, and the
-// answer must not tell what is out there. So does too many links (a symlink loop) once the walk has been outside, wherever it gives up. A fault
-// in a folder inside `from`, or a loop that never left it, gives undefined: a broken tree on the server, which stays
-// a logged 500.
+// its text. In a real folder outside `from`, every way the system stops there leads outside, whatever the text says
+// after: a name that is not there, a `..` out of something that is no folder, a fault (EACCES, EIO, or a `..` out of a
+// folder the server may not search). So does too many links (a symlink loop) once the walk has been outside at all.
+// An answer then does not tell a missing name outside from a file, a loop or a folder the server may not search
+// there. What stays observable is what the system itself follows back in, as the walk does: a searchable real folder
+// outside (reached by a link, or left by a `..`) and a link outside that points into `from`. A fault in a folder
+// inside `from`, or a loop that never left it, gives undefined: a broken tree on the server, which stays a logged 500.
 export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<string>) => {
   let links = 0
   // The first real folder outside `from` the walk has been in. The folders above `from` count only when the walk
@@ -52,7 +54,7 @@ export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyA
   const reach = (at: string) => {
     if (left === undefined && !FSUtil.overlaps(from, at)) left = at
   }
-  // A walk ends at a path (resolved or missing), outside (it stopped on a fault in the real folder `at` outside
+  // A walk ends at a path (resolved, or missing inside `from`), outside (it stopped in the real folder `at` outside
   // `from`, or on too many links after it had been outside: whatever the rest of the path says, it has left, so every
   // walk above keeps that folder as it is), or undefined (it stopped inside without having left).
   type End = { readonly end: string } | { readonly outside: string } | undefined
@@ -63,12 +65,12 @@ export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyA
       for (const [index, part] of steps.entries()) {
         if (part === "" || part === ".") continue
         if (part === "..") {
-          // Looking `..` up in `at` takes the right to search `at`, which the text alone never checks. A folder
-          // outside `from` that the server may not search is a fault outside, so the walk stops there. stat gets the
-          // path as written: the platform's realPath folds the `..` away before the system sees it.
+          // Looking `..` up in `at` takes the right to search `at`, and `at` must be a folder: the text alone checks
+          // neither. Outside `from`, a `..` the system refuses stops the walk there. stat gets the path as written:
+          // the platform's realPath folds the `..` away before the system sees it.
           if (!FSUtil.contains(from, at)) {
             const up = yield* look(fsutil.stat(`${at}${path.sep}..`))
-            if (up === undefined) return stopped(at)
+            if (up === undefined || up === "missing") return stopped(at)
           }
           at = path.dirname(at)
           reach(at)
@@ -82,10 +84,13 @@ export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyA
           continue
         }
         // `next` does not resolve, or its resolution faults: a symlink leads where its text points. Otherwise a
-        // `next` that does not resolve is the end (nothing below it exists), and one that faults stops the walk here.
+        // `next` that does not resolve inside `from` is the end (nothing below it exists); outside `from`, or after a
+        // fault, the walk stops here.
         const rest = steps.slice(index + 1)
         const link = yield* look(fsutil.readLink(next))
-        if (link === "missing" && real === "missing") return { end: path.join(next, ...rest) }
+        if (link === "missing" && real === "missing" && FSUtil.contains(from, at)) {
+          return { end: path.join(next, ...rest) }
+        }
         if (link === undefined || link === "missing") return stopped(at)
         if (left === undefined && !FSUtil.contains(from, at)) left = at
         if (++links > maxLinks) return left === undefined ? undefined : { outside: left }

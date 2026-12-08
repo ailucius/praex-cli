@@ -522,10 +522,11 @@ describe("file HttpApi", () => {
 
   // A path that has already left the location is the escape 400 even when a fault follows outside (a folder the
   // server may not search, a symlink loop): a logged 500 there would tell that something exists out there. So is a
-  // symlink loop that passes outside, wherever the walk gives up on it. A path that leaves and comes back inside (a
-  // relative link climbing out with .., or an outside link back into the location) still ends inside, so a missing
-  // file there keeps each route's missing answer; a loop that never leaves stays the logged 500, even when its link
-  // names the location by an absolute path or climbs out with .. and back.
+  // symlink loop that passes outside, wherever the walk gives up on it, and a path that names something missing
+  // outside, or climbs out of something there that is no folder, whatever its text says after. Only a searchable
+  // folder outside is followed back in, as the system follows it: a missing file there keeps each route's missing
+  // answer, as does a link that climbs out of the location itself with .. and back. A loop that never leaves stays
+  // the logged 500, even when its link names the location by an absolute path or climbs out with .. and back.
   test("an outside path that hits a fault outside answers the escape 400 on /file/content and /file", async () => {
     await using outside = await tmpdir({
       init: async (dir) => {
@@ -533,6 +534,7 @@ describe("file HttpApi", () => {
         await Bun.write(path.join(dir, "locked", "x.txt"), "x")
         await fs.chmod(path.join(dir, "locked"), 0o000)
         await fs.symlink("loop", path.join(dir, "loop"))
+        await fs.mkdir(path.join(dir, "open"))
       },
       dispose: (dir) => fs.chmod(path.join(dir, "locked"), 0o755),
     })
@@ -547,18 +549,27 @@ describe("file HttpApi", () => {
         // Faults outside on locked-link.txt, then climbs back as text: the fault outside decides.
         const climb = ["locked-link.txt", "..", "..", path.basename(dir), "missing.txt"].join(path.sep)
         await fs.symlink(climb, path.join(dir, "climb-link"))
-        // Out of an outside folder by .. and back in: one the server may not search (LA, LA2), one that does not
-        // exist (LB), and a searchable one (LO).
-        const back = ["..", path.basename(dir)]
-        await fs.symlink(["out", "locked", "..", ...back, "missing.txt"].join(path.sep), path.join(dir, "LA"))
-        await fs.symlink(["out", "locked", "..", ...back, "hello.txt"].join(path.sep), path.join(dir, "LA2"))
-        await fs.symlink(["out", "absent", "..", ...back, "missing.txt"].join(path.sep), path.join(dir, "LB"))
-        await fs.symlink(["out", ...back, "missing.txt"].join(path.sep), path.join(dir, "LO"))
+        // Out of an outside name by .. and back in to missing.txt (and hello.txt, the "2" links): a folder the server
+        // may not search (LA), nothing (LB), a searchable folder (LO), a loop (LL), a file (LF). SB climbs out of the
+        // location into a missing sibling and back.
+        const up = (name: string, end: string) => ["out", name, "..", "..", path.basename(dir), end].join(path.sep)
+        for (const [link, name] of [
+          ["LA", "locked"],
+          ["LB", "absent"],
+          ["LO", "open"],
+          ["LL", "loop"],
+          ["LF", "secret.txt"],
+        ]) {
+          await fs.symlink(up(name, "missing.txt"), path.join(dir, link))
+          await fs.symlink(up(name, "hello.txt"), path.join(dir, `${link}2`))
+        }
+        await fs.symlink(["..", "ghost", "..", path.basename(dir), "missing.txt"].join(path.sep), path.join(dir, "SB"))
         // Loops that pass outside: two links (a, b), and three (c1, c2, c3) with two of them inside.
         await fs.symlink(path.join(outside.path, "b"), path.join(dir, "a"))
         await fs.symlink(path.join(outside.path, "c2"), path.join(dir, "c1"))
         await fs.symlink("c1", path.join(dir, "c3"))
-        // Loops that never leave.
+        // Loops that never leave; out/back-in/self reaches `self` through a folder outside.
+        await fs.symlink("self", path.join(dir, "self"))
         await fs.symlink(path.join(dir, "abs-self"), path.join(dir, "abs-self"))
         await fs.symlink(path.join("..", path.basename(dir), "climb-self"), path.join(dir, "climb-self"))
       },
@@ -566,7 +577,7 @@ describe("file HttpApi", () => {
     await fs.symlink(tmp.path, path.join(outside.path, "back-in"))
     await fs.symlink(path.join(tmp.path, "a"), path.join(outside.path, "b"))
     await fs.symlink(path.join(tmp.path, "c3"), path.join(outside.path, "c2"))
-    // Mode 000 stops neither root nor Windows, so the permission shapes only show a fault elsewhere.
+    // Mode 000 stops neither root nor Windows, so the permission shapes run only where mode 000 holds.
     const permissionsHold = process.platform !== "win32" && process.getuid?.() !== 0
     const shapes = [
       "out/secret.txt",
@@ -577,11 +588,19 @@ describe("file HttpApi", () => {
         : []),
       "out/loop",
       "loop-link",
+      "LB",
+      "LB2",
+      "LL",
+      "LL2",
+      "LF",
+      "LF2",
+      "SB",
       "a",
       "out/b",
       "c1",
       "c3",
       "out/c2",
+      "out/back-in/self",
     ]
 
     for (const route of [FilePaths.content, FilePaths.list]) {
@@ -604,7 +623,7 @@ describe("file HttpApi", () => {
       }
     }
 
-    for (const requested of ["back", "out/back-in/missing.txt", "LB", "LO"]) {
+    for (const requested of ["back", "out/back-in/missing.txt", "LO"]) {
       const content = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
       expect(content.status, requested).toBe(200)
       expect(JSON.parse(content.text), requested).toEqual({ type: "text", content: "" })
@@ -617,5 +636,16 @@ describe("file HttpApi", () => {
       })
       expect(list.output, requested).not.toContain("ERROR (#")
     }
+
+    // Through a searchable folder outside and back in, an existing file inside reads as it is.
+    const content = await requestWithOutput(FilePaths.content, tmp.path, { path: "LO2" })
+    expect(content.status).toBe(200)
+    expect(JSON.parse(content.text)).toEqual({ type: "text", content: "hello" })
+    const list = await requestWithOutput(FilePaths.list, tmp.path, { path: "LO2" })
+    expect(list.status).toBe(400)
+    expect(JSON.parse(list.text)).toEqual({
+      name: "BadRequest",
+      data: { message: "Not a directory: LO2", kind: "Query" },
+    })
   })
 })

@@ -41,8 +41,9 @@ const pathPresence = (target: string): Effect.Effect<"present" | "missing", Plat
 // one the client sent, relative to the location. Check it the way the service does: it stays inside the location as
 // written, leads inside the location's real folder, exists, and has the type asked for. A fault in a check (EACCES,
 // EIO) is no client mistake: undefined lets the service call run, so its own failure is the logged 500. A path that
-// has already left the location's real folder when the fault comes is "escapes", so no answer tells what is out
-// there.
+// has already left the location's real folder when it stops (a fault, a loop, or a missing name there) is "escapes",
+// so the answer does not tell what stopped it out there. Only what the system itself follows back in shows (a
+// searchable folder or a link outside that leads into the location; see leadsTo).
 const pathMistake = Effect.fnUntraced(function* (directory: string, requested: string, type: "File" | "Directory") {
   const fs = yield* FSUtil.Service
   const target = path.resolve(directory, requested)

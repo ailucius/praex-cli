@@ -16,8 +16,9 @@ import { leadsTo, look } from "../path-walk"
 // errors whose text is no contract, so check first, the way it checks: the path stays inside the location as
 // written, it leads inside the location's real folder, it exists, and it has the type asked for. A fault in the
 // check itself (EACCES, EIO) is no client mistake: undefined lets the service call run and fail as it does. A path
-// that has already left the location's real folder when the fault comes is the escape, so no answer tells what is
-// out there.
+// that has already left the location's real folder when it stops (a fault, a loop, or a missing name there) is the
+// escape, so the answer does not tell what stopped it out there. Only what the system itself follows back in shows
+// (a searchable folder or a link outside that leads into the location; see leadsTo).
 const refusal = Effect.fnUntraced(function* (fsutil: FSUtil.Interface, requested: string, type: "File" | "Directory") {
   const directory = (yield* Location.Service).directory
   const absolute = path.resolve(directory, requested)
