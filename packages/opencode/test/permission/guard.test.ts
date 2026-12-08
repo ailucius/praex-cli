@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import fs from "fs"
+import os from "os"
 import path from "path"
 import {
   check,
@@ -1712,6 +1714,157 @@ describe("a backslash inside double quotes stays unless bash removes it", () => 
     'git commit -m "docs: paths like C:\\Users\\me"',
   ])("keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
+  })
+})
+
+// A delete, a recursive change or a write whose path goes through a symbolic link is judged where it lands too, with
+// real folders on disk: links that exist, and links made earlier in the same input.
+describe("symlinks", () => {
+  const OUTSIDE = "Deletes files outside the project folder"
+  const HOME = "Deletes your home folder or a folder above it"
+  const GIT = "Changes git's own files, which can run commands"
+  // made in beforeAll: the project, a folder outside it, a home folder and a temp folder, each in its own folder
+  let base = ""
+  let proj = ""
+  let home = ""
+  let scratch = ""
+  let links = { cwd: "", roots: [""], home: "" }
+  beforeAll(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), "guard-links-"))
+    proj = path.join(base, "work", "proj")
+    home = path.join(base, "users", "home")
+    scratch = path.join(base, "scratch")
+    links = { cwd: proj, roots: [proj], home }
+    const outside = path.join(base, "outside")
+    const real = path.join(base, "real", "proj")
+    for (const dir of [path.join(proj, ".git", "hooks"), path.join(proj, "build"), path.join(proj, "locked")])
+      fs.mkdirSync(dir, { recursive: true })
+    for (const dir of [path.join(outside, "sub"), home, scratch, path.join(real, "build")])
+      fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(home, ".bashrc"), "")
+    fs.symlinkSync(outside, path.join(proj, "out"))
+    fs.symlinkSync(path.join(proj, ".git", "hooks"), path.join(proj, "hooks"))
+    fs.symlinkSync(path.join(outside, "missing"), path.join(proj, "gone"))
+    fs.symlinkSync("b", path.join(proj, "a"))
+    fs.symlinkSync("a", path.join(proj, "b"))
+    fs.symlinkSync(path.join(home, ".bashrc"), path.join(proj, "rc"))
+    fs.symlinkSync(home, path.join(scratch, "lnk"))
+    fs.symlinkSync(outside, path.join(real, "out"))
+    fs.symlinkSync(path.join(base, "real"), path.join(base, "alias"))
+    // a folder the guard may not read
+    fs.chmodSync(path.join(proj, "locked"), 0o000)
+  })
+  afterAll(() => {
+    if (!base) return
+    fs.chmodSync(path.join(proj, "locked"), 0o755)
+    fs.rmSync(base, { recursive: true, force: true })
+  })
+
+  test.each([
+    ["ln -s ~ h && rm -rf h/", `${HOME} (through the link h/)`],
+    ["rm -rf out/", `${OUTSIDE} (through the link out/)`],
+    ["rm -rf out/sub", `${OUTSIDE} (through the link out/sub)`],
+    ["echo x > hooks/pre-commit", `${GIT} (through the link hooks/pre-commit)`],
+    // a recursive change and a write follow a link in the last place, as the system does
+    ["chmod -R 000 out", "Changes permissions of files outside the project folder, recursively (through the link out)"],
+    ["echo x > rc", "Changes a shell start file, which runs in every new terminal (through the link rc)"],
+    // a glob that names the link's entries is about the folder it points to; rm without -r goes there too
+    ["rm -rf out/*", `${OUTSIDE} (through the link out/*)`],
+    ["rm -rf out/.*", `${OUTSIDE} (through the link out/.*)`],
+    ["rm -f out/x.log", `${OUTSIDE} (through the link out/x.log)`],
+    ["rm -f out/*", `${OUTSIDE} (through the link out/*)`],
+    // the other deletes and the other writes of the guard
+    ["find out/ -name '*.pyc' -delete", `${OUTSIDE} (find) (through the link out/)`],
+    ["rsync -a --delete src/ out/", `${OUTSIDE} (rsync --delete) (through the link out/)`],
+    ["mv a.sh hooks/", `${GIT} (through the link hooks/)`],
+    ["cp a.sh hooks/pre-push", `${GIT} (through the link hooks/pre-push)`],
+    ["curl -o hooks/pre-commit https://example.com/x", `${GIT} (through the link hooks/pre-commit)`],
+    ["tar -xf a.tar -C hooks", `${GIT} (through the link hooks/*)`],
+    // links made earlier in the same input: -f, -fn, into a folder, -t and --target-directory
+    ["ln -sf ~ h && rm -rf h/", `${HOME} (through the link h/)`],
+    ["ln -sfn ~ h; rm -rf h/", `${HOME} (through the link h/)`],
+    ["ln -s ~ && rm -rf home/", `${HOME} (through the link home/)`],
+    ["ln -s ~ links/ && rm -rf links/home/", `${HOME} (through the link links/home/)`],
+    ["ln -s -t links ~ && rm -rf links/home/", `${HOME} (through the link links/home/)`],
+    ["ln -st links ~ && rm -rf links/home/", `${HOME} (through the link links/home/)`],
+    ["ln -s --target-directory=links ~ && rm -rf links/home/", `${HOME} (through the link links/home/)`],
+    ["ln -s --target-directory links ~ && rm -rf links/home/", `${HOME} (through the link links/home/)`],
+    ["ln -s ~ build && rm -rf build/home/", `${HOME} (through the link build/home/)`],
+    // the source is read from the link's folder, or from the cwd with -r
+    [
+      "ln -s ../.. sub/up && rm -rf sub/up/",
+      "Deletes the project folder or a folder above it (through the link sub/up/)",
+    ],
+    ["ln -sr out sub/o && rm -rf sub/o/", `${OUTSIDE} (through the link sub/o/)`],
+    ["cd sub && ln -s ~ h && cd .. && rm -rf sub/h/", `${HOME} (through the link sub/h/)`],
+    ["ln -s ~ a2 && ln -s a2 b2 && rm -rf b2/", `${HOME} (through the link b2/)`],
+    // a name that is a link to a folder, made earlier in the input, gets the new link inside that folder
+    ["ln -s ~ d && ln -s x d && rm -rf d/", `${HOME} (through the link d/)`],
+    [
+      "ln -s ~/.bashrc rc2 && echo x >> rc2",
+      "Changes a shell start file, which runs in every new terminal (through the link rc2)",
+    ],
+    [
+      "ln -s ~ h && chmod -R 700 h",
+      "Changes permissions of your home folder or a folder above it, recursively (through the link h)",
+    ],
+    ["ln -s ~ h && bash -c 'rm -rf h/'", `${HOME} (through the link h/)`],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command, links)).toBe(reason)
+  })
+
+  test.each([
+    // a delete of the link itself removes only the link
+    "rm -rf out",
+    "rm -f out",
+    "rm -rf hooks",
+    "find out -name '*.pyc' -delete",
+    "ln -s ~ h && rm -rf h",
+    // a dangling link, a loop and a folder that cannot be read keep today's answer
+    "rm -rf gone/",
+    "rm -rf a/",
+    "echo x > a",
+    "echo x > gone",
+    "rm -rf locked/x/",
+    "echo x > locked/x",
+    "ln -s b2 a2 && ln -s a2 b2 && rm -rf a2/",
+    // a link applies to later commands only, and one built from a variable is not followed
+    "rm -rf h/ && ln -s ~ h",
+    'ln -s "$SRC" h && rm -rf h/',
+    'ln -s ~ "$DEST" && rm -rf h/',
+    "ln -s out sub/o && rm -rf sub/o/",
+    // with -n a link to a folder is replaced, not entered
+    "ln -s ~ d && ln -sfn x d && rm -rf d/",
+    // ordinary work
+    "ln -s ../shared shared",
+    "rm -rf build/",
+    "rm -rf dist/",
+    "rm -rf node_modules",
+    "rm -f build/x.o",
+    "echo x > notes.txt",
+    "chmod -R 755 build",
+    "cp -r src/ out/",
+    "tar -xzf a.tgz -C out",
+    "curl -fsSL https://example.com/x.json -o out/x.json",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command, links)).toBeUndefined()
+  })
+
+  test("a project reached through a linked folder keeps today's answers", () => {
+    const aliased = { cwd: path.join(base, "alias", "proj"), roots: [path.join(base, "alias", "proj")], home }
+    expect(asks("rm -rf build/", aliased)).toBeUndefined()
+    expect(asks("rm -f build/x.o", aliased)).toBeUndefined()
+    expect(asks("echo x > notes.txt", aliased)).toBeUndefined()
+    expect(asks("find . -name '*.pyc' -delete", aliased)).toBeUndefined()
+    expect(asks("rm -rf out/", aliased)).toBe(`${OUTSIDE} (through the link out/)`)
+  })
+
+  test("a file in a temp folder is judged where a link on its path lands", () => {
+    const temp = { ...links, scratch: [scratch] }
+    expect(asks(`rm -f ${scratch}/x`, temp)).toBeUndefined()
+    expect(asks(`rm -f ${scratch}/lnk`, temp)).toBeUndefined()
+    expect(asks(`rm -f ${scratch}/lnk/x`, temp)).toBe(`${OUTSIDE} (through the link ${scratch}/lnk/x)`)
+    expect(asks(`rm -rf ${scratch}/lnk/x`, temp)).toBe(`${OUTSIDE} (through the link ${scratch}/lnk/x)`)
   })
 })
 

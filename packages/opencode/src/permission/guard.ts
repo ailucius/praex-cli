@@ -1,3 +1,4 @@
+import fs from "fs"
 import os from "os"
 import path from "path"
 import { Effect } from "effect"
@@ -40,7 +41,15 @@ export type GuardContext = {
   // The folder the plan agent writes its plan to in a project without git (<data>/plans, see session.ts plan()). A
   // plan there, <plans>/<name>.md and nothing deeper, is ordinary work although it is outside the project.
   plans?: string
+  // Links made earlier in the same input ("ln -s ~ h && rm -rf h/"): where each link is, as landing gives the place,
+  // and the path it points to. checkShellCommand adds them as it goes, as it follows a cd.
+  links?: ReadonlyMap<string, string>
+  // roots, home, scratch, config and plans by their real paths, worked out once per check on first use (see
+  // realContext)
+  real?: () => Folders
 }
+
+type Folders = Pick<GuardContext, "roots" | "home" | "scratch" | "config" | "plans">
 
 export function scratchDirs(home = os.homedir()): string[] {
   const dirs = process.platform === "win32" ? [os.tmpdir()] : [os.tmpdir(), "/tmp", "/var/tmp"]
@@ -825,6 +834,67 @@ function inside(target: string, root: string) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
 }
 
+// Links followed in one path at most, as the system follows them (Linux's limit); a path that needs more is a loop
+const MAX_LINKS = 40
+
+// Where an absolute path lands once the links on it are followed, place by place from the root: the links made earlier
+// in the same input (see GuardContext.links) and the links on disk, so a path that exists becomes its real path and one
+// that does not becomes the real path of its deepest place that exists with the rest on it. `follow`: a link in the
+// last place is followed too; otherwise the path names that link itself. Undefined when the links made in the input
+// run in a loop. Disk access never throws: a place that does not resolve (missing, a dangling link, a loop on disk, a
+// folder that cannot be read) stays as written, and so does the rest after it.
+function landing(target: string, links: GuardContext["links"], follow = true, hops = 0): string | undefined {
+  const root = path.parse(target).root
+  const parts = target.slice(root.length).split(path.sep).filter(Boolean)
+  let place = root
+  let resolves = true
+  for (const [i, part] of parts.entries()) {
+    const next = path.join(place, part)
+    if (!follow && i === parts.length - 1) return next
+    const made = links?.get(next)
+    if (made !== undefined)
+      return hops < MAX_LINKS ? landing(path.join(made, ...parts.slice(i + 1)), links, follow, hops + 1) : undefined
+    place = next
+    if (resolves)
+      try {
+        place = fs.realpathSync(next)
+      } catch {
+        resolves = false
+      }
+  }
+  return place
+}
+
+// Where a path lands when a link on it leads elsewhere (see landing), or undefined.
+function elsewhere(target: string, follow: boolean, ctx: GuardContext): string | undefined {
+  const place = landing(target, ctx.links, follow)
+  return place === target ? undefined : place
+}
+
+// The context with its folders by their real paths (see landing), to judge a place a link leads to as a path is judged
+// where it is written: a project reached through a linked folder (/tmp on macOS, /home on some systems) is still the
+// project. A folder that does not resolve stays as written. The cwd is left as it is: a path is resolved whole, the
+// cwd in front of it included.
+function realContext(ctx: GuardContext): GuardContext {
+  return { ...ctx, ...(ctx.real ? ctx.real() : folders(ctx)) }
+}
+
+function folders(ctx: GuardContext): Folders {
+  const real = (folder: string) => landing(folder, undefined) ?? folder
+  return {
+    roots: ctx.roots.map(real),
+    home: real(ctx.home),
+    scratch: ctx.scratch?.map(real),
+    config: ctx.config?.map(real),
+    plans: ctx.plans === undefined ? undefined : real(ctx.plans),
+  }
+}
+
+// A reason found only where a link leads names the word that goes through it
+function through(reason: string, word: string) {
+  return `${reason} (through the link ${word})`
+}
+
 // A path's segments in lower case, split on either separator.
 function segments(file: string) {
   return file
@@ -860,15 +930,25 @@ function runsCode(target: string, ctx: GuardContext, located = true): string | u
 }
 
 // A shell write to a file that runs code by itself, or into one of Praex's own config folders. A target built from a
-// variable is left alone (the guard stays narrow), and so is scratch work in a temp folder outside the project.
+// variable is left alone (the guard stays narrow), and so is scratch work in a temp folder outside the project. A write
+// goes where a link on its path points, a link in the last place too ("echo x > link" writes the file it names): it is
+// judged there as well (see riskyPath).
 function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | undefined {
   for (const word of targets) {
     if (word.dynamic) continue
     for (const text of braces(word.text)) {
       const target = path.resolve(ctx.cwd, expandHome(text, ctx.home))
-      if (!inConfig(target, ctx) && !ctx.roots.some((root) => inside(target, root)) && inScratch(target, ctx)) continue
-      const reason = runsCode(target, ctx, !ctx.unknownCwd || path.isAbsolute(text) || text.startsWith("~"))
+      const located = !ctx.unknownCwd || path.isAbsolute(text) || text.startsWith("~")
+      const judge = (file: string, context: GuardContext) =>
+        !inConfig(file, context) && !context.roots.some((root) => inside(file, root)) && inScratch(file, context)
+          ? undefined
+          : runsCode(file, context, located)
+      const reason = judge(target, ctx)
       if (reason) return `${reason} (${text})`
+      // a path relative to a folder that is not known has no place to follow links from
+      const place = located ? elsewhere(target, true, ctx) : undefined
+      const landed = place && judge(place, realContext(ctx))
+      if (landed) return through(landed, text)
     }
   }
   return
@@ -1200,33 +1280,52 @@ function prefixed(text: string): string[] {
   return cut.some((part, i) => part !== parts[i]) ? [text, cut.join("/")] : [text]
 }
 
+const HISTORY = "Deletes a git repository's history (.git)"
+
 // Why deleting (or recursively changing) this path needs a look, if it does. A word that took a glob's match unquoted
 // (see bind) is not known either: a match with a space in its name splits, and a part like ".." can name any folder.
-function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
+// `tail` ends the reason, ahead of the link a reason found through a link names (see riskyPath).
+function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change", tail = ""): string | undefined {
   if (word.dynamic || word.split)
-    return `${verb === "delete" ? "Deletes" : "Changes"} a path built from a variable that may be empty`
+    return `${verb === "delete" ? "Deletes" : "Changes"} a path built from a variable that may be empty${tail}`
   for (const text of braces(word.text).flatMap(prefixed)) {
-    const reason = riskyPath(text, ctx, verb)
+    const reason = riskyPath(text, ctx, verb, tail)
     if (reason) return reason
   }
   return
 }
 
-function riskyPath(raw: string, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
+// Whether a delete or change of this word goes where a link in its last place points: a change does, as the system
+// follows it (chmod -R), and so does a delete of the link's entries ("link/", "link/*"), while a delete of "link"
+// removes the link itself.
+function follows(raw: string, contents: boolean, verb: "delete" | "change") {
+  return verb === "change" || contents || ["", "."].includes(raw.split(SEPARATOR).at(-1)!)
+}
+
+// The path is judged where it is written, then, when a link on it leads elsewhere, where it lands, against the
+// context's folders by their real paths (see landing, realContext). The first reason wins, and one found only where
+// the path lands names the link: "Deletes files outside the project folder (through the link out/)".
+function riskyPath(raw: string, ctx: GuardContext, verb: "delete" | "change", tail = ""): string | undefined {
   const named = targetPath(raw, ctx)
   if (!named)
-    return `${verb === "delete" ? "Deletes" : "Changes"} a relative path after a cd to a folder that is not known here`
-  const target = named.path
+    return `${verb === "delete" ? "Deletes" : "Changes"} a relative path after a cd to a folder that is not known here${tail}`
   const what = verb === "delete" ? "Deletes" : "Changes permissions of"
-  if (verb === "delete" && gitHistory(path.resolve(ctx.cwd, expandHome(raw, ctx.home))))
-    return "Deletes a git repository's history (.git)"
-  if (target === path.parse(target).root) return `${what} the root of the file system`
-  if (inside(ctx.home, target)) return `${what} your home folder or a folder above it`
-  if (ctx.roots.some((root) => inside(root, target))) return `${what} the project folder or a folder above it`
-  if (target.split(path.sep).filter(Boolean).length <= 1) return `${what} a top-level system folder`
-  if (inScratch(target, ctx)) return
-  if (!ctx.roots.some((root) => inside(target, root))) return `${what} files outside the project folder`
-  return
+  // `git`: the path the .git test reads, which as written is the whole word, globs and all
+  const judge = (target: string, context: GuardContext, git = target) => {
+    if (verb === "delete" && gitHistory(git)) return HISTORY
+    if (target === path.parse(target).root) return `${what} the root of the file system`
+    if (inside(context.home, target)) return `${what} your home folder or a folder above it`
+    if (context.roots.some((root) => inside(root, target))) return `${what} the project folder or a folder above it`
+    if (target.split(path.sep).filter(Boolean).length <= 1) return `${what} a top-level system folder`
+    if (inScratch(target, context)) return
+    if (!context.roots.some((root) => inside(target, root))) return `${what} files outside the project folder`
+    return
+  }
+  const reason = judge(named.path, ctx, path.resolve(ctx.cwd, expandHome(raw, ctx.home)))
+  if (reason) return reason + tail
+  const place = elsewhere(named.path, follows(raw, named.contents, verb), ctx)
+  const landed = place && judge(place, realContext(ctx))
+  return landed ? through(landed + tail, raw) : undefined
 }
 
 function flags(words: Command) {
@@ -1259,6 +1358,15 @@ function checkRm(args: Command, ctx: GuardContext) {
   const { short, long } = flags(args)
   const recursive = short.has("r") || short.has("R") || long.has("--recursive")
   const force = short.has("f") || long.has("--force")
+  // `contents`: the path is the folder the files are in (see targetPath)
+  const judge = (target: string, contents: boolean, context: GuardContext) => {
+    // scratch work inside a temp folder, as for rm -r (see riskyPath); the folder's own entries still ask
+    if (inScratch(target, context)) return
+    // the folder the deleted files are in
+    const folder = contents ? target : path.dirname(target)
+    if (!context.roots.some((root) => inside(folder, root))) return "Deletes files outside the project folder"
+    return
+  }
   for (const target of operands(args)) {
     if (recursive) {
       const reason = riskyTarget(target, ctx, "delete")
@@ -1266,7 +1374,7 @@ function checkRm(args: Command, ctx: GuardContext) {
       continue
     }
     // Without -r rm deletes files only, never a folder: it needs a look for files outside the project,
-    // in .git, or (with -f) a path built from a variable.
+    // in .git, or (with -f) a path built from a variable. A link on the path is followed as for rm -r.
     if (target.dynamic) {
       if (force) return "Deletes a path built from a variable that may be empty"
       continue
@@ -1274,13 +1382,12 @@ function checkRm(args: Command, ctx: GuardContext) {
     for (const text of braces(target.text).flatMap(prefixed)) {
       const named = targetPath(text, ctx)
       if (!named) return "Deletes a relative path after a cd to a folder that is not known here"
-      if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home))))
-        return "Deletes a git repository's history (.git)"
-      // scratch work inside a temp folder, as for rm -r (see riskyPath); the folder's own entries still ask
-      if (inScratch(named.path, ctx)) continue
-      // the folder the deleted files are in
-      const folder = named.contents ? named.path : path.dirname(named.path)
-      if (!ctx.roots.some((root) => inside(folder, root))) return "Deletes files outside the project folder"
+      if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home)))) return HISTORY
+      const reason = judge(named.path, named.contents, ctx)
+      if (reason) return reason
+      const place = elsewhere(named.path, follows(text, named.contents, "delete"), ctx)
+      const landed = place && (gitHistory(place) ? HISTORY : judge(place, named.contents, realContext(ctx)))
+      if (landed) return through(landed, text)
     }
   }
   return
@@ -1314,10 +1421,14 @@ function checkFind(args: Command, ctx: GuardContext, depth: number) {
   for (const start of paths.length ? paths : [{ text: ".", dynamic: false }]) {
     if (!start.dynamic && filtered && !ctx.unknownCwd) {
       const target = targetPath(start.text, ctx)
-      if (target && ctx.roots.some((root) => inside(target.path, root))) continue
+      if (target && ctx.roots.some((root) => inside(target.path, root))) {
+        // and inside it where a link on the path leads, if one does ("find out/" goes into the folder out points to)
+        const place = elsewhere(target.path, follows(start.text, target.contents, "delete"), ctx)
+        if (!place || realContext(ctx).roots.some((root) => inside(place, root))) continue
+      }
     }
-    const reason = riskyTarget(start, ctx, "delete")
-    if (reason) return `${reason} (find)`
+    const reason = riskyTarget(start, ctx, "delete", " (find)")
+    if (reason) return reason
   }
   return
 }
@@ -1388,8 +1499,8 @@ function checkChmod(args: Command, ctx: GuardContext) {
   if (!short.has("R") && !long.has("--recursive")) return
   // The first operand of chmod is the mode, of chown/chgrp the owner.
   for (const target of operands(args).slice(1)) {
-    const reason = riskyTarget(target, ctx, "change")
-    if (reason) return `${reason}, recursively`
+    const reason = riskyTarget(target, ctx, "change", ", recursively")
+    if (reason) return reason
   }
   return
 }
@@ -1534,8 +1645,11 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
   }
   if (head === "rsync" && args.some((word) => word.text.startsWith("--delete"))) {
     const destination = operands(args).at(-1)
-    const reason = destination && !destination.text.includes(":") ? riskyTarget(destination, ctx, "delete") : undefined
-    if (reason) return `${reason} (rsync --delete)`
+    const reason =
+      destination && !destination.text.includes(":")
+        ? riskyTarget(destination, ctx, "delete", " (rsync --delete)")
+        : undefined
+    if (reason) return reason
   }
   if (head === "git") return checkGit(args)
   if (head === "chmod" || head === "chown" || head === "chgrp") return checkChmod(args, ctx)
@@ -1771,10 +1885,74 @@ function checkInput(
   return checkShellCommand(text, ctx, depth + 1)
 }
 
+// ln's options that take a value
+const LN: Takes = { short: "St", long: ["--suffix", "--target-directory"] }
+
+// The context with the symbolic links "ln -s" makes added to its links (see landing). A link points where its source
+// names, read from the link's folder as the system reads it ("ln -s ../shared shared"), or from the cwd with -r. It goes
+// into a folder under its source's name with -t, after several sources, or when its name ends in "/" or is a folder
+// that exists (with -n, not a link to one; with -T, never); a source alone goes into the cwd. A source or name built
+// from a variable is not followed, and neither is a relative one after a cd to a folder that is not known.
+function symlinks(args: Command, ctx: GuardContext): GuardContext {
+  const options = new Set<string>()
+  let folder: Word | undefined
+  const list = getopt(args, LN, (option, value) => {
+    if (option === "-t" || option === "--target-directory") folder = value
+    else options.add(option)
+  })
+  const has = (short: string, long: string) => options.has(short) || options.has(long)
+  const last = list.at(-1)
+  if (!has("-s", "--symbolic") || !last) return ctx
+  const known = (text: string) => !ctx.unknownCwd || path.isAbsolute(text)
+  // a folder on disk, through the links on its path (a link made earlier in the input too); with -n a link in the last
+  // place is not followed
+  const exists = (word: Word) => {
+    const place = landing(
+      path.resolve(ctx.cwd, expandHome(word.text, ctx.home)),
+      ctx.links,
+      !has("-n", "--no-dereference"),
+    )
+    try {
+      return place !== undefined && fs.lstatSync(place).isDirectory()
+    } catch {
+      return false
+    }
+  }
+  const into =
+    folder ??
+    (list.length === 1
+      ? { text: ".", dynamic: false }
+      : !has("-T", "--no-target-directory") && (list.length > 2 || last.text.endsWith("/") || exists(last))
+        ? last
+        : undefined)
+  const sources = folder || list.length === 1 ? list : list.slice(0, -1)
+  // -T with several sources: ln makes nothing
+  if (!into && sources.length > 1) return ctx
+  const links = new Map(ctx.links)
+  for (const source of sources) {
+    if (source.dynamic) continue
+    const target = expandHome(source.text, ctx.home)
+    const name = into ? within(into, { text: path.basename(target), dynamic: false }) : last
+    const text = expandHome(name.text, ctx.home)
+    if (name.dynamic || !known(text)) continue
+    const place = landing(path.resolve(ctx.cwd, text), ctx.links, false)
+    if (place === undefined) continue
+    if (has("-r", "--relative")) {
+      if (known(target)) links.set(place, path.resolve(ctx.cwd, target))
+    } else links.set(place, path.resolve(path.dirname(place), target))
+  }
+  return { ...ctx, links }
+}
+
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
 // as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
 export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
   let ctx = context
+  // the context's folders by their real paths, worked out once per check, on first use (see realContext)
+  if (!ctx.real) {
+    let real: Folders | undefined
+    ctx = { ...ctx, real: () => (real ??= folders(context)) }
+  }
   const pipelines = parseShell(input)
   if (pipelines.deep) return TOO_DEEP
   // the loops around the current command, and the variables set other than by a loop (see loops, bind)
@@ -1829,6 +2007,8 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
         else if (!ctx.unknownCwd || path.isAbsolute(target.text) || target.text.startsWith("~"))
           ctx = { ...ctx, cwd: path.resolve(ctx.cwd, expandHome(target.text, ctx.home)), unknownCwd: false }
       }
+      // "ln -s ~ h && rm -rf h/": later paths through the new link go where it points
+      if (head === "ln") ctx = symlinks(words.slice(1), ctx)
     }
   }
   return
