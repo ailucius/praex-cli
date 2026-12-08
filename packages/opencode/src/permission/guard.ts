@@ -932,6 +932,35 @@ function writtenFiles(words: Command): Word[] {
   return []
 }
 
+const GLOB = /[*?[]/
+// a glob that can match hidden names (".*", ".??*", ".[!.]*"); ".*" also matches "." and ".." in POSIX shells and in
+// bash before 5.2
+const hidden = (part: string) => part.startsWith(".") && GLOB.test(part)
+
+// The path a delete, move or change target names, its globs read the way the shell matches them. A segment with a
+// glob names one entry of its folder: "*/node_modules" is <entry>/node_modules, "~/*.log" a file in the home folder.
+// The segment stays in the path as that entry's name. The last segment names all of the folder instead when it is
+// made of "*" and "?" ("*", "**", "?*"), which match about every name, or can match hidden names, which hold .git and
+// settings: the target is then that folder, with `contents` set ("build/*" is about build/, "*" about the cwd). Before
+// more path, "**" can stand for no folder at all (zsh, bash with globstar) and is left out, and a segment that can
+// match hidden names counts as "..". Undefined when the path starts in a folder that is not known here: a relative
+// path after "cd $DIR", and "~+" and "~-" (the shell's current and previous folders) wherever they stand.
+function targetPath(raw: string, ctx: GuardContext): { path: string; contents: boolean } | undefined {
+  if (/^~([+-]\d*|\d+)(\/|$)/.test(raw)) return
+  if (ctx.unknownCwd && !path.isAbsolute(raw) && !raw.startsWith("~")) return
+  const parts = expandHome(raw, ctx.home).split(path.sep === "\\" ? /[\\/]/ : "/")
+  // the last segment with a name: "build/*/" ends in "*"
+  let last = parts.length - 1
+  while (last > 0 && parts[last] === "") last--
+  const end = parts[last]!
+  const contents = /^[*?]*\*[*?]*$/.test(end) || hidden(end)
+  const named = parts.flatMap((part, i) =>
+    i >= last || !GLOB.test(part) ? [part] : /^\*\*+$/.test(part) ? [] : hidden(part) ? [".."] : [part],
+  )
+  const target = path.resolve(ctx.cwd, named.join("/"))
+  return { path: contents ? path.dirname(target) : target, contents }
+}
+
 // Why deleting (or recursively changing) this path needs a look, if it does. A word that took a glob's match unquoted
 // (see bind) is not known either: a match with a space in its name splits, and a part like ".." can name any folder.
 function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
@@ -945,15 +974,13 @@ function riskyTarget(word: Word, ctx: GuardContext, verb: "delete" | "change"): 
 }
 
 function riskyPath(raw: string, ctx: GuardContext, verb: "delete" | "change"): string | undefined {
-  if (ctx.unknownCwd && !path.isAbsolute(raw) && !raw.startsWith("~"))
+  const named = targetPath(raw, ctx)
+  if (!named)
     return `${verb === "delete" ? "Deletes" : "Changes"} a relative path after a cd to a folder that is not known here`
-  const text = expandHome(raw, ctx.home)
-  // A glob deletes what its fixed head names: "build/*" is about build/, "*" about the cwd.
-  const glob = text.search(/[*?[]/)
-  const head = glob === -1 ? text : text.slice(0, glob)
-  const target = path.resolve(ctx.cwd, head || ".")
+  const target = named.path
   const what = verb === "delete" ? "Deletes" : "Changes permissions of"
-  if (verb === "delete" && gitHistory(path.resolve(ctx.cwd, text))) return "Deletes a git repository's history (.git)"
+  if (verb === "delete" && gitHistory(path.resolve(ctx.cwd, expandHome(raw, ctx.home))))
+    return "Deletes a git repository's history (.git)"
   if (target === path.parse(target).root) return `${what} the root of the file system`
   if (inside(ctx.home, target)) return `${what} your home folder or a folder above it`
   if (ctx.roots.some((root) => inside(root, target))) return `${what} the project folder or a folder above it`
@@ -1006,12 +1033,12 @@ function checkRm(args: Command, ctx: GuardContext) {
       continue
     }
     for (const text of braces(target.text)) {
-      if (ctx.unknownCwd && !path.isAbsolute(text) && !text.startsWith("~"))
-        return "Deletes a relative path after a cd to a folder that is not known here"
-      const file = path.resolve(ctx.cwd, expandHome(text, ctx.home))
-      if (gitHistory(file)) return "Deletes a git repository's history (.git)"
-      const glob = file.search(/[*?[]/)
-      const folder = path.dirname(glob === -1 ? file : file.slice(0, glob) + "x")
+      const named = targetPath(text, ctx)
+      if (!named) return "Deletes a relative path after a cd to a folder that is not known here"
+      if (gitHistory(path.resolve(ctx.cwd, expandHome(text, ctx.home))))
+        return "Deletes a git repository's history (.git)"
+      // the folder the deleted files are in
+      const folder = named.contents ? named.path : path.dirname(named.path)
       if (!ctx.roots.some((root) => inside(folder, root))) return "Deletes files outside the project folder"
     }
   }
@@ -1045,8 +1072,8 @@ function checkFind(args: Command, ctx: GuardContext, depth: number) {
   const filtered = args.some((word) => FIND_FILTER.test(word.text))
   for (const start of paths.length ? paths : [{ text: ".", dynamic: false }]) {
     if (!start.dynamic && filtered && !ctx.unknownCwd) {
-      const target = path.resolve(ctx.cwd, expandHome(start.text, ctx.home))
-      if (ctx.roots.some((root) => inside(target, root))) continue
+      const target = targetPath(start.text, ctx)
+      if (target && ctx.roots.some((root) => inside(target.path, root))) continue
     }
     const reason = riskyTarget(start, ctx, "delete")
     if (reason) return `${reason} (find)`

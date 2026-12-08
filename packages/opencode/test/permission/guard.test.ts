@@ -1121,6 +1121,63 @@ describe("a loop variable over fixed words is checked with its values", () => {
   })
 })
 
+// 8 Dec: a segment with a glob names one entry of its folder, not the folder. "rm -rf */node_modules" and
+// "mv *.md docs/" asked as if they took the project folder, "rm -rf ~/*.log" as if it took the home folder. Only a
+// last segment of "*" or one that can match hidden names (".*") takes the folder's contents and counts as the folder.
+describe("glob targets", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+  const PROJECT = "Deletes the project folder or a folder above it"
+  const OUTSIDE = "Deletes files outside the project folder"
+  const UNKNOWN = "Deletes a relative path after a cd to a folder that is not known here"
+
+  test.each([
+    "rm -rf */node_modules",
+    "mv *.md docs/",
+    'for d in */node_modules; do rm -rf "$d"; done',
+    "rm -rf src/*.ts",
+    "rm -f build/*",
+    'for f in *.log; do rm "$f"; done',
+    // "**" can stand for no folder at all (zsh, bash with globstar): this is node_modules and those below it
+    "rm -rf **/node_modules",
+    "chmod -R 755 */bin",
+    "find */ -name '*.pyc' -delete",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+  })
+
+  test.each([
+    ["rm -rf ~/*.log", OUTSIDE],
+    ["rm -rf *", PROJECT],
+    ["rm -rf .*", PROJECT],
+    ["rm -rf ~/*", HOME],
+    ["rm -rf ../*", PROJECT],
+    ['for f in ~/*; do rm -rf "$f"; done', HOME],
+    // "~+" and "~-" are bash's current and previous folders, not known here
+    ["rm -rf ~+/x", UNKNOWN],
+    ["rm -rf ~-/x", UNKNOWN],
+    // a last segment that matches every name is the folder's contents, as "*" is
+    ["rm -rf **", PROJECT],
+    ["rm -rf **/*", PROJECT],
+    ["rm -rf ?*", PROJECT],
+    // hidden names hold .git; before more path ".*" can match ".." (bash before 5.2, POSIX sh)
+    ["rm -rf .git*", PROJECT],
+    ["rm -rf .*/x", OUTSIDE],
+    ["rm .*/x.txt", OUTSIDE],
+    // a ".." after a glob climbs out of the entry
+    ["rm -rf src/*/../..", PROJECT],
+    ["chmod -R 755 ~/*", "Changes permissions of your home folder or a folder above it, recursively"],
+  ])("asks: %s", (command, reason) => {
+    expect(asks(command)).toBe(reason)
+  })
+
+  test("entries of a temp folder are scratch work, the folder's contents are not", () => {
+    const tmp = { ...ctx, scratch: ["/tmp"] }
+    expect(asks("rm -rf /tmp/*.log", tmp)).toBeUndefined()
+    expect(asks("rm -rf /tmp/*/cache", tmp)).toBeUndefined()
+    expect(asks("rm -rf /tmp/*", tmp)).toBe("Deletes a top-level system folder")
+  })
+})
+
 describe("browser permissions: the guard reason comes from metadata.risk", () => {
   test("browser_act with a risk returns it, pattern is the origin", () => {
     const risk = 'Clicks "Place order" on shop.test'
