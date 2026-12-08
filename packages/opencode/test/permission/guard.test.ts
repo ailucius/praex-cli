@@ -1490,7 +1490,7 @@ describe("text run as a shell script", () => {
     ["printf -- 'echo 100%%; rm -rf ~' | bash", HOME],
     ["cd / && echo 'rm -rf etc' | bash", "Deletes a top-level system folder"],
     // text the shell or the command still changes is not known here: an expansion, a glob, a brace list, a printf
-    // directive or escape, a backslash echo may read as an escape, a backslash in double quotes that bash keeps
+    // directive or escape, a backslash echo may read as an escape
     ["echo $(cat cmd.txt) | bash", PIPED],
     ["echo rm -rf * | bash", PIPED],
     ["echo {rm,-rf,~} | bash", PIPED],
@@ -1498,7 +1498,6 @@ describe("text run as a shell script", () => {
     ["printf '\\x72m -rf ~' | bash", PIPED],
     ["printf 'rm -rf ~' extra | bash", PIPED],
     ["echo -e 'ls\\nrm -rf ~' | bash", PIPED],
-    ['printf "ls\\nrm -rf ~\\n" | sh', PIPED],
     ["echo \"echo \\' ; rm -rf ~ ; echo \\'\" | bash", PIPED],
     // only the command right before the shell is what it reads
     ["echo 'rm -rf ~' | tee x | bash", PIPED],
@@ -1648,6 +1647,48 @@ describe("text run as a shell script", () => {
     }
     expect(asks(wrap("echo ls | bash", 6))).toBe(DEEP)
     expect(asks(wrap("trap ls EXIT", 6))).toBe(DEEP)
+  })
+})
+
+// Inside double quotes bash removes a backslash only before $, `, ", \ and a newline (taking the newline too); before
+// anything else it stays. A script given as a string is checked as bash reads it.
+describe("a backslash inside double quotes stays unless bash removes it", () => {
+  const HOME = "Deletes your home folder or a folder above it"
+
+  test("the word keeps the backslash before other characters, and loses it with a newline", () => {
+    const parsed = parseShell('echo "a\\nb" "c\\$d" "e\\\\f" "g\\"h" "i\\`j" "k\\\nl" "C:\\Users"')
+    expect(parsed[0]![0]!.map((word) => word.text)).toEqual([
+      "echo",
+      "a\\nb",
+      "c$d",
+      "e\\f",
+      'g"h',
+      "i`j",
+      "kl",
+      "C:\\Users",
+    ])
+  })
+
+  test.each([
+    "bash -c \"echo \\' ; rm -rf ~ ; echo \\'\"",
+    "trap \"echo \\' ; rm -rf ~ ; echo \\'\" EXIT",
+    "eval \"echo \\' ; rm -rf ~ ; echo \\'\"",
+    "bash <<< \"echo \\' ; rm -rf ~ ; echo \\'\"",
+    'bash -c "rm -rf \\\n~"',
+    'printf "ls\\nrm -rf ~\\n" | sh',
+  ])("asks: %s", (command) => {
+    expect(asks(command)).toBe(HOME)
+  })
+
+  test.each([
+    'bash -c "echo \\"hi\\""',
+    'echo "a\\tb"',
+    'printf "%s\\n" a b',
+    'printf "ls\\n" | sh',
+    'grep -E "foo\\|bar" src',
+    'git commit -m "docs: paths like C:\\Users\\me"',
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
   })
 })
 

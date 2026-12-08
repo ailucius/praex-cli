@@ -62,10 +62,8 @@ const inConfig = (target: string, ctx: GuardContext) =>
   (ctx.config ?? []).some((dir) => inside(target.toLowerCase(), dir.toLowerCase()))
 
 // subs: the source of each command substitution ($(...), `...`, <(...)) inside the word, checked as commands. split:
-// the word has an expansion outside double quotes, whose value bash splits at spaces and globs. inexact: text is not
-// what bash makes of the word, because of a backslash in double quotes before a character it does not escape (bash
-// keeps that backslash, "a\nb" is a\nb, and removes one before a newline with the newline).
-type Word = { text: string; dynamic: boolean; subs?: string[]; split?: boolean; inexact?: boolean }
+// the word has an expansion outside double quotes, whose value bash splits at spaces and globs.
+type Word = { text: string; dynamic: boolean; subs?: string[]; split?: boolean }
 // writes: the targets of the command's output redirects (">", ">>", ">|", "&>"); reads: of its input redirects
 // ("<", "<<", "<<<"). Neither is a word of the command. heredocs: the bodies of its heredocs, the text it reads as
 // input; `closed` is false when the delimiter line never came and the body ran to the end of the input. strings: the
@@ -322,9 +320,10 @@ function parse(input: string): Pipeline[] {
       const w = current()
       let j = i + 1
       for (; j < input.length && input[j] !== '"'; j++) {
+        // bash removes a backslash here only before $, `, ", \ and a newline (which goes too); elsewhere it stays
         if (input[j] === "\\" && j + 1 < input.length) {
-          if (!/[$`"\\]/.test(input[j + 1]!)) w.inexact = true
-          w.text += input[j + 1]
+          const escaped = input[j + 1]!
+          if (escaped !== "\n") w.text += /[$`"\\]/.test(escaped) ? escaped : "\\" + escaped
           j++
           continue
         }
@@ -1689,7 +1688,7 @@ function printed(command: Command): string | undefined {
   const words = unwrap(command).words
   const head = name(words[0])
   const args = words.slice(1)
-  const plain = (word: Word) => !word.dynamic && !word.inexact && !/[*?[{]/.test(word.text)
+  const plain = (word: Word) => !word.dynamic && !/[*?[{]/.test(word.text)
   if (head === "echo") {
     let options = 0
     while (options < args.length && /^-[neE]+$/.test(args[options]!.text)) options++
@@ -1734,7 +1733,7 @@ function checkInput(
   if (command.strings?.length) {
     for (const word of command.strings) {
       if (word.dynamic) return "Runs a command built from a variable"
-      if (head === "fish" || word.inexact) return PIPED
+      if (head === "fish") return PIPED
       const reason = checkShellCommand(word.text, ctx, depth + 1)
       if (reason) return reason
     }
