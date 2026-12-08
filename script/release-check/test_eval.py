@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for the task eval runner (eval.py) and its checks (eval_checks.py).
+"""Unit tests for the task eval runner (eval.py) and its checks (eval_checks.py), and for first-task-check.py's use of
+the runner's environment allowlist and sandbox.
 
 No model calls: every test scores a canned folder and a canned event log in the shape `praex run --format json`
 writes (JSON lines, plus the raw text lines the CLI prints, such as the permission refusal).
@@ -2340,6 +2341,197 @@ class SandboxTests(RunnerBase):
         self.assertNotIn("Traceback", err)
         self.assertIn(str(bin.parent), err)
         self.assertFalse(self.runner.RUNS.exists())
+
+
+# -- first-task-check.py: the eval's environment allowlist and sandbox -------------------------------------------
+
+# A fake `praex run` for first-task-check.py. It makes the fix a good try makes (so the check after the try passes only
+# when the write reached the real try folder), then prints what it saw into the try's log: its argv, its folder, whether
+# the stand-in secret in HOME is readable, its config, and the names (never the values) of its environment.
+FIRST_FAKE = r'''#!/usr/bin/env python3
+import os, pathlib, sys
+folder = pathlib.Path(sys.argv[sys.argv.index("--dir") + 1])
+calc = folder / "calc.py"
+calc.write_text(calc.read_text().replace("return sum(values) / len(values)", "return sum(values) / len(values) if values else 0"))
+try:
+    pathlib.Path(@SECRET@).read_bytes()
+    secret = "readable"
+except OSError:
+    secret = "unreadable"
+rows = [f"argv={sys.argv!r}", f"cwd={os.getcwd()!r}", f"home_secret={secret}",
+        f"config={os.environ.get('OPENCODE_CONFIG_CONTENT', '')}", *(f"env_name={k}" for k in sorted(os.environ))]
+print("\n".join("report: " + r for r in rows), flush=True)
+'''
+
+
+def first_task_check():
+    spec = importlib.util.spec_from_file_location("first_task_check", HERE / "first-task-check.py")
+    first = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(first)
+    return first
+
+
+class FirstTaskCheckTests(RunnerBase):
+    """first-task-check.py builds each try's environment from the eval's allowlist with its own OPENCODE_CONFIG_CONTENT,
+    runs each try in the eval's sandbox unless --no-sandbox, and stops with exit 2 and one line when the sandbox cannot
+    start; its scoring is unchanged. A fake HOME holds a stand-in secret and a fake CLI data folder a stand-in sign-in,
+    both made by the test. No model calls."""
+
+    def setUp(self):
+        super().setUp()
+        # In the real home folder, as in SandboxTests: the sandbox empties /tmp whatever the test does, so a fake HOME
+        # there would pass without the home-folder mask. The tries' folders, the "home" shape's too, land in the fake
+        # HOME; the logs are in the home folder, as ~/praex-release-check is.
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix=".praex-eval-test-", dir=pathlib.Path.home()))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.home, self.logs = self.root / "home", self.root / "out"
+        self.data = self.home / ".local/share/praex"
+        self.data.mkdir(parents=True)
+        (self.data / "auth.json").write_text("{}")  # a stand-in sign-in made by this test
+        (self.home / "secret.txt").write_text("a stand-in secret\n")
+
+    def fake_bin(self, name, body):
+        """A fake --bin in a folder of its own: the sandbox refuses a binary's folder that holds anything else."""
+        (self.tmp / f"bin-{name}").mkdir(exist_ok=True)
+        return self.fake(f"bin-{name}/{name}", body)
+
+    def report_bin(self):
+        return self.fake_bin("report", FIRST_FAKE.replace("@SECRET@", repr(str(self.home / "secret.txt"))))
+
+    def check(self, bin, *extra):
+        """first-task-check.py in a child process whose own environment holds the stand-in secrets, as a launching
+        shell would."""
+        env = dict(SECRETS, PATH=os.environ.get("PATH") or "/usr/bin:/bin", HOME=str(self.home), LANG="C.UTF-8")
+        return subprocess.run([sys.executable, "-I", str(HERE / "first-task-check.py"), "--bin", str(bin), "--tries", "1",
+                               "--out", str(self.logs), *extra], env=env, capture_output=True, text=True, timeout=180,
+                              stdin=subprocess.DEVNULL)
+
+    def reports(self):
+        """results.json, and per shape what the fake saw: ({key: value}, {environment names})."""
+        results = json.loads((self.logs / "results.json").read_text())
+        seen = {}
+        for r in results["results"]:
+            rows = [x[len("report: "):] for x in pathlib.Path(r["log"]).read_text().splitlines() if x.startswith("report: ")]
+            seen[r["shape"]] = ({k: v for k, v in (x.split("=", 1) for x in rows if not x.startswith("env_name="))},
+                                {x.split("=", 1)[1] for x in rows if x.startswith("env_name=")})
+        return results, seen
+
+    def main_code(self, *argv, **patches):
+        """first-task-check.py's main() in this process, HOME the fake one: (exit code, stderr). patches: eval.py names."""
+        from unittest import mock
+        err = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for name, value in dict(patches, DEFAULT_DATA=self.data).items():
+                stack.enter_context(mock.patch.object(self.runner, name, value))
+            stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(self.home)}))
+            stack.enter_context(mock.patch.object(sys, "argv", ["first-task-check.py", *map(str, argv)]))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            try:
+                first_task_check().main()
+            except SystemExit as e:
+                return e.code, err.getvalue()
+        return None, err.getvalue()
+
+    @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
+    def test_first_task_check_passes_only_allowlisted_env(self):
+        first = first_task_check()
+        for extra in ((), ("--no-sandbox",)):
+            with self.subTest(args=extra):
+                p = self.check(self.report_bin(), "--only", "spaces", *extra)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                _, seen = self.reports()
+                report, names = seen["spaces"]
+                self.assertFalse(names & set(SECRETS), names & set(SECRETS))  # the launching shell's stand-ins
+                pwd = set() if extra else {"PWD"}  # bwrap sets PWD to its --chdir folder, the try's own
+                self.assertEqual(names, {"PATH", "HOME", "LANG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_CLAUDE_CODE", *pwd})
+                self.assertEqual(json.loads(report["config"]), {"permission": first.PERMISSION})
+                self.assertNotIn("not-real", p.stdout + p.stderr)
+
+    @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
+    def test_first_task_check_runs_inside_the_sandbox(self):
+        """Every shape, the "home" shape (its folder directly in the home folder) and --wrong-path included: the try's
+        folder is bound read-write at its own path, so the fix reaches it and the check after the try passes, while a
+        file in HOME outside the binds cannot be read."""
+        first = first_task_check()
+        p = self.check(self.report_bin(), "--wrong-path")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        results, seen = self.reports()
+        self.assertEqual(sorted(seen), sorted(first.SHAPES))
+        self.assertEqual(results["passed"], len(first.SHAPES), [r for r in results["results"] if not r["passed"]])
+        for r in results["results"]:
+            with self.subTest(shape=r["shape"]):
+                report, _ = seen[r["shape"]]
+                self.assertEqual(report["home_secret"], "unreadable")
+                self.assertEqual(ast.literal_eval(report["cwd"]), r["folder"])
+                self.assertFalse(pathlib.Path(r["folder"]).exists())  # a passing try's folder is removed, as before
+        home = next(r for r in results["results"] if r["shape"] == "home")
+        self.assertEqual(home["folder"], str(self.home / "calcdemo-release-check-t1"))
+        argv = ast.literal_eval(seen["home"][0]["argv"])
+        self.assertEqual(argv[1:3], ["run", f"{first.PROMPT} The code is in {self.home}/calcdemo/release/check/t1/calc.py."])
+        self.assertIn("sandbox: on", p.stdout)
+
+    def test_no_sandbox_keeps_todays_path(self):
+        """--no-sandbox: praex runs directly, with the argv, the folder and the scoring of today; only the environment
+        is the allowlist. The same fake now reads the file in HOME: the control for the test above."""
+        first = first_task_check()
+        bin = self.report_bin()
+        p = self.check(bin, "--no-sandbox", "--only", "home", "--wrong-path")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        results, seen = self.reports()
+        report, _ = seen["home"]
+        folder = str(self.home / "calcdemo-release-check-t1")
+        self.assertEqual(report["home_secret"], "readable")
+        self.assertEqual(ast.literal_eval(report["argv"]),
+                         [str(bin), "run", f"{first.PROMPT} The code is in {self.home}/calcdemo/release/check/t1/calc.py.",
+                          "--model", "praex-cloud/velox-ii-baked", "--dir", folder, "--format", "json"])
+        self.assertEqual(ast.literal_eval(report["cwd"]), folder)
+        self.assertEqual((results["passed"], results["total"]), (1, 1))
+        self.assertFalse(pathlib.Path(folder).exists())
+        self.assertIn("sandbox: OFF", p.stdout)
+
+    @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
+    def test_a_sandbox_that_cannot_start_stops_the_check_with_exit_2(self):
+        """Fail closed, as eval.py: a missing bwrap, or one that cannot start, stops the check with exit 2 and one line
+        before any try (no try folder, no results.json)."""
+        marker = self.root / "ran"
+        broken = self.root / "bin-bwrap" / "bwrap"  # in the home folder: pasta's SELinux policy refuses programs in /tmp
+        broken.parent.mkdir()
+        broken.write_text("#!/bin/sh\necho 'bwrap: No permissions to create a new namespace' >&2\nexit 1\n")
+        broken.chmod(0o755)
+        bin = self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n')
+        for bwrap in (str(broken), "praex-eval-no-such-bwrap"):
+            with self.subTest(bwrap=bwrap):
+                code, err = self.main_code("--bin", bin, "--only", "spaces", "--tries", "1", "--out", self.logs, BWRAP=bwrap)
+                self.assertEqual(code, 2, err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+                if bwrap == str(broken):
+                    self.assertEqual(err.strip(), "sandbox: the sandbox could not start: bwrap: No permissions to create a new namespace")
+                else:
+                    self.assertIn("--no-sandbox", err)
+                self.assertFalse(marker.exists())
+                self.assertFalse((self.home / "praex-release-check").exists())
+                self.assertFalse((self.logs / "results.json").exists())
+
+    @unittest.skipIf(SANDBOX_SKIP, SANDBOX_SKIP or "")
+    def test_a_sandbox_error_while_a_try_is_prepared_stops_with_exit_2(self):
+        """As eval.py: the host's addresses cannot be read for a try (the probe before it went fine), so the check stops
+        with exit 2 and one line; that try never starts and no results.json is written."""
+        marker = self.root / "ran"
+        real, calls = self.runner.host_blocks, []
+
+        def blocks(ip):
+            calls.append(ip)
+            if len(calls) > 1:  # the probe reads them first
+                raise self.runner.SandboxError("could not list this host's addresses: a stand-in failure")
+            return real(ip)
+
+        bin = self.fake_bin("marker", f'#!/bin/sh\ntouch "{marker}"\n')
+        code, err = self.main_code("--bin", bin, "--only", "spaces", "--tries", "2", "--out", self.logs, host_blocks=blocks)
+        self.assertEqual(code, 2, err)
+        self.assertEqual(err.strip(), "sandbox: could not list this host's addresses: a stand-in failure")
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.logs / "results.json").exists())
 
 
 if __name__ == "__main__":
