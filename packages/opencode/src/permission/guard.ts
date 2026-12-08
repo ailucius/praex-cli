@@ -33,9 +33,9 @@ export type GuardContext = {
   // 4 Dec: a Python virtual environment is active (the CLI was started in one, or the command activates one):
   // `pip install` then lands in it and is ordinary work
   venv?: boolean
-  // Praex's own user config folders (the global config folder and the one OPENCODE_CONFIG_DIR names). They load
-  // plugins, tools, agents and commands for every project without a trust prompt, so a write inside one asks, inside
-  // the project or not.
+  // Praex's own user config folders (the global config folder and the one OPENCODE_CONFIG_DIR names) and the config file
+  // OPENCODE_CONFIG names (see userConfigPaths). They load plugins, tools, agents and commands for every project
+  // without a trust prompt, so a write inside one, or to the file, asks, inside the project or not.
   config?: readonly string[]
   // The folder the plan agent writes its plan to in a project without git (<data>/plans, see session.ts plan()). A
   // plan there, <plans>/<name>.md and nothing deeper, is ordinary work although it is outside the project.
@@ -56,7 +56,8 @@ const inScratch = (target: string, ctx: GuardContext) =>
 const isPlan = (target: string, ctx: GuardContext) =>
   ctx.plans !== undefined && path.extname(target) === ".md" && path.relative(ctx.plans, path.dirname(target)) === ""
 
-// Inside one of Praex's own user config folders, or the folder itself. Case is ignored, as in the list below.
+// Inside one of Praex's own user config folders, or the folder or config file itself. Case is ignored, as in the list
+// below.
 const inConfig = (target: string, ctx: GuardContext) =>
   (ctx.config ?? []).some((dir) => inside(target.toLowerCase(), dir.toLowerCase()))
 
@@ -845,11 +846,14 @@ function checkCodeWrites(targets: readonly Word[], ctx: GuardContext): string | 
 const INSTALL_VALUES = ["-m", "-o", "-g", "--mode", "--owner", "--group"]
 
 // The files a command plainly writes: tee's files, the destination of cp, mv, ln and install, the files of sed -i
-// and perl -i. Other commands write nothing here.
+// and perl -i, what curl and wget save (see downloaded) and the folders tar and unzip extract into (see extracted).
+// Other commands write nothing here.
 function writtenFiles(words: Command): Word[] {
   const head = name(words[0])
   const args = words.slice(1)
   if (head === "tee") return operands(args)
+  if (DOWNLOADERS.has(head)) return downloaded(head, args)
+  if (head === "tar" || head === "unzip") return extracted(head, args)
   if (head === "cp" || head === "mv" || head === "ln" || head === "install") {
     let folder: Word | undefined
     const list: Word[] = []
@@ -930,6 +934,163 @@ function writtenFiles(words: Command): Word[] {
     return inPlace ? files : []
   }
   return []
+}
+
+// A command's options that take a value: short letters, and long options that take the next word ("--name value").
+type Takes = { short: string; long: readonly string[] }
+// Enough of the options of curl, wget, tar and unzip that take a value that their values are not read as URLs,
+// destinations or options. An option missing here reads as one without a value.
+const TAKES: Record<string, Takes> = {
+  curl: {
+    short: "AbcCdDeEFHKmoPQrtTuUwxXyYz",
+    long: (
+      "--header --data --data-raw --data-binary --data-urlencode --json --form --form-string --request --user " +
+      "--user-agent --referer --cookie --cookie-jar --config --max-time --connect-timeout --retry --retry-delay " +
+      "--retry-max-time --proxy --proxy-user --cert --key --cacert --write-out --range --upload-file --continue-at " +
+      "--dump-header --limit-rate --max-redirs --max-filesize --resolve --connect-to --interface --oauth2-bearer " +
+      "--trace --trace-ascii --stderr --unix-socket --url --url-query --output --output-dir"
+    ).split(" "),
+  },
+  wget: {
+    short: "aABDeiIlnoOPQRtTUwX",
+    long: (
+      "--output-document --directory-prefix --output-file --append-output --input-file --base --execute --tries " +
+      "--timeout --wait --level --accept --reject --domains --quota --user-agent --header --user --password " +
+      "--http-user --http-password --post-data --post-file --body-data --body-file --method --referer " +
+      "--load-cookies --save-cookies --ca-certificate --certificate --private-key --limit-rate --connect-timeout " +
+      "--read-timeout --cut-dirs --config --max-redirect"
+    ).split(" "),
+  },
+  tar: {
+    short: "bCfFgHIKLNTVX",
+    long: (
+      "--file --directory --exclude --exclude-from --files-from --transform --xform --strip-components --owner " +
+      "--group --mode --mtime --newer --use-compress-program --to-command --label --format --listed-incremental " +
+      "--blocking-factor"
+    ).split(" "),
+  },
+  unzip: { short: "dP", long: [] },
+}
+
+// Reads options as getopt does, anywhere among the words. A short letter that takes a value takes the rest of its
+// cluster, or the next word when it ends the cluster ("-oFILE", "-o FILE", "-sSLo FILE"); a long option takes what
+// follows its "=", or the next word when it takes a value ("--output FILE"). `each` gets every option with its value;
+// the operands are returned. After "--" every word is an operand.
+function getopt(args: readonly Word[], takes: Takes, each: (option: string, value?: Word) => void): Word[] {
+  const rest: Word[] = []
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!
+    const text = word.text
+    if (text === "--") {
+      rest.push(...args.slice(i + 1))
+      break
+    }
+    if (!text.startsWith("-") || text === "-") rest.push(word)
+    else if (text.startsWith("--")) {
+      const equals = text.indexOf("=")
+      if (equals !== -1) each(text.slice(0, equals), { ...word, text: text.slice(equals + 1) })
+      else each(text, takes.long.includes(text) ? args[++i] : undefined)
+    } else
+      for (let k = 1; k < text.length; k++) {
+        const option = `-${text[k]}`
+        if (!takes.short.includes(text[k]!)) {
+          each(option)
+          continue
+        }
+        each(option, k + 1 < text.length ? { ...word, text: text.slice(k + 1) } : args[++i])
+        break
+      }
+  }
+  return rest
+}
+
+// The name a file gets inside a destination folder when nothing here tells it: what tar and unzip extract, what a URL
+// built from a variable or the server (curl -J) names. "*" is no name in CODE_FILES, so such a write asks for the
+// folder it lands in (a .git, a config folder) and never for a file name it may not have.
+const UNNAMED: Word = { text: "*", dynamic: false }
+
+// A file in a folder, or in the cwd when there is none. It is not known when either is built from a variable.
+function within(folder: Word | undefined, file: Word): Word {
+  return folder ? { text: path.join(folder.text, file.text), dynamic: folder.dynamic || file.dynamic } : file
+}
+
+// The file name a URL gives a download: the last segment of its path, without query or fragment (curl drops them; wget
+// keeps the query in the name, so dropping it can only ask more), with its %XX escapes decoded, as GNU Wget 1 saves it
+// (curl and Wget2 keep them, and a name with escapes matches nothing in CODE_FILES). Undefined when it is not known: a
+// URL built from a variable, one without a path, a path that ends in "/" or in "." or "..".
+function urlName(url: Word): string | undefined {
+  if (url.dynamic) return
+  const rest = url.text.split(/[?#]/)[0]!.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+  const slash = rest.lastIndexOf("/")
+  if (slash === -1) return
+  const raw = rest.slice(slash + 1)
+  let name = raw
+  try {
+    name = decodeURIComponent(raw)
+  } catch {}
+  // an escaped "/" stays escaped in the saved name
+  if (/[\\/]/.test(name)) name = raw
+  return ["", ".", ".."].includes(name) ? undefined : name
+}
+
+// The files curl and wget save. curl saves only with -o FILE, or with -O under the names of its URLs, and both go into
+// its --output-dir when one is given. wget saves the file each URL names into its -P folder (the cwd by default),
+// unless -O names one file for all of them. "-" is the standard output. Under URL names, an UNNAMED file stands for
+// the names not known here (a URL built from a variable, a name the server picks): in the folder given, or in the cwd
+// when a URL's name is not known.
+function downloaded(head: string, args: Command): Word[] {
+  const curl = head === "curl"
+  const [fileOptions, folderOptions] = curl
+    ? [["-o", "--output"], ["--output-dir"]]
+    : [
+        ["-O", "--output-document"],
+        ["-P", "--directory-prefix"],
+      ]
+  const files: Word[] = []
+  let folder: Word | undefined
+  // files are saved under the names of the URLs: by wget unless -O names one file, by curl with -O
+  let named = !curl
+  // URLs given by option (curl --url URL)
+  const given: Word[] = []
+  const urls = getopt(args, TAKES[head]!, (option, value) => {
+    if (fileOptions.includes(option)) {
+      if (!curl) named = false
+      if (value && value.text !== "-") files.push(value)
+    } else if (folderOptions.includes(option)) folder = value
+    else if (curl && ["-O", "--remote-name", "--remote-name-all"].includes(option)) named = true
+    else if (curl && option === "--url" && value) given.push(value)
+  })
+  const known = [...given, ...urls].map(urlName)
+  const names = named
+    ? [
+        ...known.flatMap((text) => (text === undefined ? [] : [{ text, dynamic: false }])),
+        ...(folder || known.includes(undefined) ? [UNNAMED] : []),
+      ]
+    : []
+  // wget's -O file is not put in its -P folder
+  return [...(curl ? files.map((file) => within(folder, file)) : files), ...names.map((file) => within(folder, file))]
+}
+
+// The folders tar and unzip extract into, each judged as a write of an UNNAMED file directly inside it: tar's -C
+// folders in extract mode (-x, --extract, --get; the other modes write nothing there), unzip's -d folder.
+function extracted(head: string, args: Command): Word[] {
+  const tar = head === "tar"
+  const folders: Word[] = []
+  let extract = !tar
+  const each = (option: string, value?: Word) => {
+    if ((tar ? option === "-C" || option === "--directory" : option === "-d") && value) folders.push(value)
+    else if (tar && ["-x", "--extract", "--get"].includes(option)) extract = true
+  }
+  let rest = args
+  // tar's old style ("tar xzf a.tgz"): a first word without a dash is a bundle of letters, and each letter that takes a
+  // value takes the next word
+  if (tar && args[0] && !args[0].text.startsWith("-")) {
+    let next = 1
+    for (const letter of args[0].text) each(`-${letter}`, TAKES.tar!.short.includes(letter) ? args[next++] : undefined)
+    rest = args.slice(next)
+  }
+  getopt(rest, TAKES[head]!, each)
+  return extract ? folders.map((folder) => within(folder, UNNAMED)) : []
 }
 
 const SEPARATOR = path.sep === "\\" ? /[\\/]/ : "/"
@@ -1551,6 +1712,13 @@ export function check(
   return
 }
 
+// Praex's own user config locations, for GuardContext.config: the global config folder, the folder OPENCODE_CONFIG_DIR
+// names and the file OPENCODE_CONFIG names, which the config loader reads for every project (config/config.ts,
+// config/paths.ts). The two from the environment are resolved from the process's folder, as the loader reads them.
+export function userConfigPaths(global: string, dir?: string, file?: string): string[] {
+  return [global, ...[dir, file].flatMap((item) => (item ? [path.resolve(item)] : []))]
+}
+
 // The guard's decision for a permission request, from the "destructive" rules of the session,
 // the config and earlier approvals. Undefined when no such rule exists, the call is not
 // flagged, or a rule allows it.
@@ -1566,9 +1734,8 @@ export const evaluate = Effect.fn("Permission.guard")(function* (
   // the shell tool runs commands in the CLI's own environment: an active virtual environment is where pip installs
   const venv =
     Boolean(process.env.VIRTUAL_ENV) || (Boolean(process.env.CONDA_PREFIX) && process.env.CONDA_DEFAULT_ENV !== "base")
-  // the user-level folders the config loader reads for every project (config/paths.ts); ~/.praex and ~/.opencode
-  // already match the list by name
-  const config = [Global.Path.config, ...(Flag.OPENCODE_CONFIG_DIR ? [path.resolve(Flag.OPENCODE_CONFIG_DIR)] : [])]
+  // ~/.praex and ~/.opencode already match CODE_FILES by name
+  const config = userConfigPaths(Global.Path.config, Flag.OPENCODE_CONFIG_DIR, Flag.OPENCODE_CONFIG)
   const verdict = check(request, {
     cwd: instance.directory,
     roots,

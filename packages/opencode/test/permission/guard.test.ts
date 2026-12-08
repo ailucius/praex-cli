@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { check, checkShellCommand, checkWritePaths, parseShell, scratchDirs } from "../../src/permission/guard"
+import path from "path"
+import {
+  check,
+  checkShellCommand,
+  checkWritePaths,
+  parseShell,
+  scratchDirs,
+  userConfigPaths,
+} from "../../src/permission/guard"
 
 const ctx = { cwd: "/work/proj", roots: ["/work/proj"], home: "/home/dev" }
 const asks = (command: string, context = ctx) => checkShellCommand(command, context)
@@ -1212,6 +1220,183 @@ describe("glob targets", () => {
     expect(asks("rm -rf /tmp/*.log", tmp)).toBeUndefined()
     expect(asks("rm -rf /tmp/*/cache", tmp)).toBeUndefined()
     expect(asks("rm -rf /tmp/*", tmp)).toBe("Deletes a top-level system folder")
+  })
+})
+
+// curl and wget destinations, and the folders tar and unzip extract into, get the check a ">" target gets. A folder is
+// judged as a write of a file directly inside it. Reasons are compared up to their " (", the part that names the file.
+describe("download and extract destinations", () => {
+  const user = { ...ctx, config: ["/home/dev/.config/praex"] }
+  const reason = (command: string, context = ctx) => asks(command, context)?.split(" (")[0]
+  const GIT = reason("echo hi > .git/hooks/pre-commit")
+  const SHELL = reason("echo hi > ~/.bashrc")
+  const CONFIG = reason("echo x > ~/.config/praex/p.js", user)
+  const HOOKS = reason("echo hi > .husky/pre-commit")
+  const PACKAGE = reason("echo x > .npmrc")
+
+  test("the reasons compared against are today's", () => {
+    expect(GIT).toBe("Changes git's own files, which can run commands")
+    expect(SHELL).toBe("Changes a shell start file, which runs in every new terminal")
+    expect(CONFIG).toBe("Changes an agent's own settings, which can run commands or loosen permissions")
+    expect(HOOKS).toBe("Changes git hooks, which run on commit or push")
+    expect(PACKAGE).toBe("Changes package manager settings, which can run code on install")
+  })
+
+  test.each([
+    ["curl -o .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["wget -O ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget -P ~/.config/praex https://example.com/p.js", user, CONFIG],
+    ["tar -xzf a.tgz -C ~/.config/praex", user, CONFIG],
+    ["unzip a.zip -d ~/.config/praex", user, CONFIG],
+  ])("asks: %s", (command, context, wanted) => {
+    expect(reason(command, context)).toBe(wanted!)
+  })
+
+  test.each([
+    "curl -o out.json https://example.com/x",
+    "curl -O https://example.com/x.sh",
+    "tar -xzf a.tgz",
+    "tar -xzf a.tgz -C vendor",
+    "tar -czf out.tgz -C src .",
+    "curl -fsSL https://example.com/x -o file.json",
+  ])("keeps running: %s", (command) => {
+    expect(asks(command)).toBeUndefined()
+    expect(asks(command, user)).toBeUndefined()
+  })
+
+  test.each([
+    // short options bundled, the last one taking the next word
+    ["curl -sSLo .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["wget -qO ~/.bashrc https://example.com/x", ctx, SHELL],
+    ["tar xzf a.tgz -C ~/.config/praex", user, CONFIG],
+    // old style: each letter that takes a value takes the next word, in order
+    ["tar xzfC a.tgz ~/.config/praex", user, CONFIG],
+    ["tar -xvf a.tar -C ~/.config/praex", user, CONFIG],
+    ["unzip -qo a.zip -d ~/.config/praex", user, CONFIG],
+    ["unzip -qd ~/.config/praex a.zip", user, CONFIG],
+    // the value attached to its option
+    ["curl -o.git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["curl --output=.git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["curl --output .git/hooks/pre-commit https://example.com/x", ctx, GIT],
+    ["wget -O/home/dev/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget --output-document=/home/dev/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget --output-document /home/dev/.bashrc https://example.com/x", ctx, SHELL],
+    ["wget -P/home/dev/.config/praex https://example.com/p.js", user, CONFIG],
+    ["wget --directory-prefix=/home/dev/.config/praex https://example.com/p.js", user, CONFIG],
+    ["wget --directory-prefix /home/dev/.config/praex https://example.com/p.js", user, CONFIG],
+    ["tar -xzf a.tgz -C/home/dev/.config/praex", user, CONFIG],
+    ["tar -xzf a.tgz --directory=/home/dev/.config/praex", user, CONFIG],
+    ["tar --extract --file=a.tgz --directory /home/dev/.config/praex", user, CONFIG],
+    ["tar --get -f a.tgz -C ~/.config/praex", user, CONFIG],
+    ["unzip a.zip -d/home/dev/.config/praex", user, CONFIG],
+    // curl's folder: the file -O names in it, and the folder itself where the name is not known
+    ["curl --output-dir ~/.config/praex -O https://example.com/p.js", user, CONFIG],
+    ["curl --output-dir ~/.config/praex -o p.js https://example.com/p.js", user, CONFIG],
+    ["curl --output-dir ~/.config/praex -OJ https://example.com/p.js", user, CONFIG],
+    ['curl --output-dir ~/.config/praex -O "$URL"', user, CONFIG],
+    ["curl --output-dir ~/.config/praex --remote-name-all https://example.com/p.js", user, CONFIG],
+    // a folder that runs code, wherever its files come from
+    ["tar -xzf hooks.tgz -C .git/hooks", ctx, GIT],
+    ["unzip hooks.zip -d .husky", ctx, HOOKS],
+    ["wget -P .git/hooks https://example.com/pre-commit", ctx, GIT],
+    // a name known from the URL (the last segment of its path, without query or fragment, escapes decoded)
+    ["curl -O https://example.com/.npmrc", ctx, PACKAGE],
+    ["curl -sSLO https://example.com/files/.npmrc", ctx, PACKAGE],
+    ["curl -O --url https://example.com/.npmrc", ctx, PACKAGE],
+    ["curl --output-dir vendor -O https://example.com/.npmrc", ctx, PACKAGE],
+    ["wget https://example.com/.npmrc", ctx, PACKAGE],
+    ["wget -P ~ https://example.com/.bashrc", ctx, SHELL],
+    ["curl --output-dir ~ -O 'https://example.com/.bashrc?v=1#top'", ctx, SHELL],
+    // GNU Wget 1 saves the name with its escapes decoded
+    ["wget -P ~ https://example.com/%2Ebashrc", ctx, SHELL],
+    // option values are not URLs or destinations
+    [
+      "curl -X POST -H 'Accept: x' -d a=1 -u me:pw -A agent -e https://example.com/r -o .git/config https://example.com/x",
+      ctx,
+      GIT,
+    ],
+  ])("asks: %s", (command, context, wanted) => {
+    expect(reason(command, context)).toBe(wanted!)
+  })
+
+  test.each([
+    // "-" is standard output: nothing is written
+    "curl -o - https://example.com/.npmrc",
+    "curl -o - --output-dir ~/.config/praex https://example.com/p.js",
+    "wget -O - https://example.com/.npmrc",
+    "wget -qO- https://example.com/.npmrc",
+    "wget -O - -P ~/.config/praex https://example.com/p.js",
+    // unzip's -o overwrites, it takes no value
+    "unzip -o a.zip -d vendor",
+    // create mode reads the folder after -C, it writes nothing there
+    "tar -czf out.tgz -C ~/.config/praex .",
+    "tar czf out.tgz -C ~/.config/praex .",
+    "tar --create -f out.tgz --directory=/home/dev/.config/praex .",
+    "tar -tzf a.tgz -C ~/.config/praex",
+    // no -o or -O: curl prints what it downloads
+    "curl --output-dir ~/.config/praex https://example.com/p.js",
+    "curl https://example.com/.npmrc",
+    // option values are not URLs: a header, a referer, a form field with a name that runs code
+    "curl -H 'Referer: https://example.com/.npmrc' -O https://example.com/x.sh",
+    "curl -e https://example.com/.npmrc -O https://example.com/x.sh",
+    "curl --header 'X: https://example.com/.npmrc' -O https://example.com/x.sh",
+    "wget --header 'X: https://example.com/.npmrc' https://example.com/x.sh",
+    "wget -U https://example.com/.npmrc https://example.com/x.sh",
+    // a folder outside the project that runs no code, under a name that runs none, keeps running as "cp" does
+    "tar -xzf a.tgz -C ~",
+    "unzip a.zip -d ~/Downloads",
+    "wget -P ~ https://example.com/x.sh",
+    "curl --output-dir ~ -O https://example.com/x.sh",
+    // a name the URL does not tell is no name: only the folder is judged
+    "wget -P ~ https://example.com/",
+    "curl -OJ --output-dir ~ https://example.com/download",
+    // a folder or file built from a variable is left alone, as a "> $FILE" target is
+    'tar -xzf a.tgz -C "$DEST"',
+    'unzip a.zip -d "$DEST"',
+    'wget -P "$DEST" https://example.com/.npmrc',
+    'curl -o "$OUT" https://example.com/x',
+  ])("keeps running: %s", (command) => {
+    expect(asks(command, user)).toBeUndefined()
+  })
+
+  test("a download without a folder lands in the cwd; a command that saves nothing writes nothing", () => {
+    const inner = {
+      cwd: "/work/proj/.praex/command",
+      roots: ["/work/proj/.praex/command", "/work/proj"],
+      home: "/home/dev",
+    }
+    expect(reason("curl -O https://example.com/x.md", inner)).toBe(CONFIG)
+    expect(reason('curl -O "$URL"', inner)).toBe(CONFIG)
+    expect(reason("wget https://example.com/x.md", inner)).toBe(CONFIG)
+    expect(reason("tar -xzf a.tgz -C .", inner)).toBe(CONFIG)
+    expect(asks("wget --version", inner)).toBeUndefined()
+    expect(asks("curl --help", inner)).toBeUndefined()
+    expect(asks("curl -s https://example.com/x.md", inner)).toBeUndefined()
+  })
+
+  test("the file OPENCODE_CONFIG names is a config location, resolved as the folder OPENCODE_CONFIG_DIR names is", () => {
+    expect(userConfigPaths("/home/dev/.config/praex")).toEqual(["/home/dev/.config/praex"])
+    expect(userConfigPaths("/home/dev/.config/praex", undefined, "/home/dev/cfg/main.json")).toEqual([
+      "/home/dev/.config/praex",
+      "/home/dev/cfg/main.json",
+    ])
+    expect(userConfigPaths("/home/dev/.config/praex", "dir", "cfg/main.json")).toEqual([
+      "/home/dev/.config/praex",
+      path.resolve("dir"),
+      path.resolve("cfg/main.json"),
+    ])
+    expect(userConfigPaths("/home/dev/.config/praex", "", "")).toEqual(["/home/dev/.config/praex"])
+  })
+
+  test("writing the file OPENCODE_CONFIG names asks like a write into a config folder", () => {
+    const named = { ...ctx, config: userConfigPaths("/home/dev/.config/praex", undefined, "/home/dev/cfg/main.json") }
+    expect(reason("echo x > /home/dev/cfg/main.json", named)).toBe(CONFIG)
+    expect(reason("wget -O /home/dev/cfg/main.json https://example.com/x", named)).toBe(CONFIG)
+    expect(reason("curl -o ~/cfg/main.json https://example.com/x", named)).toBe(CONFIG)
+    expect(checkWritePaths(["/home/dev/cfg/main.json"], named)?.split(" (")[0]).toBe(CONFIG)
+    // only that file: the folder it sits in is not a config folder
+    expect(asks("echo x > /home/dev/cfg/other.json", named)).toBeUndefined()
+    expect(asks("wget -O /home/dev/cfg/main.json https://example.com/x")).toBeUndefined()
   })
 })
 
