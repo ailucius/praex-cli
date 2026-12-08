@@ -1393,6 +1393,13 @@ describe("download and extract destinations", () => {
     expect(asks(command, user)).toBeUndefined()
   })
 
+  test("extracting into a folder outside the project that is not a config folder runs, as a write there does", () => {
+    for (const context of [ctx, user]) {
+      expect(asks("echo x > ~/.config/x", context)).toBeUndefined()
+      expect(asks("tar -xf a.tar -C ~/.config", context)).toBe(asks("echo x > ~/.config/x", context))
+    }
+  })
+
   test("a download or an extraction without a folder lands in the cwd; a command that saves nothing writes nothing", () => {
     const inner = {
       cwd: "/work/proj/.praex/command",
