@@ -422,6 +422,8 @@ export const dict = {
 
   "toast.file.loadFailed.title": "Dosya yüklenemedi",
   "toast.file.listFailed.title": "Dosyalar listelenemedi",
+  "toast.file.projectMissing.title": "Proje klasörü bulunamadı",
+  "toast.file.projectMissing.description": "{{path}} klasörü taşındı veya silindi.",
 
   "toast.context.noLineSelection.title": "Satır seçimi yok",
   "toast.context.noLineSelection.description": "Önce bir dosya sekmesinde satır aralığı seçin.",

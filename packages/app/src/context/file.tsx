@@ -24,7 +24,7 @@ import { createFileViewCache } from "./file/view-cache"
 import { useServerSDK } from "./server-sdk"
 import { SessionRouteKey, SessionStateKey } from "@/utils/server-scope"
 import { createFileTreeStore } from "./file/tree-store"
-import { listDirectory } from "./file/list"
+import { listDirectory, listErrorToast } from "./file/list"
 import { invalidateFromWatcher } from "./file/watcher"
 import {
   selectionFromLines,
@@ -80,12 +80,8 @@ export const { use: useFile, provider: FileProvider } = createSimpleContext({
       scope,
       normalizeDir: path.normalizeDir,
       list: (dir) => listDirectory(sdk().client, dir),
-      onError: (message) => {
-        showToast({
-          variant: "error",
-          title: language.t("toast.file.listFailed.title"),
-          description: message,
-        })
+      onError: (error) => {
+        showToast(listErrorToast(error, scope(), language.t))
       },
     })
 

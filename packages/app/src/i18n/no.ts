@@ -420,6 +420,8 @@ export const dict = {
 
   "toast.file.loadFailed.title": "Kunne ikke laste fil",
   "toast.file.listFailed.title": "Kunne ikke liste filer",
+  "toast.file.projectMissing.title": "Prosjektmappen ble ikke funnet",
+  "toast.file.projectMissing.description": "Mappen {{path}} er flyttet eller slettet.",
 
   "toast.context.noLineSelection.title": "Ingen linjevalg",
   "toast.context.noLineSelection.description": "Velg først et linjeområde i en filfane.",

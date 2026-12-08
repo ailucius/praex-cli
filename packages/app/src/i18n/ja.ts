@@ -379,6 +379,8 @@ export const dict = {
   "toast.model.none.description": "このセッションを要約するにはプロバイダーを接続してください",
   "toast.file.loadFailed.title": "ファイルの読み込みに失敗しました",
   "toast.file.listFailed.title": "ファイル一覧の取得に失敗しました",
+  "toast.file.projectMissing.title": "プロジェクトフォルダが見つかりません",
+  "toast.file.projectMissing.description": "{{path}} は移動または削除されました。",
   "toast.context.noLineSelection.title": "行が選択されていません",
   "toast.context.noLineSelection.description": "まずファイルタブで行範囲を選択してください。",
   "toast.session.share.copyFailed.title": "URLのコピーに失敗しました",

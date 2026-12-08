@@ -13,7 +13,7 @@ type TreeStoreOptions = {
   scope: () => string
   normalizeDir: (input: string) => string
   list: (input: string) => Promise<FileNode[]>
-  onError: (message: string) => void
+  onError: (error: Error) => void
 }
 
 export function createFileTreeStore(options: TreeStoreOptions) {
@@ -25,7 +25,8 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     dir: { "": { expanded: true } },
   })
 
-  const inflight = new Map<string, Promise<void>>()
+  // A listing in flight per dir, and whether only forced refreshes wait on it.
+  const inflight = new Map<string, { promise: Promise<void>; listing: { force: boolean } }>()
 
   const reset = () => {
     inflight.clear()
@@ -47,12 +48,17 @@ export function createFileTreeStore(options: TreeStoreOptions) {
     if (!opts?.force && current?.loaded) return Promise.resolve()
 
     const pending = inflight.get(dir)
-    if (pending) return pending
+    if (pending) {
+      // A listing the user starts that joins a forced refresh makes the shared result report its failure.
+      if (!opts?.force) pending.listing.force = false
+      return pending.promise
+    }
 
     // The error this dir's last listing ended with (none after a success). The same error again is not news
     // for a forced refresh: the watcher refreshes a missing project root on every top-level unlink. A listing
-    // the user starts (no force) always shows its failure.
+    // the user starts (no force) always shows its failure, also when it joined a forced refresh in flight.
     const failed = current?.error
+    const listing = { force: opts?.force === true }
 
     setTree(
       "dir",
@@ -112,23 +118,24 @@ export function createFileTreeStore(options: TreeStoreOptions) {
           }),
         )
       })
-      .catch((e) => {
+      .catch((e: unknown) => {
         if (options.scope() !== directory) return
+        const error = e instanceof Error ? e : new Error(String(e))
         setTree(
           "dir",
           dir,
           produce((draft) => {
             draft.loading = false
-            draft.error = e.message
+            draft.error = error.message
           }),
         )
-        if (!(opts?.force && e.message === failed)) options.onError(e.message)
+        if (!(listing.force && error.message === failed)) options.onError(error)
       })
       .finally(() => {
         inflight.delete(dir)
       })
 
-    inflight.set(dir, promise)
+    inflight.set(dir, { promise, listing })
     return promise
   }
 

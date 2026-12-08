@@ -417,6 +417,8 @@ export const dict = {
 
   "toast.file.loadFailed.title": "ไม่สามารถโหลดไฟล์",
   "toast.file.listFailed.title": "ไม่สามารถแสดงรายการไฟล์",
+  "toast.file.projectMissing.title": "ไม่พบโฟลเดอร์โปรเจกต์",
+  "toast.file.projectMissing.description": "โฟลเดอร์ {{path}} ถูกย้ายหรือถูกลบแล้ว",
 
   "toast.context.noLineSelection.title": "ไม่มีการเลือกบรรทัด",
   "toast.context.noLineSelection.description": "เลือกช่วงบรรทัดในแท็บไฟล์ก่อน",

@@ -30,4 +30,18 @@ describe("i18n parity", () => {
       }
     }
   })
+
+  test("every locale names a missing project folder and keeps its path", () => {
+    expect(en["toast.file.projectMissing.title"]).toBe("Project folder not found")
+    expect(en["toast.file.projectMissing.description"]).toBe("{{path}} was moved or deleted.")
+    for (const locale of locales) {
+      const title = locale["toast.file.projectMissing.title"]
+      const description = locale["toast.file.projectMissing.description"]
+      expect(title).toBeDefined()
+      expect(title).not.toBe(en["toast.file.projectMissing.title"])
+      expect(description).not.toBe(en["toast.file.projectMissing.description"])
+      expect(description.match(/\{\{\s*\w+\s*\}\}/g)).toEqual(["{{path}}"])
+      expect(title + description).not.toMatch(/[\u2013\u2014]/)
+    }
+  })
 })

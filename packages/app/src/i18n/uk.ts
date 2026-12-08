@@ -438,6 +438,8 @@ export const dict = {
 
   "toast.file.loadFailed.title": "Не вдалося завантажити файл",
   "toast.file.listFailed.title": "Не вдалося отримати список файлів",
+  "toast.file.projectMissing.title": "Папку проєкту не знайдено",
+  "toast.file.projectMissing.description": "Папку {{path}} було переміщено або видалено.",
 
   "toast.context.noLineSelection.title": "Не вибрано рядків",
   "toast.context.noLineSelection.description": "Спочатку виберіть діапазон рядків у вкладці файлу.",

@@ -419,6 +419,8 @@ export const dict = {
 
   "toast.file.loadFailed.title": "Neuspjelo učitavanje datoteke",
   "toast.file.listFailed.title": "Neuspješno listanje datoteka",
+  "toast.file.projectMissing.title": "Folder projekta nije pronađen",
+  "toast.file.projectMissing.description": "Folder {{path}} je premješten ili obrisan.",
 
   "toast.context.noLineSelection.title": "Nema odabranih linija",
   "toast.context.noLineSelection.description": "Prvo odaberi raspon linija u kartici datoteke.",
