@@ -1131,6 +1131,7 @@ describe("glob targets", () => {
   const OUTSIDE = "Deletes files outside the project folder"
   const UNKNOWN = "Deletes a relative path after a cd to a folder that is not known here"
   const GIT = "Deletes a git repository's history (.git)"
+  const CHANGE = "Changes permissions of the project folder or a folder above it, recursively"
 
   test.each([
     "rm -rf */node_modules",
@@ -1152,6 +1153,8 @@ describe("glob targets", () => {
     "rm -rf node_modules*",
     // "?" needs one more character: ".git?" does not match .git
     "rm -rf .git?",
+    "rm -rf ./src/./*/",
+    "rm -rf src//*.ts",
   ])("keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
   })
@@ -1187,6 +1190,19 @@ describe("glob targets", () => {
     // a ".." after a glob climbs out of the entry
     ["rm -rf src/*/../..", PROJECT],
     ["chmod -R 755 ~/*", "Changes permissions of your home folder or a folder above it, recursively"],
+    // an empty or "." segment names the same folder, and "entry/.." the folder the entry is in
+    ["rm -rf *//*", PROJECT],
+    ["rm -rf */./*", PROJECT],
+    ["rm -rf ./*//./*", PROJECT],
+    ["rm -rf */*/../*", PROJECT],
+    ["rm -rf */src/../*", PROJECT],
+    ["rm -rf */*.d/../*", PROJECT],
+    ["chmod -R 000 */.", CHANGE],
+    ["chmod -R 000 */./", CHANGE],
+    ["chmod -R 000 */*/..", CHANGE],
+    // "**" can be no folder and ".*" can be "..": a ".." after them stays
+    ["rm -rf src/**/..", PROJECT],
+    ["rm -rf .*/..", "Deletes the root of the file system"],
   ])("asks: %s", (command, reason) => {
     expect(asks(command)).toBe(reason)
   })

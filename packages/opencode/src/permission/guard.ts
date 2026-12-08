@@ -953,18 +953,33 @@ const HIDDEN = new RegExp(String.raw`^\.(?:[*?]|${BRACKET})+$`)
 function targetPath(raw: string, ctx: GuardContext): { path: string; contents: boolean } | undefined {
   if (/^~([+-]\d*|\d+)(\/|$)/.test(raw)) return
   if (ctx.unknownCwd && !path.isAbsolute(raw) && !raw.startsWith("~")) return
-  const parts = expandHome(raw, ctx.home).split(SEPARATOR)
-  // up to the last segment with a name: "build/*/" ends in "*"
+  const text = expandHome(raw, ctx.home)
+  // the first segment of an absolute path is its root ("" or a drive), which stays
+  const rooted = path.isAbsolute(text)
+  // The segments, tidied first, so no spelling hides the last one: after the first, an empty or "." segment names
+  // the folder it is in ("*//*", "*/./*" are "*/*"), and "entry/.." the folder the entry is in ("*/*/../*" is "*/*").
+  // "**" can be no folder and a hidden-names segment can be "..", so a ".." after them stays ("src/**/..").
+  const parts: string[] = []
+  for (const [i, part] of text.split(SEPARATOR).entries()) {
+    if (i > 0 && (part === "" || part === ".")) continue
+    const top = parts.at(-1)
+    const entry =
+      top !== undefined &&
+      !["", ".", ".."].includes(top) &&
+      !/^\*\*+$/.test(top) &&
+      !HIDDEN.test(top) &&
+      !(rooted && parts.length === 1)
+    if (part === ".." && entry) parts.pop()
+    else parts.push(part)
+  }
   let end = parts.length
-  while (end > 1 && parts[end - 1] === "") end--
-  const last = end
-  if (HIDDEN.test(parts[end - 1]!)) end--
+  if (end > 0 && HIDDEN.test(parts[end - 1]!)) end--
   while (end > 0 && WILD.test(parts[end - 1]!)) end--
-  const contents = end < last
+  const contents = end < parts.length
   // a name in place of the folder's contents, so the folder is its dirname ("/*" is about "/")
   const kept = contents ? [...parts.slice(0, end), "x"] : parts
   const named = kept.flatMap((part) => (/^\*\*+$/.test(part) ? [] : HIDDEN.test(part) ? [".."] : [part]))
-  const target = path.resolve(ctx.cwd, named.join("/"))
+  const target = path.resolve(ctx.cwd, rooted ? `${named[0]}/${named.slice(1).join("/")}` : named.join("/"))
   return { path: contents ? path.dirname(target) : target, contents }
 }
 
