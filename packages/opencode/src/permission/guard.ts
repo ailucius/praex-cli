@@ -2104,6 +2104,20 @@ function symlinks(args: Command, ctx: GuardContext): GuardContext {
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
 // as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
 export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
+  // The reading of $HOME as ~ (see readHome) only ever adds questions. A top-level input that names HOME is judged
+  // twice: as written, with the reading off, and with it on; the plain answer stands, and the other only fills in when
+  // the plain answer is none. So this is never looser than without the reading, whatever way HOME is changed; the
+  // tracking of setters (setsHome) only keeps the reading on where it is safe, to ask less. Nested inputs are judged
+  // once, with the reading their outer input has.
+  if (depth === 0 && !context.homeSet && input.includes("HOME")) {
+    const original = judgeShell(input, { ...context, homeSet: true }, depth, output)
+    const rewritten = judgeShell(input, context, depth, output)
+    return original ? (rewritten ?? original) : rewritten
+  }
+  return judgeShell(input, context, depth, output)
+}
+
+function judgeShell(input: string, context: GuardContext, depth: number, output: boolean): string | undefined {
   let ctx = context
   // the context's folders by their real paths, worked out once per check, on first use (see realContext)
   if (!ctx.real) {

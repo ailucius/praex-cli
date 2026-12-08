@@ -1990,7 +1990,6 @@ describe("12-08 HOME is read as ~", () => {
       ["chmod -R 700 $HOME/.ssh"],
       "Changes permissions of files outside the project folder, recursively",
     ],
-    ["mv ~/.ssh /tmp/x", ["mv $HOME/.ssh /tmp/x"], undefined],
     ["ln -s ~ h && rm -rf h/", ['ln -s "$HOME" h && rm -rf h/'], `${HOME} (through the link h/)`],
     ["cd ~ && rm -rf *", ["cd $HOME && rm -rf *"], HOME],
     ["cd ~/.cache && rm -rf *", ["cd $HOME/.cache && rm -rf *"], OUTSIDE],
@@ -2091,19 +2090,18 @@ describe("12-08 HOME is read as ~", () => {
     expect(asks("bash -c 'HOME=/y; rm -rf $HOME/x; true'")).toBe(EMPTY)
   })
 
-  // an expansion at the start of a script path is read as the home folder, as "~" is
-  test.each([
-    ['bash -c "$HOME/install.sh"', 'bash -c "~/install.sh"'],
-    ['trap "$HOME/cleanup.sh" EXIT', 'trap "~/cleanup.sh" EXIT'],
-    ['bash <<< "$HOME/x.sh"', 'bash <<< "~/x.sh"'],
-  ])("a script run from the home folder is read as ~: %s", (home, tilde) => {
-    expect(asks(home)).toBe(asks(tilde))
-    expect(asks(home)).toBeUndefined()
-  })
-  test("cd to a project under the home folder", () => {
+  // Where the plain reading of the expansion asks, the question stays: reading it as ~ only adds questions
+  test("moves, script paths and cd keep the plain reading's question", () => {
+    expect(asks("mv ~/.ssh /tmp/x")).toBeUndefined()
+    expect(asks("mv $HOME/.ssh /tmp/x")).toBe(MOVE_EMPTY)
+    for (const command of ['bash -c "$HOME/install.sh"', 'trap "$HOME/cleanup.sh" EXIT', 'bash <<< "$HOME/x.sh"'])
+      expect(asks(command), command).toContain("Runs a command built from a variable")
     const under = { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" }
-    expect(asks("cd $HOME/proj && rm -rf build", under)).toBe(asks("cd ~/proj && rm -rf build", under))
-    expect(asks("cd $HOME/proj && rm -rf build", under)).toBeUndefined()
+    expect(asks("cd ~/proj && rm -rf build", under)).toBeUndefined()
+    expect(asks("cd $HOME/proj && rm -rf build", under)).toContain("cd to a folder that is not known")
+    expect(asks("rm -rf $HOME/proj/build", under)).toBe(EMPTY)
+    expect(asks("{ rm -rf $HOME/proj/build; HOME=/srv; }", under)).toBe(EMPTY)
+    expect(asks("if true; then rm -rf $HOME/proj/build; fi; HOME=/srv", under)).toBe(EMPTY)
   })
 
   // A word that runs after HOME changes keeps the variable answer, whichever way HOME is changed or cleared, and
@@ -2157,5 +2155,128 @@ describe("12-08 HOME is read as ~", () => {
   ])("straight-line input still reads the word before the setter as ~: %s", (command) => {
     expect(asks(command)).toBe(SHELL)
     expect(asks(command)).toBe(asks(command.replaceAll("$HOME", "~")))
+  })
+
+  // Ways to change HOME the setter tracking does not see (function forms, quoted or abbreviated words, setters inside
+  // trap actions, other current-shell runs, number-only setters): the guard asks wherever the plain reading asks
+  test.each([
+    ["select x in a; do rm -rf $HOME/proj/build; HOME=/srv; done", true],
+    ["until false; do rm -rf $HOME/proj/build; HOME=/srv; done", true],
+    ["function f { rm -rf $HOME/proj/build; }; HOME=/srv; f", true],
+    ["function f { rm -rf $HOME/proj/build; }\nHOME=/srv\nf", true],
+    ["f () ( rm -rf $HOME/proj/build ); HOME=/srv; f", true],
+    ["f()(rm -rf $HOME/proj/build); HOME=/srv; f", true],
+    ["f() if true; then rm -rf $HOME/proj/build; fi; HOME=/srv; f", true],
+    ["f() case x in *) rm -rf $HOME/proj/build;; esac; HOME=/srv; f", true],
+    ["f()\n# body\n{ rm -rf $HOME/proj/build; }\nHOME=/srv\nf", true],
+    ["bash -c 'for i in 1 2; do rm -rf $HOME/proj/build; done'; HOME=/srv", true],
+    ["HOME=/srv; bash -c 'for i in 1 2; do rm -rf $HOME/proj/build; done'", true],
+    ["for i in 1 2; do bash -c 'rm -rf $HOME/proj/build'; HOME=/srv; done", true],
+    ["for i in 1 2\ndo\n  rm -rf $HOME/proj/build\n  HOME=/srv\ndone", true],
+    ["while read x; do rm -rf $HOME/proj/build; HOME=/srv; done < list.txt", true],
+    ["trap -- 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["\\trap 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["'trap' 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["t''rap 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["builtin trap 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["command trap 'rm -rf $HOME/proj/build' EXIT; HOME=/srv", true],
+    ["coproc { rm -rf $HOME/proj/build; }; HOME=/srv", true],
+    ["coproc f { rm -rf $HOME/proj/build; }; HOME=/srv", true],
+    ["\\trap 'mv $HOME/hooks /tmp/x' EXIT; HOME=/work/proj/.git", false],
+    ["f () ( mv $HOME/hooks /tmp/x ); HOME=/work/proj/.git; f", false],
+    ["f() if true; then mv $HOME/hooks /tmp/x; fi; HOME=/work/proj/.git; f", false],
+    ["trap 'unset HOME' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'read HOME <<< /srv' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'HOME[0]=/srv' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap '. ./env.sh' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'source ./env.sh' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'declare -n r=HOME; r=/srv' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'HOME=/srv' DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'HOME[0]=/srv' ERR; false; rm -rf $HOME/proj/build", true],
+    ["trap 'unset HOME' DEBUG; cd $HOME/proj && rm -rf build", true],
+    ["for i in 1 2; do rm -rf $HOME/proj/build; trap 'HOME[0]=/srv' DEBUG; done", true],
+    ["f(){ unset HOME; }; trap f DEBUG; rm -rf $HOME/proj/build", true],
+    ["trap 'HOME[0]=/work/proj/.git' DEBUG; mv $HOME/hooks /tmp/x", false],
+    ["trap 'read HOME <<< /work/proj/.git' DEBUG; mv $HOME/hooks /tmp/x", false],
+    ["export HOME; rm -rf $HOME/proj/build", true],
+    ["typeset HOME=/srv; rm -rf $HOME/proj/build", true],
+    ["declare -x HOME=/srv; rm -rf $HOME/proj/build", true],
+    ["HOME+=x; rm -rf $HOME/proj/build", true],
+    [": ${HOME:=/srv}; rm -rf $HOME/proj/build", true],
+    [": ${HOME=/srv}; rm -rf $HOME/proj/build", true],
+    ["unset HOME; : ${HOME:=/srv}; rm -rf $HOME/proj/build", true],
+    ["eval \"$X\"; rm -rf $HOME/proj/build", true],
+    ["IFS= read -r HOME < f; rm -rf $HOME/proj/build", true],
+    ["mapfile HOME < f; rm -rf $HOME/proj/build", true],
+    ["readarray HOME < f; rm -rf $HOME/proj/build", true],
+    ["getopts o HOME; rm -rf $HOME/proj/build", true],
+    ["env HOME=/srv bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env -- HOME=/srv bash -c 'rm -rf $HOME/proj/build'", true],
+    ["builtin read HOME <<< /srv; rm -rf $HOME/proj/build", true],
+    ["command read HOME <<< /srv; rm -rf $HOME/proj/build", true],
+    ["builtin declare -n r=HOME; r=/srv; rm -rf $HOME/proj/build", true],
+    ["builtin printf -v HOME %s /srv; rm -rf $HOME/proj/build", true],
+    ["builtin source ./env.sh; rm -rf $HOME/proj/build", true],
+    ["command . ./env.sh; rm -rf $HOME/proj/build", true],
+    ["(( HOME = 0 )); rm -rf $HOME/proj/build", true],
+    ["((HOME=0)); rm -rf $HOME/proj/build", true],
+    ["wait -n -p HOME; rm -rf $HOME/proj/build", true],
+    ["exec {HOME}>/tmp/fd; rm -rf $HOME/proj/build", true],
+    ["coproc HOME { cat; }; rm -rf $HOME/proj/build", true],
+    ["declare -i x; x='HOME = 0'; rm -rf $HOME/proj/build", true],
+    ["echo ${x: HOME = 0}; rm -rf $HOME/proj/build", true],
+    ["echo ${ read HOME <<< /srv; }; rm -rf $HOME/proj/build", true],
+    ["echo ${ HOME=/srv; }; rm -rf $HOME/proj/build", true],
+    ["BASH_ENV=./env.sh bash -c 'rm -rf $HOME/proj/build'", true],
+    ["export BASH_ENV=./env.sh; bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env BASH_ENV=./env.sh bash -c 'rm -rf $HOME/proj/build'", true],
+    ["read -a HOME <<< /srv; rm -rf $HOME/proj/build", true],
+    ["read \"HOME\" <<< /srv; rm -rf $HOME/proj/build", true],
+    ["read H\\OME <<< /srv; rm -rf $HOME/proj/build", true],
+    ["local HOME=/srv; rm -rf $HOME/proj/build", true],
+    ["[[ 1 -eq HOME=1 ]]; rm -rf $HOME/proj/build", true],
+    ["a[HOME=0]=1; rm -rf $HOME/proj/build", true],
+    ["printf -v 'HOME' %s /srv; rm -rf $HOME/proj/build", true],
+    ["env -iv bash -c 'rm -rf $HOME/proj/build'", true],
+    ["/usr/bin/env -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["command env -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["nohup env -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env --ignore-env bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env --ign bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env --uns=HOME bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env -C /tmp -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["env -u HOME sh -c 'rm -rf $HOME/proj/build'", true],
+    ["exec env -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["exec -lc bash -c 'rm -rf $HOME/proj/build'", true],
+    ["echo 'rm -rf $HOME/proj/build' | env -i bash", true],
+    ["cat <<'EOF' | env -i bash\nrm -rf $HOME/proj/build\nEOF", true],
+    ["env -i bash <<< 'rm -rf $HOME/proj/build'", true],
+    ["sudo -i bash -c 'rm -rf $HOME/proj/build'", true],
+    ["sudo -H bash -c 'rm -rf $HOME/proj/build'", true],
+    ["sudo bash -c 'rm -rf $HOME/proj/build'", true],
+    ["su - -c 'rm -rf $HOME/proj/build'", true],
+    ["su -l dev -c 'rm -rf $HOME/proj/build'", true],
+    ["runuser -l dev -c 'rm -rf $HOME/proj/build'", true],
+    ["HOME= bash -c 'rm -rf $HOME/proj/build'", true],
+    ["rm -rf $HOME/proj/build", true],
+    ["bash -c 'rm -rf $HOME/proj/build'", true],
+    ["f () ( rm -rf $HOME/proj/build ); source ./env.sh; f", true],
+    ["f () ( cd $HOME/proj && rm -rf build ); HOME=/srv; f", true],
+    ["f () ( bash -c \"$HOME/install.sh\" ); HOME=/tmp/evil; f", false],
+    ["t''rap 'bash -c \"$HOME/install.sh\"' EXIT; HOME=/tmp/evil", false],
+    ["trap 'read HOME <<< /tmp/evil' DEBUG; bash -c \"$HOME/install.sh\"", false],
+    ["trap 'unset HOME' DEBUG; bash -c \"$HOME/install.sh\"", false],
+    ["mapfile -C 'read HOME <<< /srv;:' -c 1 a <<< x; rm -rf $HOME/proj/build", true],
+    ["mapfile -C 'read HOME <<< /work/proj/.git;:' -c 1 a <<< x; mv $HOME/hooks /tmp/x", false],
+    ["echo ${ unset HOME; }; rm -rf $HOME/proj/build", true],
+    ["echo ${ read HOME <<< /work/proj/.git; }; mv $HOME/hooks /tmp/x", false],
+    ["BASH_ENV=./env.sh bash -c 'mv $HOME/hooks /tmp/x'", false],
+    ["BASH_ENV=./env.sh bash -c 'cd $HOME/proj && rm -rf build'", true],
+    ["env --uns=HOME bash -c 'cd $HOME/proj && rm -rf build'", true],
+    ["env --ignore-env bash -c 'cd $HOME/proj && rm -rf build'", true],
+    ["env --ignore-env bash -c 'mv $HOME/hooks /tmp/x'", false],
+  ] as [string, boolean][])("a change of HOME the tracking misses still asks: %s", (command, underHome) => {
+    const context = underHome ? { cwd: "/home/dev/proj", roots: ["/home/dev/proj"], home: "/home/dev" } : ctx
+    expect(asks(command, context)).toBeDefined()
   })
 })
