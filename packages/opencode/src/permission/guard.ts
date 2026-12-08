@@ -1184,10 +1184,10 @@ function urlName(url: Word): string | undefined {
 }
 
 // The other files curl and wget write, each where its option names it (curl's --output-dir is for -o and -O only):
-// curl's headers, cookies, traces and error output, wget's log
+// curl's headers, cookies, traces and error output, wget's log and cookies
 const SIDE_OUTPUTS: Record<string, string[]> = {
   curl: ["-D", "--dump-header", "-c", "--cookie-jar", "--trace", "--trace-ascii", "--stderr"],
-  wget: ["-o", "--output-file", "-a", "--append-output"],
+  wget: ["-o", "--output-file", "-a", "--append-output", "--save-cookies"],
 }
 
 // The files curl and wget save. curl saves only with -o FILE, or with -O under the names of its URLs, and both go into
@@ -1327,13 +1327,69 @@ function targetPath(raw: string, ctx: GuardContext): { path: string; contents: b
   }
 }
 
-// A segment whose only glob is a run of "*" at its end also matches its fixed part alone: ".git*" matches .git, "src*"
-// matches src. The word, then the word with each such segment cut to its fixed part; the check that judges them takes
-// the first reason. A first segment that starts with "~" stays whole: with a glob in it, it is not a home folder.
+// The names a glob segment is also judged as when it can match them: .git, and ".." (bash before 5.2, macOS /bin/bash
+// 3.2 and sh match ".." with ".*." or ".*.*")
+const PROTECTED = [".git", ".."]
+
+// POSIX character classes in a bracket expression, as RegExp class contents
+const CLASSES: Record<string, string> = {
+  alnum: "0-9A-Za-z",
+  alpha: "A-Za-z",
+  blank: " \\t",
+  cntrl: "\\x00-\\x1f\\x7f",
+  digit: "0-9",
+  graph: "!-~",
+  lower: "a-z",
+  print: " -~",
+  punct: "!-\\/:-@\\[-`{-~",
+  space: "\\t-\\r ",
+  upper: "A-Z",
+  word: "\\w",
+  xdigit: "0-9A-Fa-f",
+}
+
+// A glob segment as an anchored RegExp, matched the way the shell matches a name: "*" is any run of characters, "?"
+// one, a bracket expression a class ("!" or "^" first negates it), an unclosed "[" a literal. Undefined for a segment
+// with no glob, and for a class the shell matches nothing with ("[z-a]").
+function globPattern(segment: string): RegExp | undefined {
+  let source = ""
+  let glob = false
+  for (let i = 0; i < segment.length; ) {
+    const char = segment[i]!
+    const bracket = char === "[" ? segment.slice(i).match(new RegExp(`^${BRACKET}`))?.[0] : undefined
+    if (char === "*" || char === "?") source += char === "*" ? "[^/]*" : "[^/]"
+    else if (bracket) {
+      const body = bracket.slice(1, -1)
+      const negated = /^[!^]/.test(body)
+      const members = (negated ? body.slice(1) : body).replace(/\[:([a-z]+):\]|[\\\]\[^]/g, (match, name?: string) =>
+        name === undefined ? `\\${match}` : (CLASSES[name] ?? ""),
+      )
+      source += `[${negated ? "^" : ""}${members}]`
+    } else source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    glob ||= char === "*" || char === "?" || bracket !== undefined
+    i += bracket?.length ?? 1
+  }
+  if (!glob) return
+  try {
+    return new RegExp(`^${source}$`)
+  } catch {
+    return
+  }
+}
+
+// The word, then the spellings of what it can also name; the check that judges them takes the first reason. A segment
+// whose only glob is a run of "*" at its end also matches its fixed part alone: "src*" matches src. A glob segment
+// that can match a PROTECTED name is that name too: ".[g]it", ".gi?" and ".git*" can be .git, ".*./" can be "../". A
+// leading "." is matched only by a "." written first, so only a segment that starts with one can match them ("*it"
+// and "[.]git" cannot). A first segment that starts with "~" stays whole: with a glob in it, it is not a home folder.
 function prefixed(text: string): string[] {
   const parts = text.split(SEPARATOR)
   const cut = parts.map((part, i) => (i === 0 && part.startsWith("~") ? part : part.replace(/^([^*?[]+)\*+$/, "$1")))
-  return cut.some((part, i) => part !== parts[i]) ? [text, cut.join("/")] : [text]
+  const named = PROTECTED.map((name) =>
+    parts.map((part) => (part.startsWith(".") && globPattern(part)?.test(name) ? name : part)),
+  )
+  const spellings = [cut, ...named].filter((list) => list.some((part, i) => part !== parts[i]))
+  return [text, ...new Set(spellings.map((list) => list.join("/")))]
 }
 
 const HISTORY = "Deletes a git repository's history (.git)"

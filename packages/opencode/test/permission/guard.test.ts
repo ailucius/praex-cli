@@ -1235,6 +1235,53 @@ describe("glob targets", () => {
     expect(asks("rm -rf /tmp/*/cache", tmp)).toBeUndefined()
     expect(asks("rm -rf /tmp/*", tmp)).toBe("Deletes a top-level system folder")
   })
+
+  // A glob segment that starts with "." is also judged as each protected name it can match: .git, and ".." (bash
+  // before 5.2, macOS /bin/bash 3.2 and sh match ".." with ".*."). Reasons are compared up to their " (".
+  describe("a glob that can match .git or ..", () => {
+    const reason = (command: string) => asks(command)?.split(" (")[0]
+    const DELETES_GIT = reason("rm -rf .git")
+    const MOVES_GIT = reason("mv .git /tmp/x")
+
+    test("the reasons compared against are today's", () => {
+      expect(DELETES_GIT).toBe("Deletes a git repository's history")
+      expect(MOVES_GIT).toBe("Moves a git repository's history")
+    })
+
+    test.each([
+      ["rm -rf .[g]it", DELETES_GIT],
+      ["rm -rf .?it", DELETES_GIT],
+      ["rm -rf .[a-z]it", DELETES_GIT],
+      ["rm -rf .[!.]it", DELETES_GIT],
+      ["rm -rf ./.[g]it", DELETES_GIT],
+      ["rm -rf .gi?", DELETES_GIT],
+      ["rm -rf .g*", DELETES_GIT],
+      ["rm -rf .gi*", DELETES_GIT],
+      ["mv .[g]it /tmp/x", MOVES_GIT],
+      // ".*." and ".*.*" can match ".." in older shells
+      ["rm -rf .*./*", PROJECT],
+      ["rm -rf .*.*/*", PROJECT],
+    ])("asks: %s", (command, wanted) => {
+      expect(reason(command)).toBe(wanted!)
+    })
+
+    test.each([
+      // no spelling of .git or ..: a literal after the glob, a name of another length, a lone "." in front
+      "rm -rf .[e]slintcache",
+      "rm -rf .g?thub/workflows/old.yml",
+      "rm -rf src*",
+      "rm -rf .eslintcache*",
+      "rm -rf .git?",
+      // a leading "." is matched only by a "." written first
+      "rm -rf src/[.]git",
+      "rm -rf src/*it",
+      "rm -rf src/?git",
+      // an unclosed "[" is a literal
+      "rm -rf src/.[git",
+    ])("keeps running: %s", (command) => {
+      expect(asks(command)).toBeUndefined()
+    })
+  })
 })
 
 // curl and wget destinations, and the folders tar and unzip extract into, get the check a ">" target gets. A folder is
@@ -1273,6 +1320,7 @@ describe("download and extract destinations", () => {
     "tar -xzf a.tgz -C vendor",
     "tar -czf out.tgz -C src .",
     "curl -fsSL https://example.com/x -o file.json",
+    "wget --save-cookies cookies.txt https://example.com",
   ])("keeps running: %s", (command) => {
     expect(asks(command)).toBeUndefined()
     expect(asks(command, user)).toBeUndefined()
@@ -1329,7 +1377,8 @@ describe("download and extract destinations", () => {
       ctx,
       GIT,
     ],
-    // the other files they write: wget's log, curl's headers, cookies, traces and error output
+    // the other files they write: wget's log and cookies, curl's headers, cookies, traces and error output
+    ["wget --save-cookies ~/.bashrc https://example.com", ctx, SHELL],
     ["wget -o ~/.bashrc https://example.com/x", ctx, SHELL],
     ["wget -qo ~/.bashrc https://example.com/x", ctx, SHELL],
     ["wget --output-file=/home/dev/.bashrc https://example.com/x", ctx, SHELL],
