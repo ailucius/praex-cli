@@ -66,7 +66,7 @@ describe("auto mode guard: destructive or hard to undo asks", () => {
     ["rm -rf /etc", "top-level system folder"],
     ["rm -rf /home/dev/projects", "outside the project folder"],
     ['rm -rf "$BUILD_DIR/"', "variable that may be empty"],
-    ["rm -rf $HOME", "variable that may be empty"],
+    ["rm -rf $HOME", "home folder"],
     ["rm -rf ${TMP}/*", "variable that may be empty"],
     ["rm -rf .git", ".git"],
     ["rm -rf sub/.git", ".git"],
@@ -1965,5 +1965,99 @@ describe("browser permissions: the guard reason comes from metadata.risk", () =>
     expect(check({ permission: "bash", patterns: ["rm -rf ~"], metadata: { command: "rm -rf ~" } }, ctx)?.reason).toContain(
       "home folder",
     )
+  })
+})
+
+// A leading $HOME or ${HOME} is read as the home folder, as "~" is, in every word the guard judges.
+describe("12-08 HOME is read as ~", () => {
+  const SHELL = "Changes a shell start file, which runs in every new terminal (~/.bashrc)"
+  const HOME = "Deletes your home folder or a folder above it"
+  const OUTSIDE = "Deletes files outside the project folder"
+  const EMPTY = "Deletes a path built from a variable that may be empty"
+  const MOVE_EMPTY = "Moves a path built from a variable that may be empty"
+  const GIT = "Deletes a git repository's history (.git)"
+
+  // [the "~" form, its spellings with HOME, the answer both give]
+  test.each([
+    ["echo x >> ~/.bashrc", ["echo x >> $HOME/.bashrc", 'echo x >> "$HOME/.bashrc"', "echo x >> ${HOME}/.bashrc"], SHELL],
+    ["cp a ~/.bashrc", ["cp a $HOME/.bashrc"], SHELL],
+    ["rm -rf ~", ["rm -rf $HOME", "rm -rf ${HOME}", 'rm -rf "$HOME"'], HOME],
+    ["rm -rf ~/", ['rm -rf "$HOME"/', "rm -rf $HOME/"], HOME],
+    ["rm -rf ~/.config", ["rm -rf $HOME/.config"], OUTSIDE],
+    ["rm -f ~/x.log", ["rm -f $HOME/x.log"], OUTSIDE],
+    [
+      "chmod -R 700 ~/.ssh",
+      ["chmod -R 700 $HOME/.ssh"],
+      "Changes permissions of files outside the project folder, recursively",
+    ],
+    ["mv ~/.ssh /tmp/x", ["mv $HOME/.ssh /tmp/x"], undefined],
+    ["ln -s ~ h && rm -rf h/", ['ln -s "$HOME" h && rm -rf h/'], `${HOME} (through the link h/)`],
+    ["cd ~ && rm -rf *", ["cd $HOME && rm -rf *"], HOME],
+    ["cd ~/.cache && rm -rf *", ["cd $HOME/.cache && rm -rf *"], OUTSIDE],
+    ["echo x > ~/notes.txt", ["echo x > $HOME/notes.txt"], undefined],
+    [
+      "mkdir -p ~/.local/bin && cp praex ~/.local/bin/",
+      ["mkdir -p $HOME/.local/bin && cp praex $HOME/.local/bin/"],
+      undefined,
+    ],
+  ] as const)("%s", (tilde, forms, answer) => {
+    expect(asks(tilde)).toBe(answer)
+    for (const form of forms) {
+      expect(asks(form), form).toBe(asks(tilde))
+      expect(asks(form), form).toBe(answer)
+    }
+  })
+
+  test.each(["rm -rf $HOMEDIR/x", "rm -rf $HOME_OLD/x", "rm -rf ${HOME:-x}/y", "rm -rf ${HOME}x/y", "rm -rf $HOMEx"])(
+    "a longer name or a modified expansion keeps the variable answer: %s",
+    (command) => expect(asks(command)).toBe(EMPTY),
+  )
+
+  test("a move from a longer name keeps its variable wording", () => {
+    expect(asks("mv $HOMEDIR/.ssh /tmp/x")).toBe(MOVE_EMPTY)
+  })
+
+  // Review focus 1
+  test.each([
+    "echo $HOME",
+    "ls $HOME",
+    'export PATH="$HOME/.local/bin:$PATH"',
+    "mkdir -p $HOME/.local/bin && cp praex $HOME/.local/bin/",
+    "cat $HOME/.bashrc",
+    "source $HOME/.cargo/env",
+  ])("everyday command keeps running: %s", (command) => expect(asks(command)).toBeUndefined())
+
+  // Review focus 2
+  test.each([
+    "HOME=/tmp/h; rm -rf $HOME/x",
+    "export HOME=$(mktemp -d) && rm -rf $HOME/",
+    "env HOME=/x rm -rf $HOME/x",
+    "HOME=/x rm -rf $HOME/x",
+    "declare HOME=/x; rm -rf $HOME/x",
+    "bash -c 'HOME=/x; rm -rf $HOME/x'",
+    "HOME=/x; bash -c 'rm -rf $HOME/x'",
+  ])("an input that assigns HOME keeps the variable answer: %s", (command) => expect(asks(command)).toBe(EMPTY))
+
+  // Review focus 3
+  test("single quotes are literal text", () => {
+    // judged as the file it names, "$HOME/.bashrc" under the project, not as the home folder's
+    expect(asks("echo x >> '$HOME/.bashrc'")).toBe(SHELL.replace("(~/", "($HOME/"))
+    expect(asks("rm -rf '$HOME/.config'")).toBeUndefined()
+  })
+
+  // Review focus 4
+  test("nested checks read it too", () => {
+    expect(asks('trap "rm -rf $HOME" EXIT')).toBe(asks('trap "rm -rf ~" EXIT'))
+    expect(asks('trap "rm -rf $HOME" EXIT')).toBe(HOME)
+    expect(asks("bash -c 'rm -rf $HOME/.config'")).toBe(OUTSIDE)
+    expect(asks("bash -c 'echo x >> $HOME/.bashrc'")).toBe(SHELL)
+    expect(asks("echo 'rm -rf $HOME' | bash")).toBe(HOME)
+  })
+
+  // Review focus 5, and the own-property class lookup
+  test("a class name that is a property of every object is not a class", () => {
+    expect(asks("rm -rf .[![:constructor:]]it")).toBe(GIT)
+    expect(asks("rm -rf .[[:alpha:]]it")).toBe(GIT)
+    expect(asks("rm -rf .[![:alpha:]]it")).toBeUndefined()
   })
 })

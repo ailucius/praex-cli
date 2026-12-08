@@ -47,6 +47,8 @@ export type GuardContext = {
   // roots, home, scratch, config and plans by their real paths, worked out once per check on first use (see
   // realContext)
   real?: () => Folders
+  // an input assigns HOME, so "$HOME" is not read as the home folder (see readHome); set for the inputs nested in it
+  homeSet?: boolean
 }
 
 type Folders = Pick<GuardContext, "roots" | "home" | "scratch" | "config" | "plans">
@@ -814,6 +816,27 @@ function expandHome(value: string, home: string) {
   return value
 }
 
+// A leading "$HOME" or "${HOME}" (unquoted or in double quotes, then a "/" or the end of the word) is the home folder,
+// which a leading "~" is: the word is rewritten to the "~" form so every judgement of a path reads both the same.
+// Single-quoted text is not dynamic and stays as it is, "$HOMEDIR" and "${HOME:-x}" are other expansions.
+const HOME_WORD = /^\$(?:HOME|\{HOME\})(?=\/|$)/
+// An assignment to HOME anywhere in the input ("HOME=x", "export HOME=x", "env HOME=x cmd"): $HOME is then not the
+// home folder of the context, and the words keep their variable answer.
+const HOME_ASSIGNED = /(^|[^A-Za-z0-9_])HOME\+?=/
+
+function readHome(pipelines: Pipeline[]) {
+  for (const command of pipelines.flat()) {
+    const all = [...command, ...(command.writes ?? []), ...(command.reads ?? []), ...(command.strings ?? [])]
+    for (const word of all) {
+      const match = word.dynamic ? word.text.match(HOME_WORD) : undefined
+      if (!match) continue
+      word.text = `~${word.text.slice(match[0].length)}`
+      word.dynamic = word.text.includes("$") || !!word.subs?.length
+      if (!word.dynamic) word.split = false
+    }
+  }
+}
+
 // "{a,b}x" -> ["ax", "bx"], up to 32 results; words without a comma list stay as they are
 function braces(text: string): string[] {
   const match = text.match(/^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/)
@@ -1362,7 +1385,7 @@ function globPattern(segment: string): RegExp | undefined {
       const body = bracket.slice(1, -1)
       const negated = /^[!^]/.test(body)
       const members = (negated ? body.slice(1) : body).replace(/\[:([a-z]+):\]|[\\\]\[^]/g, (match, name?: string) =>
-        name === undefined ? `\\${match}` : (CLASSES[name] ?? ""),
+        name === undefined ? `\\${match}` : ((Object.hasOwn(CLASSES, name) ? CLASSES[name] : undefined) ?? ""),
       )
       source += `[${negated ? "^" : ""}${members}]`
     } else source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -2065,6 +2088,9 @@ export function checkShellCommand(input: string, context: GuardContext, depth = 
   // the loops around the current command, and the variables set other than by a loop (see loops, bind)
   const open: Loop[] = []
   const set = assigned(pipelines)
+  // $HOME is the home folder unless this input or an input it is nested in assigns it
+  if (!ctx.homeSet && (set === undefined || set.has("HOME") || HOME_ASSIGNED.test(input))) ctx = { ...ctx, homeSet: true }
+  if (!ctx.homeSet) readHome(pipelines)
   for (const pipeline of pipelines) {
     let downloaded = false
     const heads = pipeline.map((command) => name(unwrap(command).words[0]))
