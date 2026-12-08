@@ -27,8 +27,8 @@ function pathEscapes() {
 }
 
 // Whether a path resolves: "missing" when the existence check says it names nothing (ELOOP counts, and the walk in
-// pathMistake then finds the loop and treats it as a fault). Any other failure (EACCES, EIO) is a fault, not a missing
-// path, and fails with its error.
+// pathMistake then finds the loop: a fault inside the location, the escape outside it). Any other failure (EACCES,
+// EIO) is a fault, not a missing path, and fails with its error.
 const pathPresence = (target: string): Effect.Effect<"present" | "missing", PlatformError, FSUtil.Service> =>
   FSUtil.Service.use((fs) => fs.exists(target)).pipe(
     Effect.map((exists) => (exists ? ("present" as const) : ("missing" as const))),
@@ -40,23 +40,25 @@ const pathPresence = (target: string): Effect.Effect<"present" | "missing", Plat
 // is none. GET /file lists folders and GET /file/content reads files; each answers these its own way. The path is the
 // one the client sent, relative to the location. Check it the way the service does: it stays inside the location as
 // written, leads inside the location's real folder, exists, and has the type asked for. A fault in a check (EACCES,
-// EIO) is no client mistake: undefined lets the service call run, so its own failure is the logged 500.
+// EIO) is no client mistake: undefined lets the service call run, so its own failure is the logged 500. A path that
+// has already left the location's real folder when the fault comes is "escapes", so no answer tells what is out
+// there.
 const pathMistake = Effect.fnUntraced(function* (directory: string, requested: string, type: "File" | "Directory") {
   const fs = yield* FSUtil.Service
   const target = path.resolve(directory, requested)
   if (!FSUtil.contains(directory, target)) return "escapes" as const
   const presence = yield* pathPresence(target).pipe(Effect.orElseSucceed(() => undefined))
-  if (presence === undefined) return undefined
   const root = yield* look(fs.realPath(directory))
-  if (root === undefined) return undefined
+  if (root === undefined || (root === "missing" && presence === undefined)) return undefined
   if (root === "missing") return "missing" as const
-  if (presence === "missing") {
+  if (presence !== "present") {
     // Where the path leads, not whether its end exists, tells missing from outside: a symlink to a missing path
-    // outside is the same 400 as one to a path outside that exists.
+    // outside is the same 400 as one to a path outside that exists. After a faulted existence check it tells a
+    // fault inside, which stays one, from a path that left before the fault.
     const end = yield* leadsTo(fs, root.value, path.relative(directory, target).split(path.sep))
     if (end === undefined) return undefined
     if (!FSUtil.contains(root.value, end)) return "escapes" as const
-    return "missing" as const
+    return presence === "missing" ? ("missing" as const) : undefined
   }
   const real = yield* look(fs.realPath(target))
   if (real === undefined) return undefined

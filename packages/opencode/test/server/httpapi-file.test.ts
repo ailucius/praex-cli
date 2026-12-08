@@ -495,4 +495,73 @@ describe("file HttpApi", () => {
       }
     },
   )
+
+  // A path that has already left the location is the escape 400 even when a fault follows outside (a folder the
+  // server may not search, a symlink loop): a logged 500 there would tell that something exists out there. A path
+  // that leaves and comes back inside (a relative link climbing out with .., or an outside link back into the
+  // location) still ends inside, so a missing file there keeps each route's missing answer.
+  test("an outside path that hits a fault outside answers the escape 400 on /file/content and /file", async () => {
+    await using outside = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "secret.txt"), "secret")
+        await Bun.write(path.join(dir, "locked", "x.txt"), "x")
+        await fs.chmod(path.join(dir, "locked"), 0o000)
+        await fs.symlink("loop", path.join(dir, "loop"))
+      },
+      dispose: (dir) => fs.chmod(path.join(dir, "locked"), 0o755),
+    })
+    await using tmp = await tmpdir({
+      git: true,
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "hello.txt"), "hello")
+        await fs.symlink(outside.path, path.join(dir, "out"))
+        await fs.symlink(path.join(outside.path, "locked", "x.txt"), path.join(dir, "locked-link.txt"))
+        await fs.symlink(path.join(outside.path, "loop"), path.join(dir, "loop-link"))
+        await fs.symlink(path.join("..", path.basename(dir), "missing.txt"), path.join(dir, "back"))
+        // Faults outside on locked-link.txt, then climbs back as text: the fault outside decides.
+        const climb = ["locked-link.txt", "..", "..", path.basename(dir), "missing.txt"].join(path.sep)
+        await fs.symlink(climb, path.join(dir, "climb-link"))
+      },
+    })
+    await fs.symlink(tmp.path, path.join(outside.path, "back-in"))
+    // Mode 000 stops neither root nor Windows, so the permission shapes only show a fault elsewhere.
+    const permissionsHold = process.platform !== "win32" && process.getuid?.() !== 0
+    const shapes = [
+      "out/secret.txt",
+      "out/missing.txt",
+      "out/locked",
+      ...(permissionsHold ? ["out/locked/x.txt", "out/locked/missing.txt", "locked-link.txt", "climb-link"] : []),
+      "out/loop",
+      "loop-link",
+    ]
+
+    for (const route of [FilePaths.content, FilePaths.list]) {
+      const escape = await requestWithOutput(route, tmp.path, { path: "out/secret.txt" })
+      expect(JSON.parse(escape.text), route).toEqual({
+        name: "BadRequest",
+        data: { message: "Path escapes the location", kind: "Query" },
+      })
+      for (const requested of shapes) {
+        const { status, text, output } = await requestWithOutput(route, tmp.path, { path: requested })
+        expect(status, `${route} ${requested}`).toBe(400)
+        expect(text, `${route} ${requested}`).toBe(escape.text)
+        expect(text, `${route} ${requested}`).not.toContain(outside.path)
+        expect(output, `${route} ${requested}`).not.toContain("ERROR (#")
+      }
+    }
+
+    for (const requested of ["back", "out/back-in/missing.txt"]) {
+      const content = await requestWithOutput(FilePaths.content, tmp.path, { path: requested })
+      expect(content.status, requested).toBe(200)
+      expect(JSON.parse(content.text), requested).toEqual({ type: "text", content: "" })
+      expect(content.output, requested).not.toContain("ERROR (#")
+      const list = await requestWithOutput(FilePaths.list, tmp.path, { path: requested })
+      expect(list.status, requested).toBe(404)
+      expect(JSON.parse(list.text), requested).toMatchObject({
+        path: requested,
+        message: `Path not found: ${requested}`,
+      })
+      expect(list.output, requested).not.toContain("ERROR (#")
+    }
+  })
 })

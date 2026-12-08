@@ -15,7 +15,9 @@ import { leadsTo, look } from "../path-walk"
 // relative to the location) as a file or a directory, or undefined when there is none. The service dies with plain
 // errors whose text is no contract, so check first, the way it checks: the path stays inside the location as
 // written, it leads inside the location's real folder, it exists, and it has the type asked for. A fault in the
-// check itself (EACCES, EIO) is no client mistake: undefined lets the service call run and fail as it does.
+// check itself (EACCES, EIO) is no client mistake: undefined lets the service call run and fail as it does. A path
+// that has already left the location's real folder when the fault comes is the escape, so no answer tells what is
+// out there.
 const refusal = Effect.fnUntraced(function* (fsutil: FSUtil.Interface, requested: string, type: "File" | "Directory") {
   const directory = (yield* Location.Service).directory
   const absolute = path.resolve(directory, requested)
@@ -25,11 +27,12 @@ const refusal = Effect.fnUntraced(function* (fsutil: FSUtil.Interface, requested
   const root = yield* look(fsutil.realPath(directory))
   if (root === undefined || root === "missing") return undefined
   const real = yield* look(fsutil.realPath(absolute))
-  if (real === undefined) return undefined
-  if (real === "missing") {
+  if (real === undefined || real === "missing") {
+    // Where the path leads tells missing (or a fault) inside from outside.
     const end = yield* leadsTo(fsutil, root.value, path.relative(directory, absolute).split(path.sep))
     if (end === undefined) return undefined
-    return FSUtil.contains(root.value, end) ? missing() : escapes()
+    if (!FSUtil.contains(root.value, end)) return escapes()
+    return real === "missing" ? missing() : undefined
   }
   if (!FSUtil.contains(root.value, real.value)) return escapes()
   const info = yield* look(fsutil.stat(real.value))

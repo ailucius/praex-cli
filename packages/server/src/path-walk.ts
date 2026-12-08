@@ -37,12 +37,19 @@ export const look = <A>(effect: Effect.Effect<A, PlatformError>) =>
 const segments = (text: string) => text.slice(path.parse(text).root.length).split(path.sep === "/" ? "/" : /[\\/]/)
 
 // Where `parts` lead from the real folder `from`, following symlinks as the system does, for a path that does not
-// resolve: the end is missing, so a symlink whose target is missing is followed by its text. A link that points
-// outside then leads outside whether or not its target exists. undefined for a fault or too many links (a symlink
-// loop, which stays a logged 500 like any other broken tree on the server).
+// resolve or whose resolution faults. A symlink whose target is missing, or whose resolution faults, is followed by
+// its text, so a link that points outside leads outside whether or not its target exists. A fault (EACCES, EIO) or
+// too many links (a symlink loop) in a real folder outside `from` leads outside as well: the path has already left,
+// and the answer must not tell what is out there. The same in a folder inside `from` gives undefined: a broken tree
+// on the server, which stays a logged 500.
 export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyArray<string>) => {
   let links = 0
-  const walk = (start: string, steps: ReadonlyArray<string>): Effect.Effect<string | undefined> =>
+  // A walk ends at a path (resolved or missing), outside (it stopped on a fault in the real folder `at` outside
+  // `from`: whatever the rest of the path says, it has left, so every walk above keeps that folder as it is), or
+  // undefined (it stopped on a fault inside).
+  type End = { readonly end: string } | { readonly outside: string } | undefined
+  const stopped = (at: string): End => (FSUtil.contains(from, at) ? undefined : { outside: at })
+  const walk = (start: string, steps: ReadonlyArray<string>): Effect.Effect<End> =>
     Effect.gen(function* () {
       let at = start
       for (const [index, part] of steps.entries()) {
@@ -53,21 +60,24 @@ export const leadsTo = (fsutil: FSUtil.Interface, from: string, parts: ReadonlyA
         }
         const next = path.join(at, part)
         const real = yield* look(fsutil.realPath(next))
-        if (real === undefined) return undefined
-        if (real !== "missing") {
+        if (real !== undefined && real !== "missing") {
           at = real.value
           continue
         }
-        // `next` does not resolve, so nothing below it exists: the path ends here, or where this symlink points.
+        // `next` does not resolve, or its resolution faults: a symlink leads where its text points. Otherwise a
+        // `next` that does not resolve is the end (nothing below it exists), and one that faults stops the walk here.
         const rest = steps.slice(index + 1)
         const link = yield* look(fsutil.readLink(next))
-        if (link === undefined) return undefined
-        if (link === "missing") return path.join(next, ...rest)
-        if (++links > maxLinks) return undefined
+        if (link === "missing" && real === "missing") return { end: path.join(next, ...rest) }
+        if (link === undefined || link === "missing") return stopped(at)
+        if (++links > maxLinks) return stopped(at)
         const target = yield* walk(path.isAbsolute(link.value) ? path.parse(link.value).root : at, segments(link.value))
-        return target === undefined ? undefined : path.join(target, ...rest)
+        if (target === undefined || "outside" in target) return target
+        return { end: path.join(target.end, ...rest) }
       }
-      return at
+      return { end: at }
     })
-  return walk(from, parts)
+  return walk(from, parts).pipe(
+    Effect.map((result) => (result === undefined ? undefined : "outside" in result ? result.outside : result.end)),
+  )
 }
