@@ -269,6 +269,11 @@ export class TestBrowser {
     return this.launched !== undefined && this.standIn?.isTab(id) === true
   }
 
+  /** @internal The profile folder, from the first launch until close() removes it. For tests. */
+  profile(): string | undefined {
+    return this.profileDir
+  }
+
   on(event: Event["event"], fn: (e: Event) => void): () => void {
     const set = this.listeners.get(event) ?? new Set()
     set.add(fn)

@@ -77,6 +77,21 @@ The list of final controls is short and catches the obvious cases, not all of th
 
 A page Praex uses can open a new tab or popup. That page loads once before Praex can ask about its site, and then waits for your answer.
 
+## Test browser
+
+Praex can also start a browser of its own for the app you are building: a headless Chrome on a fresh temporary profile, never one of yours. The same eight browser tools drive it, with no extension needed.
+
+- Local addresses open in the test browser with no questions: `localhost`, names ending in `.localhost`, any address in `127.0.0.0/8`, `[::1]` and `0.0.0.0`, on any port. It needs no interactive session, so it also works in headless `praex run`.
+- Every other site opens in your own Chrome through Hands, as described above. If a page in the test browser tries to go to another site, the test browser stops it and tells the agent.
+- Deny rules for `browser` and `browser_act` still apply there, subagents are still denied both, and password, card and CAPTCHA fields are still refused.
+- `browser_read` on a test browser tab also lists the page's console errors and failed requests since the last read.
+
+It switches on by itself in web projects (a `package.json` that uses a web framework or dev server, or an `index.html`). The `hands.testBrowser` setting overrides that: `true` turns it on in any project, `false` turns it off.
+
+It uses Chrome, Chromium, Edge or Brave from the usual places and never downloads one. Set `PRAEX_BROWSER` to the path of one of them to pick it. Chrome will not run as root with its sandbox on, so when you run Praex as root or in a container, set `PRAEX_BROWSER_NO_SANDBOX=1`.
+
+It closes after 15 minutes without use and starts again on the next call. Its profile, with cookies and storage, stays until Praex exits. A change to the config takes effect after Praex restarts.
+
 ## Privacy
 
 Nothing leaves your machine except what the agent sends to the model you picked (the Praex gateway or your own key), as with every other praex tool. The extension has no telemetry and makes no network requests of its own.
