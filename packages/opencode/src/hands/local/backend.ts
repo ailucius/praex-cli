@@ -371,9 +371,13 @@ export class TestBrowser {
     this.arm()
   }
 
-  /** The browser ended without being asked (a crash): the stand-in reported its tabs closed. The next call starts it again. */
+  /**
+   * The browser ended without being asked (a crash): the stand-in reported its tabs closed. The next call starts it again.
+   * Its helpers are killed, so none stays on the profile beside the next browser or after close() removes it.
+   */
   private exitedOnItsOwn(launched: Launched) {
     if (this.launched !== launched) return
+    launched.kill()
     this.launched = undefined
     clearTimeout(this.idleTimer)
     this.notes.clear()

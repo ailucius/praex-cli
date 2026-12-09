@@ -68,6 +68,8 @@ export type Launched = { cdp: Cdp; pid: number; exited: Promise<void>; close(): 
 
 const START_TIMEOUT_MS = 10_000
 const CLOSE_WAIT_MS = 3_000
+/** After its helpers were killed: long enough for them to end. */
+const KILLED_WAIT_MS = 500
 
 export async function launch(opts: {
   profileDir: string
@@ -122,8 +124,14 @@ export async function launch(opts: {
   const cdp = connectPipe(child.stdio[3] as Writable, child.stdio[4] as Readable)
 
   const kill = () => {
+    if (grouped) {
+      try {
+        process.kill(-pid, "SIGKILL")
+      } catch {}
+    }
+    // The browser itself too, by its own id: it ends even without a process group.
     try {
-      process.kill(grouped ? -pid : pid, "SIGKILL")
+      process.kill(pid, "SIGKILL")
     } catch {}
   }
   const waitExit = (ms: number) =>
@@ -177,7 +185,7 @@ export async function launch(opts: {
       }
       if (!(await waitHelpers(CLOSE_WAIT_MS))) {
         kill()
-        await waitHelpers(CLOSE_WAIT_MS)
+        await waitHelpers(KILLED_WAIT_MS)
       }
       cdp.close()
     },

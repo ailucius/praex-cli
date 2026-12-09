@@ -485,6 +485,31 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
+  test("a browser that crashes takes its helpers with it, so close() removes the profile with nothing left on it", async () => {
+    const b = new TestBrowser({ env })
+    const before = profiles()
+    let helper: number | undefined
+    try {
+      await open(b, sid(), "/plain")
+      const dir = b.profile()!
+      const main = browserPid(dir)
+      helper = helperPid(dir, NETWORK)
+      expect(main).toBeDefined()
+      expect(helper).toBeDefined()
+      process.kill(helper!, "SIGSTOP") // held, it would outlive the crash on its own
+      process.kill(main!, "SIGKILL")
+      await until("the crash to be seen", () => !b.started())
+      await until("the crashed browser's helper to be killed", () => !alive(helper!), 5_000)
+      await b.close()
+      expect(processesWith(dir)).toBe(0)
+      expect(fs.existsSync(dir)).toBe(false)
+    } finally {
+      if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
+      await b.close()
+    }
+    expect(profiles()).toEqual(before)
+  }, 60_000)
+
   test("exitTestBrowsers() kills the running browser and removes every profile, synchronously", async () => {
     const chromeTemp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("org.chromium."))
     const sockets = new Set(chromeTemp())
