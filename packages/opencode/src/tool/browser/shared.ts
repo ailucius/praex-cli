@@ -2,22 +2,30 @@ import os from "node:os"
 import { Effect, type Context } from "effect"
 import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
-import { getClient, type HandsClient } from "../../hands/client"
+import { getClient } from "../../hands/client"
 import { HandsError } from "../../hands/errors"
 import { isInstalled } from "../../hands/install"
+import { isLocalOrigin } from "../../hands/local/address"
+import { getTestBrowser, type TestBrowser } from "../../hands/local/backend"
+import { mode } from "../../hands/local/mode"
+import { createRouter, heldNonLocal, type Caller, type Router } from "../../hands/local/router"
 import type { Method, PageMethod } from "../../hands/protocol"
 import type * as Tool from "../tool"
 
-type Caller = Pick<HandsClient, "call"> & Partial<Pick<HandsClient, "on">>
-
-let provider: () => Promise<Caller> = getClient
+/** Every call goes through the router: to Hands, or to the test browser for local addresses and its tabs. */
+let router: Router = createRouter({ hands: getClient, test: getTestBrowser })
+const provider = async (): Promise<Router> => router
 let installed = () => isInstalled({ platform: process.platform, home: os.homedir() })
 
-/** Test hook: replaces the shared connection and the installed check. Call with no argument to restore. */
-export function useHooks(hooks: { client?: () => Promise<Caller>; installed?: () => boolean } = {}) {
-  provider = hooks.client ?? getClient
+/** Test hook: replaces the Hands connection, the test browser and the installed check. Call with no argument to restore. */
+export function useHooks(hooks: { client?: () => Promise<Caller>; installed?: () => boolean; test?: () => TestBrowser } = {}) {
+  router.dispose()
+  router = createRouter({ hands: hooks.client ?? getClient, test: hooks.test ?? getTestBrowser })
   installed = hooks.installed ?? (() => isInstalled({ platform: process.platform, home: os.homedir() }))
 }
+
+/** True for a tab of the test browser (also one that closed when it stopped). */
+export const isTestTab = (tabId: number): boolean => router.isTestTab(tabId)
 
 // Approved origins go to the extension as soon as a check passes, before the action that could navigate there.
 Access.setOriginSink(async (sessionID, origin, signal) =>
@@ -101,6 +109,13 @@ async function answerPaused(
   claimed.add(requestId)
   setTimeout(() => claimed.delete(requestId), 300_000).unref?.()
   const origin = String(params.origin)
+  if (params.backend === "test") {
+    // The test browser opens local addresses only, without a question; any other site stays out of it.
+    const allow = isLocalOrigin(origin)
+    if (!allow) addNote(ctx.sessionID, heldNonLocal(origin, mode().hands))
+    await client.call(ctx.sessionID, "navigation.decide", { requestId: params.requestId, allow }).catch(() => {})
+    return
+  }
   const key = `${ctx.sessionID}|${origin}`
   let question = asking.get(key)
   if (!question) {
@@ -142,8 +157,15 @@ export const runOn = <T>(ctx: Ctx, tab: Tab, method: PageMethod, params: Record<
 
 const send = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Effect.Effect<T, Error, Session.Service> =>
   Effect.gen(function* () {
-    yield* Access.requireInteractive(ctx)
-    const first = !titled.has(ctx.sessionID)
+    // Hands drives the user's own Chrome: interactive sessions only. The test browser needs none, and a list of both
+    // sides leaves Hands out for a session that may not use it.
+    const side = router.side(method, params)
+    let hands: boolean | undefined
+    if (side === "hands") yield* Access.requireInteractive(ctx)
+    else if (side === "both") hands = yield* Access.interactive(ctx.sessionID)
+    // The title is for the Hands popup: it goes along on the session's first call that reaches Hands.
+    const toHands = side === "hands" || (side === "both" && hands === true && mode().hands)
+    const first = toHands && !titled.has(ctx.sessionID)
     let title: string | undefined
     if (first) {
       const sessions = yield* Session.Service
@@ -164,6 +186,7 @@ const send = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Eff
             signal: ctx.abort,
             ...(HOLDS.has(method) ? { timeoutMs: HOLD_CALL_MS } : {}),
             ...(title ? { title } : {}),
+            ...(hands === undefined ? {} : { hands }),
           })
         } finally {
           off?.()
@@ -172,7 +195,7 @@ const send = <T>(ctx: Ctx, method: Method, params: Record<string, unknown>): Eff
       },
       catch: toError,
     })
-    titled.add(ctx.sessionID)
+    if (toHands) titled.add(ctx.sessionID)
     for (const origin of denied) addNote(ctx.sessionID, `Blocked the page from opening ${origin}.`)
     return result
   })
