@@ -6,7 +6,16 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { PLATFORMS, buildMain, buildPlatform, publishStep, tarballUrl, waitForTarballs } from "./build.mjs"
+import {
+  PLATFORMS,
+  buildMain,
+  buildPlatform,
+  platformFailure,
+  publishPlatforms,
+  publishStep,
+  tarballUrl,
+  waitForTarballs,
+} from "./build.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const has = (cmd) => spawnSync("sh", ["-c", `command -v ${cmd}`]).status === 0
@@ -70,6 +79,77 @@ test("a version already on npm is skipped in the dry run and the real run", () =
   assert.equal(publishStep(true, true), "skip")
   assert.equal(publishStep(false, false), "dry-run")
   assert.equal(publishStep(true, false), "publish")
+})
+
+// ---- a platform package npm refuses ----
+
+const E404 = "npm error code E404\nnpm error 404 Not Found - PUT https://registry.npmjs.org/praex-windows-x64 - Not found\n"
+const E403 = "npm error code E403\nnpm error 403 403 Forbidden - PUT https://registry.npmjs.org/praex-linux-x64\n"
+
+test("a new package name refused with E404 or E403 is a warning; anything else is an error", () => {
+  assert.equal(platformFailure(E404, false), "warn")
+  assert.equal(platformFailure(E403, false), "warn")
+  // a package npm already has: its trusted publisher is set, so a refusal is a real problem
+  assert.equal(platformFailure(E404, true), "error")
+  assert.equal(platformFailure(E403, true), "error")
+  // other failures stop the run even for a new name
+  assert.equal(platformFailure("npm error code ETIMEDOUT\n", false), "error")
+  assert.equal(platformFailure("npm error code E500\n", false), "error")
+})
+
+const byPkg = (name) => PLATFORMS.find((p) => p.pkg === name)
+
+test("a new platform npm refuses is left out; the others and @praex/cli still go out without it", () => {
+  const tried = []
+  const { available, warnings } = publishPlatforms(PLATFORMS, "0.1.80", {
+    publishOne: (p) => {
+      tried.push(p.pkg)
+      return p.pkg === "praex-windows-x64" ? { ok: false, output: E404 } : { ok: true, output: "" }
+    },
+    everPublished: (name) => name !== "praex-windows-x64",
+  })
+  assert.deepEqual(tried, PLATFORMS.map((p) => p.pkg))
+  assert.deepEqual(available.map((p) => p.pkg), PLATFORMS.map((p) => p.pkg).filter((n) => n !== "praex-windows-x64"))
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /^praex-windows-x64@0\.1\.80 was not published \(E404: a new npm package; publish it once by hand and add the trusted publisher\)\. @praex\/cli 0\.1\.80 goes out without Windows x64\.$/)
+
+  // and @praex/cli built from what went out lists only those
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "praex-npm-avail-"))
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(buildMain(ARGS, "0.1.80", available, tmp), "package.json"), "utf8"))
+    assert.equal("praex-windows-x64" in pkg.optionalDependencies, false)
+    assert.deepEqual(Object.keys(pkg.optionalDependencies), available.map((p) => p.pkg))
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test("a platform npm already has failing stops the run before @praex/cli", () => {
+  assert.throws(
+    () =>
+      publishPlatforms([byPkg("praex-linux-x64"), byPkg("praex-windows-x64")], "0.1.80", {
+        publishOne: (p) => (p.pkg === "praex-linux-x64" ? { ok: false, output: E403 } : { ok: true, output: "" }),
+        everPublished: () => true,
+      }),
+    /npm publish failed for praex-linux-x64@0\.1\.80/,
+  )
+})
+
+test("versions already on npm count as there; nothing publishable at all is an error", () => {
+  const { available, warnings } = publishPlatforms([byPkg("praex-linux-x64"), byPkg("praex-darwin-arm64")], "0.1.80", {
+    publishOne: () => ({ ok: true, output: "" }), // publish() reports a skipped (already published) version as ok
+    everPublished: () => true,
+  })
+  assert.equal(available.length, 2)
+  assert.deepEqual(warnings, [])
+  assert.throws(
+    () =>
+      publishPlatforms([byPkg("praex-windows-x64")], "0.1.80", {
+        publishOne: () => ({ ok: false, output: E404 }),
+        everPublished: () => false,
+      }),
+    /no platform package could be published; @praex\/cli was NOT published/,
+  )
 })
 
 // ---- Windows: the release zip becomes praex-windows-x64, and the launcher runs praex.exe ----
