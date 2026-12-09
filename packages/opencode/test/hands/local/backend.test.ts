@@ -1,0 +1,471 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import * as extensionTabs from "../../../../hands-extension/src/tabs"
+import { HandsError } from "../../../src/hands/errors"
+import { FILE_URL, IDLE_TAB, TestBrowser } from "../../../src/hands/local/backend"
+import type { Cdp } from "../../../src/hands/local/cdp"
+import { createChrome } from "../../../src/hands/local/chrome"
+import { launch, makeProfileDir } from "../../../src/hands/local/launch"
+import type { Event } from "../../../src/hands/protocol"
+import { chromeBinary } from "../e2e/harness"
+
+const chrome = chromeBinary()
+const env = { ...process.env, PRAEX_BROWSER: chrome }
+const FIRST_TAB = 1_000_000_001
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function until<T>(what: string, fn: () => T | undefined | false | Promise<T | undefined | false>, ms = 10_000): Promise<T> {
+  const end = Date.now() + ms
+  while (true) {
+    const value = await fn()
+    if (value !== undefined && value !== false) return value
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
+    await sleep(25)
+  }
+}
+
+let n = 0
+const sid = () => `backend-test-${process.pid}-${++n}`
+
+/** Live (non-zombie) processes whose command line names `needle`. */
+function processesWith(needle: string): number {
+  let count = 0
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      if (!fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(needle)) continue
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8")
+      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z") count++
+    } catch {}
+  }
+  return count
+}
+
+const profiles = (pid = process.pid) =>
+  new Set(fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith(`praex-test-browser-${pid}-`)).map((d) => path.join(os.tmpdir(), d)))
+
+/** The error a call rejects with, or "resolved". */
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => "resolved" as const,
+    (e: unknown) => e,
+  )
+
+/** One section of a read's debug lines: the lines under `heading`, without the leading "- ". */
+function section(text: string, heading: string): string[] | undefined {
+  const at = text.indexOf(`\n\n${heading}\n`)
+  if (at < 0) return undefined
+  const rest = text.slice(at + heading.length + 3)
+  const end = rest.indexOf("\n\n")
+  return (end < 0 ? rest : rest.slice(0, end)).split("\n").map((l) => {
+    expect(l.startsWith("- ")).toBe(true)
+    return l.slice(2)
+  })
+}
+
+const refOf = (text: string, role: string, name: string) => {
+  const ref = new RegExp(`- ${role} "${name}" \\[(e\\d+-\\d+)\\]`).exec(text)?.[1]
+  if (!ref) throw new Error(`No ${role} "${name}" in:\n${text}`)
+  return ref
+}
+
+describe.skipIf(!chrome)("the test backend over a real browser", () => {
+  let server: ReturnType<typeof Bun.serve>
+  let base: string
+
+  const html = (body: string, headers: Record<string, string> = {}) =>
+    new Response(`<!doctype html><meta charset="utf-8">${body}`, { headers: { "content-type": "text/html", ...headers } })
+
+  beforeAll(() => {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        switch (url.pathname) {
+          case "/":
+            return html(`<title>Shop</title>
+              <script>fetch("/missing"); console.error("boom")</script>
+              <h1 id="h">Shop</h1>
+              <button onclick="document.getElementById('h').textContent = 'Clicked'">Go</button>
+              <label>Name <input id="name"></label>`)
+          case "/plain":
+            return html(`<title>Plain</title><h1>Plain</h1>`)
+          case "/noisy":
+            return html(`<title>Noisy</title><h1>Noisy</h1><script>
+              for (let i = 0; i < 15; i++) {
+                console.error(String(i).padStart(2, "0") + "x".repeat(300))
+                const x = new XMLHttpRequest()
+                x.open("GET", "/missing/" + String(i).padStart(2, "0") + "y".repeat(300), false)
+                x.send()
+              }</script>`)
+          case "/set":
+            return html(`<title>Set</title><h1>Set</h1>`, { "set-cookie": "flavor=plum; Max-Age=3600; Path=/" })
+          case "/cookie":
+            return html(`<title>Cookie</title><h1>Cookie: ${req.headers.get("cookie") ?? "none"}</h1>`)
+          case "/favicon.ico":
+            return new Response(null, { status: 204 }) // the browser asks for it on every page; a 404 would be listed too
+          case "/slow":
+            await sleep(1_500)
+            return html(`<title>Slow</title><h1>Slow</h1>`)
+          case "/later":
+            return html(`<title>Later</title><h1>Later</h1><script>setTimeout(() => alert("Hello"), 2000)</script>`)
+        }
+        return new Response("not here", { status: 404 })
+      },
+    })
+    base = `http://127.0.0.1:${server.port}`
+  })
+  afterAll(() => server.stop(true))
+
+  /** Allows the test site for the session (the router does this before every open), then opens `p`. */
+  const open = async (b: TestBrowser, session: string, p: string) => {
+    await b.call(session, "origins.allow", { origin: base })
+    return b.call<{ tabId: number; url: string; title: string }>(session, "tabs.open", { url: base + p })
+  }
+  const read = (b: TestBrowser, session: string, tabId: number, opts?: { timeoutMs?: number }) =>
+    b.call<{ text: string }>(session, "read", { tabId, origin: base }, opts).then((r) => r.text)
+
+  describe("one browser for several calls", () => {
+    let b: TestBrowser
+    beforeAll(() => {
+      b = new TestBrowser({ env })
+    })
+    afterAll(async () => {
+      await b.close()
+    })
+
+    test("tabs.open to a local address returns the tab and read shows the page", async () => {
+      expect(b.started()).toBe(false)
+      const s = sid()
+      const tab = await open(b, s, "/")
+      expect(tab.tabId).toBeGreaterThanOrEqual(FIRST_TAB)
+      expect(tab.url).toBe(`${base}/`)
+      expect(tab.title).toBe("Shop")
+      expect(b.started()).toBe(true)
+      expect(b.isTab(tab.tabId)).toBe(true)
+      expect(b.isTab(12)).toBe(false)
+      const text = await read(b, s, tab.tabId)
+      expect(text).toContain(`heading "Shop"`)
+    }, 60_000)
+
+    test("click by ref changes the page", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/")
+      const go = refOf(await read(b, s, tabId), "button", "Go")
+      await b.call(s, "click", { tabId, origin: base, ref: go })
+      expect(await read(b, s, tabId)).toContain(`heading "Clicked"`)
+    }, 60_000)
+
+    test("type fills the field", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/")
+      const name = refOf(await read(b, s, tabId), "textbox", "Name")
+      await b.call(s, "type", { tabId, origin: base, ref: name, text: "Ada" })
+      expect(await read(b, s, tabId)).toContain(`textbox "Name" [${name}]: "Ada"`)
+    }, 60_000)
+
+    test("read lists new console errors and failed requests once", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/")
+      await sleep(300) // the page's fetch may answer a few milliseconds after its load event
+      const first = await read(b, s, tabId)
+      expect(first).toContain("\n\nConsole errors:\n- boom")
+      expect(first).toContain(`\n\nFailed requests:\n- 404 ${base}/missing`)
+      expect(section(first, "Console errors:")).toEqual(["boom"])
+      expect(section(first, "Failed requests:")).toEqual([`404 ${base}/missing`])
+      const second = await read(b, s, tabId)
+      expect(second).not.toContain("Console errors:")
+      expect(second).not.toContain("Failed requests:")
+      expect(second).not.toContain("Dialogs:")
+    }, 60_000)
+
+    test("each debug line is cut to 200 characters and each list to 10 lines", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/noisy")
+      const text = await read(b, s, tabId)
+      const errors = section(text, "Console errors:")!
+      expect(errors).toHaveLength(10)
+      errors.forEach((line, i) => {
+        expect(line).toHaveLength(200)
+        expect(line.startsWith(String(i).padStart(2, "0") + "xxx")).toBe(true)
+      })
+      const failed = section(text, "Failed requests:")!
+      expect(failed).toHaveLength(10)
+      failed.forEach((line, i) => {
+        expect(line).toHaveLength(200)
+        expect(line.startsWith(`404 ${base}/missing/${String(i).padStart(2, "0")}yyy`)).toBe(true)
+      })
+    }, 60_000)
+
+    test("sessions keep their own tabs", async () => {
+      const a = sid()
+      const c = sid()
+      const ta = await open(b, a, "/plain")
+      const tc = await open(b, c, "/plain")
+      const la = await b.call<{ tabs: { tabId: number; selected: boolean }[] }>(a, "tabs.list", {})
+      const lc = await b.call<{ tabs: { tabId: number; selected: boolean }[] }>(c, "tabs.list", {})
+      expect(la.tabs.map((t) => [t.tabId, t.selected])).toEqual([[ta.tabId, true]])
+      expect(lc.tabs.map((t) => [t.tabId, t.selected])).toEqual([[tc.tabId, true]])
+      // A page call of one session on the other's tab is refused as a closed tab, as in Hands.
+      const err = await failure(read(b, a, tc.tabId))
+      expect((err as HandsError).code).toBe("tab_closed")
+    }, 60_000)
+
+    test("a navigation to a site the session has not allowed is paused, and decide lets it through", async () => {
+      const s = sid()
+      const paused: Event[] = []
+      const off = b.on("navigation.paused", (e) => {
+        paused.push(e)
+        void b.call(s, "navigation.decide", { requestId: e.params.requestId, allow: true })
+      })
+      try {
+        // 127.0.0.1 and localhost are different origins: the second is not allowed yet.
+        const { tabId } = await open(b, s, "/plain")
+        const other = `http://localhost:${server.port}/plain`
+        const moved = await b.call<{ url: string }>(s, "navigate", { tabId, url: other }, { timeoutMs: 20_000 })
+        expect(moved.url).toBe(other)
+        expect(paused.map((e) => [e.session, e.params.origin])).toEqual([[s, `http://localhost:${server.port}`]])
+      } finally {
+        off()
+      }
+    }, 60_000)
+
+    test("a dialog on a tab with no debugger attached is closed and reported", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/later")
+      // The session keeps the tab, the debugger is off it (as after a stop or before a popup is adopted).
+      await extensionTabs.detach(tabId)
+      await sleep(3_000) // the page's alert comes 2 s after its load
+      const text = await read(b, s, tabId, { timeoutMs: 10_000 })
+      expect(text).toContain(`heading "Later"`)
+      expect(text).toContain(`\n\nDialogs:\n- alert "Hello" closed by the test browser`)
+      expect(await read(b, s, tabId, { timeoutMs: 10_000 })).not.toContain("Dialogs:")
+    }, 60_000)
+
+    test("an aborted call fails with Cancelled and a slow one with timeout", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/plain")
+      const ac = new AbortController()
+      ac.abort()
+      const cancelled = (await failure(b.call(s, "tabs.list", {}, { signal: ac.signal }))) as HandsError
+      expect(cancelled).toBeInstanceOf(HandsError)
+      expect([cancelled.code, cancelled.message]).toEqual(["failed", "Cancelled."])
+      const late = new AbortController()
+      const pending = failure(b.call(s, "read", { tabId, origin: base }, { signal: late.signal }))
+      late.abort()
+      expect(((await pending) as HandsError).message).toBe("Cancelled.")
+      const slow = (await failure(b.call(s, "navigate", { tabId, url: `${base}/slow` }, { timeoutMs: 300 }))) as HandsError
+      expect(slow.code).toBe("timeout")
+    }, 60_000)
+  })
+
+  test("hello and state are not served by the test backend", async () => {
+    const b = new TestBrowser({ env })
+    try {
+      for (const method of ["hello", "state"] as const) {
+        const err = (await failure(b.call(sid(), method, {}))) as HandsError
+        expect(err).toBeInstanceOf(HandsError)
+        expect(err.code).toBe("failed")
+      }
+      expect(b.started()).toBe(false)
+    } finally {
+      await b.close()
+    }
+  })
+
+  test("a file: address fails with FILE_URL before reaching the browser", async () => {
+    const b = new TestBrowser({ env })
+    try {
+      const s = sid()
+      for (const [method, params] of [
+        ["tabs.open", { url: "file:///etc/hosts" }],
+        ["navigate", { tabId: FIRST_TAB, url: "FILE:///etc/hosts" }],
+      ] as const) {
+        const err = (await failure(b.call(s, method, params))) as HandsError
+        expect([err.code, err.message]).toEqual(["failed", FILE_URL])
+      }
+      expect(b.started()).toBe(false)
+    } finally {
+      await b.close()
+    }
+  })
+
+  test("idle close keeps the profile: a cookie survives", async () => {
+    const b = new TestBrowser({ env, idleMs: 500 })
+    try {
+      const s = sid()
+      await open(b, s, "/set")
+      const dirs = profiles()
+      await until("the idle close", () => !b.started())
+      const tab = await open(b, s, "/cookie")
+      expect(b.started()).toBe(true)
+      expect(profiles()).toEqual(dirs) // the same profile, no new one
+      expect(await read(b, s, tab.tabId)).toContain(`heading "Cookie: flavor=plum"`)
+    } finally {
+      await b.close()
+    }
+  }, 60_000)
+
+  test("a call on a tab from before an idle close fails with IDLE_TAB", async () => {
+    const b = new TestBrowser({ env, idleMs: 500 })
+    try {
+      const s = sid()
+      const { tabId } = await open(b, s, "/plain")
+      await until("the idle close", () => !b.started())
+      expect(b.isTab(tabId)).toBe(false)
+      for (const [method, params] of [
+        ["read", { tabId, origin: base }],
+        ["tabs.close", { tabId }],
+        ["navigate", { tabId, url: `${base}/plain` }],
+      ] as const) {
+        const err = (await failure(b.call(s, method, params))) as HandsError
+        expect(err).toBeInstanceOf(HandsError)
+        expect([err.code, err.message]).toEqual(["tab_closed", IDLE_TAB])
+      }
+      expect(b.started()).toBe(false) // refusing it did not start the browser again
+      // The session's list no longer has it.
+      expect((await b.call<{ tabs: unknown[] }>(s, "tabs.list", {})).tabs).toEqual([])
+    } finally {
+      await b.close()
+    }
+  }, 60_000)
+
+  test("close() leaves no browser process and no profile dir", async () => {
+    const b = new TestBrowser({ env })
+    const before = profiles()
+    const s = sid()
+    const { tabId } = await open(b, s, "/plain")
+    const made = [...profiles()].filter((d) => !before.has(d))
+    expect(made).toHaveLength(1)
+    const dir = made[0]
+    expect(processesWith(dir)).toBeGreaterThan(0)
+    await b.close()
+    expect(b.started()).toBe(false)
+    expect(fs.existsSync(dir)).toBe(false)
+    await until("the browser's processes to end", () => processesWith(dir) === 0, 5_000)
+    // The tabs are gone with it, and their session no longer lists them.
+    expect(b.isTab(tabId)).toBe(false)
+    expect(((await failure(read(b, s, tabId))) as HandsError).code).toBe("tab_closed")
+    await b.close()
+  }, 60_000)
+
+  test("a call during close() starts a new browser after it, on a profile that exists", async () => {
+    const b = new TestBrowser({ env })
+    const before = profiles()
+    try {
+      const s = sid()
+      await open(b, s, "/plain")
+      // close() drops the session's approvals, so the new open is paused once: answered here as the router does.
+      b.on("navigation.paused", (e) => void b.call(s, "navigation.decide", { requestId: e.params.requestId, allow: true }))
+      const closing = b.close()
+      while (b.started()) await Promise.resolve() // close() has begun: the old browser is shutting down, the profile still there
+      const reopened = b.call<{ tabId: number }>(s, "tabs.open", { url: `${base}/plain` })
+      reopened.catch(() => {}) // awaited below, after close()
+      await closing
+      const tab = await reopened
+      expect(b.started()).toBe(true)
+      // The new browser runs on a profile that close() did not remove under it.
+      expect([...profiles()].filter((d) => processesWith(d) > 0)).toHaveLength(1)
+      expect(await read(b, s, tab.tabId)).toContain(`heading "Plain"`)
+    } finally {
+      await b.close()
+    }
+    expect(profiles()).toEqual(before) // and that profile is removed with it
+  }, 60_000)
+
+  test("a crash during tabs.create rejects promptly", async () => {
+    const dir = makeProfileDir()
+    const browser = await launch({ profileDir: dir, env })
+    try {
+      // The new tab's attach is held back, so create waits for a tab that never comes.
+      const cdp: Cdp = {
+        send: (method, params, sessionId) => browser.cdp.send(method, params, sessionId),
+        on: (fn) => browser.cdp.on((e) => e.method !== "Target.attachedToTarget" && fn(e)),
+        close: () => browser.cdp.close(),
+        closed: browser.cdp.closed,
+      }
+      const stand = createChrome(cdp)
+      const create = failure(stand.chrome.tabs.create({}))
+      await sleep(500)
+      const killed = Date.now()
+      process.kill(browser.pid, "SIGKILL")
+      expect(await create).toBeInstanceOf(Error)
+      expect(Date.now() - killed).toBeLessThan(2_000)
+      stand.dispose()
+    } finally {
+      await browser.exited
+      browser.cdp.close()
+      // A killed browser leaves its single-instance socket folder in the temp folder: this test's own, named by the profile.
+      const socket = (() => {
+        try {
+          return path.dirname(fs.readlinkSync(path.join(dir, "SingletonSocket")))
+        } catch {}
+      })()
+      if (socket && path.dirname(socket) === os.tmpdir()) fs.rmSync(socket, { recursive: true, force: true })
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  /** Runs a child praex-side process that opens a page in the test browser, then prints its profile dir and waits. */
+  async function child(then: "exit" | "wait") {
+    const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "backend-child-")), "child.ts")
+    const backend = path.resolve(import.meta.dir, "../../../src/hands/local/backend.ts")
+    fs.writeFileSync(
+      script,
+      `import fs from "node:fs"
+       import os from "node:os"
+       import { getTestBrowser } from ${JSON.stringify(backend)}
+       const b = getTestBrowser()
+       await b.call("child", "origins.allow", { origin: ${JSON.stringify(base)} })
+       await b.call("child", "tabs.open", { url: ${JSON.stringify(base + "/plain")} })
+       const dir = fs.readdirSync(os.tmpdir()).find((d) => d.startsWith("praex-test-browser-" + process.pid + "-"))
+       console.log(os.tmpdir() + "/" + dir)
+       ${then === "exit" ? "process.exit(0)" : "setInterval(() => {}, 1000)"}`,
+    )
+    const proc = spawn(process.execPath, [script], { env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "inherit"] })
+    let out = ""
+    proc.stdout!.on("data", (c) => (out += c))
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
+      proc.once("exit", (code, signal) => r({ code, signal })),
+    )
+    const dir = await until("the child's profile dir", () => out.includes("\n") && out.trim(), 30_000)
+    const cleanup = () => {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL") // a failed test must not leave it running
+      fs.rmSync(path.dirname(script), { recursive: true, force: true })
+    }
+    return { proc, dir, exited, cleanup }
+  }
+
+  test("a process that exits removes its profile and leaves no browser", async () => {
+    const chromeTemp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("org.chromium."))
+    const before = new Set(chromeTemp())
+    const c = await child("exit")
+    try {
+      expect(await c.exited).toEqual({ code: 0, signal: null })
+      expect(fs.existsSync(c.dir)).toBe(false)
+      // The killed browser's own socket folder goes too (a closed one removes it itself).
+      expect(chromeTemp().filter((d) => !before.has(d))).toEqual([])
+      await until("the browser's processes to end", () => processesWith(c.dir) === 0, 5_000)
+    } finally {
+      c.cleanup()
+    }
+  }, 60_000)
+
+  test("SIGTERM closes the test browser, then ends the process as the signal does", async () => {
+    const c = await child("wait")
+    try {
+      expect(fs.existsSync(c.dir)).toBe(true)
+      c.proc.kill("SIGTERM")
+      expect(await c.exited).toEqual({ code: null, signal: "SIGTERM" })
+      expect(fs.existsSync(c.dir)).toBe(false)
+      expect(processesWith(c.dir)).toBe(0)
+    } finally {
+      c.cleanup()
+    }
+  }, 60_000)
+})
