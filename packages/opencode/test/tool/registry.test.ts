@@ -1,4 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
+import { mode, registerMode, resetMode } from "@/hands/local/mode"
 import path from "path"
 import fs from "fs/promises"
 import { fileURLToPath, pathToFileURL } from "url"
@@ -64,19 +65,25 @@ const withoutBackground = testEffect(
     ],
   }),
 )
-const handsConfigLayer = (enabled: boolean | undefined) =>
+const handsConfigLayer = (hands: { enabled?: boolean; testBrowser?: boolean } | undefined) =>
   TestConfig.layer({
     directories: () => InstanceState.directory.pipe(Effect.map((dir) => [path.join(dir, ".opencode")])),
-    get: () => Effect.succeed(enabled === undefined ? {} : { hands: { enabled } }),
+    get: () => Effect.succeed(hands === undefined ? {} : { hands }),
   })
-const handsRegistry = (enabled: boolean | undefined) =>
+const handsRegistry = (hands: { enabled?: boolean; testBrowser?: boolean } | undefined) =>
   testEffect(
     LayerNode.buildLayer(root, {
-      replacements: [LayerNode.replace(Config.node, handsConfigLayer(enabled)), LayerNode.replace(RuntimeFlags.node, RuntimeFlags.layer())],
+      replacements: [LayerNode.replace(Config.node, handsConfigLayer(hands)), LayerNode.replace(RuntimeFlags.node, RuntimeFlags.layer())],
     }),
   )
-const withHandsOn = handsRegistry(true)
-const withHandsOff = handsRegistry(false)
+const withHandsOn = handsRegistry({ enabled: true })
+const withHandsOff = handsRegistry({ enabled: false })
+const withTestBrowserOff = handsRegistry({ enabled: false, testBrowser: false })
+const withTestBrowserOn = handsRegistry({ enabled: false, testBrowser: true })
+const webProject = (dir: string) =>
+  Effect.promise(() =>
+    fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ devDependencies: { vite: "^6.0.0" } })),
+  )
 const BROWSER_IDS = [
   "browser_tabs",
   "browser_navigate",
@@ -123,6 +130,71 @@ describe("tool.registry", () => {
       const click = tools.find((tool) => tool.id === "browser_click")
       expect(click?.description.length).toBeGreaterThan(0)
     }),
+  )
+
+  it.instance("no browser tools outside a web project with Hands off", () =>
+    Effect.gen(function* () {
+      resetMode()
+      const ids = yield* (yield* ToolRegistry.Service).ids()
+      expect(ids.filter((id) => id.startsWith("browser_"))).toEqual([])
+      expect(mode()).toEqual({ hands: false, test: false })
+    }),
+  )
+
+  withHandsOff.instance(
+    "the eight browser tools in a web project with Hands off",
+    () =>
+      Effect.gen(function* () {
+        resetMode()
+        const ids = yield* (yield* ToolRegistry.Service).ids()
+        expect(ids.filter((id) => id.startsWith("browser_")).toSorted()).toEqual([...BROWSER_IDS].toSorted())
+        expect(mode()).toEqual({ hands: false, test: true })
+      }),
+    { init: webProject },
+  )
+
+  withTestBrowserOff.instance(
+    "testBrowser false turns them off in a web project",
+    () =>
+      Effect.gen(function* () {
+        resetMode()
+        const ids = yield* (yield* ToolRegistry.Service).ids()
+        expect(ids.filter((id) => id.startsWith("browser_"))).toEqual([])
+        expect(mode()).toEqual({ hands: false, test: false })
+      }),
+    { init: webProject },
+  )
+
+  withTestBrowserOn.instance("testBrowser true turns them on anywhere", () =>
+    Effect.gen(function* () {
+      resetMode()
+      const ids = yield* (yield* ToolRegistry.Service).ids()
+      expect(ids.filter((id) => id.startsWith("browser_")).toSorted()).toEqual([...BROWSER_IDS].toSorted())
+      expect(mode()).toEqual({ hands: false, test: true })
+    }),
+  )
+
+  withHandsOn.instance("Hands on keeps them on as today", () =>
+    Effect.gen(function* () {
+      resetMode()
+      const ids = yield* (yield* ToolRegistry.Service).ids()
+      expect(ids.filter((id) => id.startsWith("browser_")).toSorted()).toEqual([...BROWSER_IDS].toSorted())
+      expect(mode().hands).toBe(true)
+    }),
+  )
+
+  withHandsOff.instance(
+    "a second instance cannot switch the test browser off for the first",
+    () =>
+      Effect.gen(function* () {
+        resetMode()
+        yield* (yield* ToolRegistry.Service).ids()
+        expect(mode().test).toBe(true)
+        // another project in the same process: no web project, Hands off
+        registerMode({ hands: false, test: false })
+        expect(mode()).toEqual({ hands: false, test: true })
+      }),
+    { init: webProject },
   )
 
   it.instance("does not expose task_status", () =>

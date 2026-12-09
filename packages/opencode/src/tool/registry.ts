@@ -26,6 +26,8 @@ import { BrowserScreenshotTool } from "./browser/screenshot"
 import { BrowserClickTool } from "./browser/click"
 import { BrowserTypeTool } from "./browser/type"
 import { BrowserKeyTool } from "./browser/key"
+import { testBrowserOn } from "@/hands/local/detect"
+import { registerMode } from "@/hands/local/mode"
 import * as Tool from "./tool"
 import { Config } from "@/config/config"
 import { type ToolContext as PluginToolContext, type ToolDefinition } from "@opencode-ai/plugin"
@@ -243,8 +245,11 @@ export const layer = Layer.effect(
           plan: Tool.init(plan),
         })
 
-        // Browser control: the eight tools exist only when the config turns Hands on, so nobody else pays prompt tokens.
-        const hands = cfg.hands?.enabled
+        // Browser control: the eight tools exist when the config turns Hands on, or when the test browser is on
+        // (testBrowser true, or unset in a web project), so other projects do not pay prompt tokens.
+        const test = testBrowserOn(cfg.hands?.testBrowser, ctx.directory, ctx.worktree)
+        registerMode({ hands: cfg.hands?.enabled === true, test })
+        const hands = cfg.hands?.enabled || test
           ? yield* Effect.all([
               Tool.init(browser.tabs),
               Tool.init(browser.navigate),
