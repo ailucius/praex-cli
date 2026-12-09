@@ -130,23 +130,7 @@ jobs:
           "PRAEX_HANDS_CHROME=$chrome" >> $env:GITHUB_ENV
           "PRAEX_CI_EDGE=$edge" >> $env:GITHUB_ENV
 
-      - name: Pipe probe (diagnostic) with Chrome and Edge
-        working-directory: packages/opencode
-        shell: pwsh
-        run: |
-          bun test/hands/local/pipe-probe.ts
-          $env:PRAEX_HANDS_CHROME = $env:PRAEX_CI_EDGE
-          bun test/hands/local/pipe-probe.ts
-
-      - name: Stand-in tests alone, traced (diagnostic)
-        if: ${{ !cancelled() }}
-        working-directory: packages/opencode
-        env:
-          PRAEX_TEST_CDP_TRACE: "1"
-        run: bun test --timeout 30000 test/hands/local/chrome.test.ts
-
       - name: Test browser tests (launch, backend, the tools end to end) with Chrome
-        if: ${{ !cancelled() }}
         working-directory: packages/opencode
         run: bun test --timeout 30000 test/hands/local test/hands/e2e/testbrowser.test.ts
 
