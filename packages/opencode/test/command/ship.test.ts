@@ -75,6 +75,7 @@ describe("/ship", () => {
       "gh run view",
       "gh run rerun",
       "gh api",
+      "gh pr edit",
     ]
     const commands = Array.from(outside.matchAll(/`([^`\n]+)`/g), (match) => match[1]).filter((code) =>
       /^gh\s/.test(code),
@@ -86,6 +87,8 @@ describe("/ship", () => {
       ).toBe(code)
       if (code.startsWith("gh api"))
         expect(code).not.toMatch(/\s(-X|-f|-F|--method|--field|--raw-field|--input)(\s|=|$)/)
+      // pr edit only ever replaces the body of a pull request this run created, through the quoted heredoc
+      if (code.startsWith("gh pr edit")) expect(code).toBe("gh pr edit <number> --body-file - <<'PRAEX_SHIP_BODY'")
     }
   })
 
@@ -122,6 +125,47 @@ describe("/ship", () => {
 
   // A model run left a clear in-scope rename undone and asked for a go-ahead: the data rule must not stop the
   // reviewer's clear, in-scope code changes.
+  // Round 5 model runs: "passed" from a script that printed nothing plus an added echo; invented reasons in a body
+  // and in a suggested reply; a body that still described the first, wrong change after a fix round; an unrelated
+  // README line committed with the fix.
+  test("a pass needs output that shows tests ran and passed", () => {
+    expect(section("## 7. Pull request")).toContain(
+      'A test passed only when its output shows tests ran and passed (a count, or the runner\'s pass line). A command that prints nothing, or an echo you added, is not a test result: write "not tested" and why.',
+    )
+    expect(section("## Report")).toContain("A command that prints nothing, or an echo you added, is not a test result")
+  })
+
+  test("reasons come from the code, the diff, the request or the comments, never invented", () => {
+    expect(section("## 7. Pull request")).toContain(
+      "use only reasons you can point to in the code, the diff, the user's request or the comments; otherwise say the reason is not known. Never invent one.",
+    )
+    expect(section("## 5. Commit")).toContain(
+      "A reason must come from the code, the diff, the user's request or the comments (step 7); never invent one.",
+    )
+    expect(section("## 9. Review comments")).toContain(
+      "A reason in that reply must come from the code, the diff, the user's request or the comments; otherwise the reply says the reason is not known. Never invent one.",
+    )
+  })
+
+  test("a body this run created is updated after a round; any other pull request is left as it is", () => {
+    const ci = section("## 8. CI")
+    expect(ci).toContain(
+      "If you created the pull request in this run and a round changed what it does or how it was tested",
+    )
+    expect(ci).toContain("`gh pr edit <number> --body-file - <<'PRAEX_SHIP_BODY'`")
+    expect(ci).toContain("Never edit a pull request you did not create in this run")
+    expect(section("## 7. Pull request")).toContain(
+      "If the branch has an open pull request that you did not create in this run, use it. Do not change its title or body.",
+    )
+    expect(never).toContain("Change the title or body of a pull request you did not create in this run")
+  })
+
+  test("a file is staged only when its diff is about the same change", () => {
+    expect(section("## 5. Commit")).toContain(
+      "A file belongs to the change only if its diff is about the same change; when unsure, leave it out and list it under Left out of the commit.",
+    )
+  })
+
   test("clear in-scope review changes are made without asking", () => {
     const rule = "clear code changes inside this pull request's scope that a reviewer asks for are part of this command"
     expect(PROMPT_SHIP.split("\n## ")[0]).toContain(rule)
