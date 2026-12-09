@@ -23,6 +23,8 @@ const fromBrowser = child.stdio[4] as Readable
 child.once("exit", (code, signal) => log(`browser exited (${code ?? signal})`))
 
 const waiting = new Map<number, (m: any) => void>()
+const autoSessions: string[] = []
+const waitingSessions = () => autoSessions
 let buffer = ""
 fromBrowser.on("data", (chunk: Buffer) => {
   const text = chunk.toString("utf8")
@@ -42,7 +44,7 @@ fromBrowser.on("data", (chunk: Buffer) => {
     if (typeof msg.id === "number") {
       log(`  reply ${msg.id}: ${frame.slice(0, 300)}`)
       waiting.get(msg.id)?.(msg)
-    }
+    } else if (msg.method === "Target.attachedToTarget") autoSessions.push(msg.params.sessionId)
   }
 })
 fromBrowser.on("end", () => log("pipe end"))
@@ -75,6 +77,63 @@ outcome("session Runtime.evaluate after the errors", await send("Runtime.evaluat
 outcome("session DOM.resolveNode without a node", await send("DOM.resolveNode", {}, session))
 outcome("browser Target.closeTarget of an unknown target", await send("Target.closeTarget", { targetId: "nope" }))
 outcome("browser Browser.getVersion at the end", await send("Browser.getVersion"))
+
+// The stand-in's own sequence, as chrome.test.ts runs it: auto-attach with a wait, a page loaded from a server in this
+// process, a second (debugger) session on it, focus emulation, then a command that fails. Variants drop one part each.
+const events: string[] = []
+const onEvent = (msg: any) => {
+  if (typeof msg.id !== "number" && typeof msg.method === "string") events.push(`${msg.method}${msg.sessionId ? "@" + msg.sessionId.slice(0, 6) : ""}`)
+}
+fromBrowser.on("data", (chunk: Buffer) => {
+  for (const frame of chunk.toString("utf8").split("\0")) {
+    try {
+      onEvent(JSON.parse(frame))
+    } catch {}
+  }
+})
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch: () => new Response("<!doctype html><title>Eval</title><p>eval</p>", { headers: { "content-type": "text/html" } }),
+})
+const until = async (what: string, ms: number) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (events.some((e) => e.startsWith(what))) return true
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  return false
+}
+await send("Target.setDiscoverTargets", { discover: true })
+await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: "page" }] })
+for (const [name, focus, local] of [
+  ["A focus emulation, page from this process", true, true],
+  ["B no focus emulation, page from this process", false, true],
+  ["C focus emulation, data: page", true, false],
+] as const) {
+  events.length = 0
+  const target = (await send("Target.createTarget", { url: "about:blank", background: true })).result?.targetId
+  await until("Target.attachedToTarget", 5_000)
+  const auto = (() => {
+    for (const e of events) if (e.startsWith("Target.attachedToTarget")) return e
+  })()
+  const autoSession = [...waitingSessions()].pop()
+  for (const m of ["Page.enable", "Page.setLifecycleEventsEnabled", "Runtime.enable", "Log.enable", "Network.enable", "Runtime.runIfWaitingForDebugger"])
+    await send(m, m === "Page.setLifecycleEventsEnabled" ? { enabled: true } : {}, autoSession)
+  const url = local ? `http://127.0.0.1:${server.port}/eval` : "data:text/html,<title>Eval</title><p>eval"
+  await send("Page.navigate", { url }, autoSession)
+  const loaded = await until("Page.loadEventFired", 10_000)
+  const dbg = (await send("Target.attachToTarget", { targetId: target, flatten: true })).result?.sessionId
+  outcome(`${name}: Runtime.evaluate on the debugger session`, await send("Runtime.evaluate", { expression: "1+1" }, dbg))
+  if (focus) outcome(`${name}: Emulation.setFocusEmulationEnabled`, await send("Emulation.setFocusEmulationEnabled", { enabled: true }, dbg))
+  const before = events.length
+  outcome(`${name}: No.such on the debugger session`, await send("No.such", {}, dbg))
+  outcome(`${name}: Page.navigate invalid on the debugger session`, await send("Page.navigate", { url: "not a url" }, dbg))
+  outcome(`${name}: Runtime.evaluate on the auto session`, await send("Runtime.evaluate", { expression: "3" }, autoSession))
+  console.log(`  ${name}: loaded ${loaded} (${auto ?? "no attach event"}); events after the focus step: ${events.slice(before).join(", ") || "none"}`)
+  await send("Target.closeTarget", { targetId: target })
+}
+server.stop(true)
 
 await send("Browser.close", {}, undefined, 2_000)
 await Promise.race([new Promise((r) => child.once("exit", r)), new Promise((r) => setTimeout(r, 15_000))])
