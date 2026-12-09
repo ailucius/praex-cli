@@ -103,12 +103,13 @@ describe.skipIf(!chrome)("real browser", () => {
       ])
       await b.exited
       const end = Date.now() + 5_000
-      while (Date.now() < end) {
+      while (true) {
         try {
           process.kill(-b.pid, 0)
         } catch {
           break
         }
+        if (Date.now() > end) throw new Error("The browser's process group did not end within 5 seconds")
         await new Promise((r) => setTimeout(r, 25))
       }
       kills.mockClear()

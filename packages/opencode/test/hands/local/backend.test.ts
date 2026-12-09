@@ -364,6 +364,28 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
+  test("an idle close waits for a network service that is slow to end, so a cookie survives", async () => {
+    const b = new TestBrowser({ env, idleMs: 500 })
+    let helper: number | undefined
+    try {
+      const s = sid()
+      await open(b, s, "/set")
+      helper = helperPid(b.profile()!, "network.mojom.NetworkService")!
+      // Slow as under load for 4 s across the idle close: the browser waits for it to write the cookie store.
+      process.kill(helper, "SIGSTOP")
+      await until("the idle close", () => !b.started())
+      await sleep(4_000)
+      try {
+        process.kill(helper, "SIGCONT")
+      } catch {}
+      const tab = await open(b, s, "/cookie")
+      expect(await read(b, s, tab.tabId)).toContain(`heading "Cookie: flavor=plum"`)
+    } finally {
+      if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
+      await b.close()
+    }
+  }, 60_000)
+
   test("a call on a tab from before an idle close fails with IDLE_TAB", async () => {
     const b = new TestBrowser({ env, idleMs: 500 })
     try {
@@ -485,7 +507,7 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("close() waits for a helper that ends on its own after the browser, and kills none", async () => {
+  test("close() waits for a network service that is slow to end, and kills nothing", async () => {
     const b = new TestBrowser({ env })
     let helper: number | undefined
     const kills = spyOn(process, "kill")
@@ -494,18 +516,19 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       const dir = b.profile()!
       const main = browserPid(dir)!
       helper = helperPid(dir, NETWORK)!
-      // Slow as under load: it ends on its own 4 s after the browser (writing its stores first, when it has them).
+      // Slow as under load for 4 s: the browser waits for it as it shuts down, then both end on their own.
       process.kill(helper, "SIGSTOP")
       const closing = b.close()
-      await until("the browser to end", () => !alive(main), 10_000)
       await sleep(4_000)
       try {
         process.kill(helper, "SIGCONT")
       } catch {} // already gone: killed, which the check below reports
       await closing
+      expect(alive(main)).toBe(false)
       expect(alive(helper)).toBe(false)
       expect(processesWith(dir)).toBe(0)
-      expect(kills.mock.calls.filter(([pid, signal]) => signal === "SIGKILL" && pid === -main)).toEqual([])
+      const killed = kills.mock.calls.filter(([pid, signal]) => signal === "SIGKILL" && (pid === main || pid === -main))
+      expect(killed).toEqual([])
     } finally {
       kills.mockRestore()
       if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")

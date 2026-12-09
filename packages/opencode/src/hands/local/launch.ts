@@ -76,12 +76,12 @@ export type Launched = {
 }
 
 const START_TIMEOUT_MS = 10_000
-const CLOSE_WAIT_MS = 3_000
 /**
- * Once the browser ended, its helpers end on their own; the network service writes its cookie store first. Under load
- * that takes seconds, and killing it sooner loses the cookies.
+ * How long a close waits for the browser and its helpers to end on their own. The browser waits for its network service
+ * to write the cookie store; under load that takes seconds, and killing either sooner loses the cookies. Chrome itself
+ * stops waiting for it after about 10 s, so this waits longer than that.
  */
-const HELPERS_WAIT_MS = 10_000
+const CLOSE_WAIT_MS = 15_000
 /** After its helpers were killed: long enough for them to end. */
 const KILLED_WAIT_MS = 500
 
@@ -209,14 +209,15 @@ export async function launch(opts: {
     pid,
     exited,
     async close() {
-      try {
-        await Promise.race([cdp.send("Browser.close"), new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))])
-      } catch {}
-      if (!(await waitExit(CLOSE_WAIT_MS))) {
+      // One deadline for the browser and its helpers: the browser waits for its network service as it shuts down.
+      const deadline = Date.now() + CLOSE_WAIT_MS
+      const left = () => Math.max(0, deadline - Date.now())
+      cdp.send("Browser.close").catch(() => {})
+      if (!(await waitExit(left()))) {
         killBrowser()
         await exited
       }
-      if (!(await waitHelpers(HELPERS_WAIT_MS))) {
+      if (!(await waitHelpers(left()))) {
         kill() // the last resort: a helper that did not end on its own
         await waitHelpers(KILLED_WAIT_MS)
       }
@@ -235,7 +236,7 @@ export async function launch(opts: {
  */
 function singletonDir(profileDir: string): string | undefined {
   try {
-    const dir = path.dirname(fs.readlinkSync(path.join(profileDir, "SingletonSocket")))
+    const dir = path.resolve(profileDir, path.dirname(fs.readlinkSync(path.join(profileDir, "SingletonSocket"))))
     return path.dirname(dir) === path.resolve(os.tmpdir()) ? dir : undefined
   } catch {
     return undefined
