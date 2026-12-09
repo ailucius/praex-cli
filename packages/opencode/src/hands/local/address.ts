@@ -23,3 +23,7 @@ export function isLocalUrl(url: string): boolean {
 export function isLocalOrigin(origin: string): boolean {
   return isLocalUrl(origin)
 }
+
+/** A file: address in any case, with or without leading blanks. The test browser opens none. */
+export const isFileUrl = (url: unknown): boolean =>
+  typeof url === "string" && (/^\s*file:/i.test(url) || (URL.canParse(url) && new URL(url).protocol === "file:"))

@@ -1,7 +1,7 @@
 import type { HandsClient } from "../client"
 import { HandsError } from "../errors"
 import type { Event, Method } from "../protocol"
-import { isLocalOrigin, isLocalUrl } from "./address"
+import { isFileUrl, isLocalOrigin, isLocalUrl } from "./address"
 import { FILE_URL, type TestBrowser } from "./backend"
 import { mode } from "./mode"
 
@@ -40,10 +40,6 @@ export const heldNonLocal = (origin: string, handsOn: boolean): string =>
 type Backend = "test" | "hands"
 type Listener = (e: Event) => void
 type ListedTab = { tabId: number; url: string; title: string; selected: boolean }
-
-/** As the test backend checks it: file: in any case, with or without leading blanks. */
-const isFileUrl = (url: unknown) =>
-  typeof url === "string" && (/^\s*file:/i.test(url) || (URL.canParse(url) && new URL(url).protocol === "file:"))
 
 /** A held navigation is let go by its browser within two minutes; who held it is kept a little longer. */
 const PAUSED_MS = 300_000
@@ -95,6 +91,13 @@ export function createRouter(deps: { hands: () => Promise<Caller>; test: () => T
     setTimeout(() => paused.get(requestId) === from && paused.delete(requestId), PAUSED_MS).unref?.()
   }
 
+  /** Hands' own event, with any `backend` it carries dropped: only the router says an event is the test browser's. */
+  function untagged(e: Event): Event {
+    if (!e.params || !Object.hasOwn(e.params, "backend")) return e
+    const { backend: _, ...params } = e.params
+    return { ...e, params }
+  }
+
   /** Forwards one event of one backend to the router's listeners. The test backend's carry `backend: "test"`. */
   function hear(source: { on?: Caller["on"] }, name: Event["event"], from: Backend) {
     if (!source.on) return
@@ -105,7 +108,7 @@ export function createRouter(deps: { hands: () => Promise<Caller>; test: () => T
     offs.push(
       source.on(name, (e) => {
         if (e.event === "navigation.paused" && e.params?.requestId !== undefined) remember(String(e.params.requestId), from)
-        dispatch(name, from === "test" ? { ...e, params: { ...e.params, backend: "test" } } : e)
+        dispatch(name, from === "test" ? { ...e, params: { ...e.params, backend: "test" } } : untagged(e))
       }),
     )
   }
@@ -156,12 +159,10 @@ export function createRouter(deps: { hands: () => Promise<Caller>; test: () => T
     if (fromTest.status === "rejected" && none(fromHands)) throw fromTest.reason
     const own = fromHands.status === "fulfilled" ? fromHands.value : []
     const local = fromTest.status === "fulfilled" ? fromTest.value : []
-    // One selected tab: the one of the side the session used last, or the other side's when that side has none.
+    // At most one selected tab, on the side the session used last. Never the other side's: that would move the session
+    // to the other browser without anyone choosing it. A session that used no side yet takes Hands', else the test one.
     const has = (tabs: ListedTab[]) => tabs.some((t) => t.selected)
-    const keep: Backend =
-      (lastSide.get(session) ?? "hands") === "test"
-        ? has(local) || !has(own) ? "test" : "hands"
-        : has(own) || !has(local) ? "hands" : "test"
+    const keep: Backend | undefined = lastSide.get(session) ?? (has(own) ? "hands" : has(local) ? "test" : undefined)
     return {
       tabs: [
         ...own.map((t) => ({ ...t, selected: t.selected && keep === "hands" })),

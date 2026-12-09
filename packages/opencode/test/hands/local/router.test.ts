@@ -206,9 +206,11 @@ describe("hands.local.router", () => {
     await router.call("s", "tabs.select", { tabId: TEST_TAB_BASE })
     expect(selectedIds(await router.call("s", "tabs.list", {}))).toEqual([TEST_TAB_BASE])
 
-    // The last used side has no selected tab: the other side's selected tab is the session's.
+    // The last used side has no selected tab: the session has none. Hands' selected tab is listed, not selected.
     tb.answer((m) => (m === "tabs.list" ? listed([]) : {}))
-    expect(selectedIds(await router.call("s", "tabs.list", {}))).toEqual([4])
+    list = (await router.call("s", "tabs.list", {})) as { tabs: { tabId: number }[] }
+    expect(list.tabs.map((t) => t.tabId)).toEqual([4])
+    expect(selectedIds(list)).toEqual([])
     tb.answer((m) => (m === "tabs.list" ? listed([{ tabId: TEST_TAB_BASE, selected: true }]) : {}))
 
     const before = hands.calls.length
@@ -240,6 +242,53 @@ describe("hands.local.router", () => {
     await expect(router.call("s", "tabs.list", {})).rejects.toMatchObject({ code: "not_running" })
     await tb.close()
     await expect(router.call("s", "tabs.list", {})).rejects.toMatchObject({ code: "not_running" })
+  })
+
+  test("after an idle close of the test browser, Hands' selected tab does not become the session's", async () => {
+    setMode({ hands: true, test: true })
+    const { hands, tb, router } = setup()
+    tb.start()
+    tb.answer((m) => (m === "tabs.list" ? listed([{ tabId: TEST_TAB_BASE, selected: true }]) : {}))
+    hands.answer((m) => (m === "tabs.list" ? listed([{ tabId: 4, url: "https://a.test/", selected: true }]) : {}))
+    await router.call("s", "tabs.open", { url: "http://localhost:3000/" })
+    expect(selectedIds(await router.call("s", "tabs.list", {}))).toEqual([TEST_TAB_BASE])
+    await tb.close() // the idle close: its tabs are gone
+    const list = (await router.call("s", "tabs.list", {})) as { tabs: { tabId: number }[] }
+    expect(list.tabs.map((t) => t.tabId)).toEqual([4])
+    expect(selectedIds(list)).toEqual([])
+  })
+
+  test("with Hands down, a session that last used Hands gets no selected test tab", async () => {
+    setMode({ hands: true, test: true })
+    const { hands, tb, router } = setup()
+    tb.start()
+    tb.answer((m) => (m === "tabs.list" ? listed([{ tabId: TEST_TAB_BASE, selected: true }]) : {}))
+    await router.call("s", "read", { tabId: 4 })
+    hands.answer(() => new HandsError("not_running"))
+    const list = (await router.call("s", "tabs.list", {})) as { tabs: { tabId: number }[] }
+    expect(list.tabs.map((t) => t.tabId)).toEqual([TEST_TAB_BASE])
+    expect(selectedIds(list)).toEqual([])
+  })
+
+  test("a Hands event cannot claim to be from the test browser", async () => {
+    setMode({ hands: true, test: true })
+    const { hands, tb, router } = setup()
+    const heard: Event[] = []
+    router.on!("navigation.paused", (e) => heard.push(e))
+    await router.call("", "state", {}) // the router has the Hands connection now
+    hands.emit({
+      event: "navigation.paused",
+      session: "s",
+      params: { requestId: "job-x", tabId: 4, url: "http://localhost:3000/", origin: "http://localhost:3000", backend: "test" },
+    })
+    expect(heard).toHaveLength(1)
+    expect(Object.hasOwn(heard[0].params, "backend")).toBe(false)
+    expect(heard[0].params).toEqual({ requestId: "job-x", tabId: 4, url: "http://localhost:3000/", origin: "http://localhost:3000" })
+    // Its answer goes back to Hands, which held it.
+    expect(router.side("navigation.decide", { requestId: "job-x" })).toBe("hands")
+    await router.call("s", "navigation.decide", { requestId: "job-x", allow: false })
+    expect(hands.calls.at(-1)!.method).toBe("navigation.decide")
+    expect(tb.calls).toEqual([])
   })
 
   test("navigation.decide goes back to the backend that paused", async () => {

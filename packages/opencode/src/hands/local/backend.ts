@@ -9,6 +9,7 @@ import { session, sessions, state } from "../../../../hands-extension/src/state"
 import * as tabs from "../../../../hands-extension/src/tabs"
 import { HandsError, message as errorText, type HandsErrorCode } from "../errors"
 import { PAGE_METHODS, type Event, type Method, type Request } from "../protocol"
+import { isFileUrl } from "./address"
 import { createChrome, type PageEvent } from "./chrome"
 import { launch, makeProfileDir, sweepProfiles, type Launched } from "./launch"
 
@@ -213,9 +214,6 @@ function asHandsError(error: unknown): HandsError {
   const known = typeof code === "string" && errorText(code as HandsErrorCode) !== undefined
   return new HandsError(known ? (code as HandsErrorCode) : "failed", text)
 }
-
-const isFileUrl = (url: unknown) =>
-  typeof url === "string" && (/^\s*file:/i.test(url) || (URL.canParse(url) && new URL(url).protocol === "file:"))
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim()
 
