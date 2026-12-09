@@ -188,13 +188,19 @@ async function onSignal(signal: NodeJS.Signals) {
   process.kill(process.pid, signal)
 }
 
+/**
+ * Kills every test browser and removes its profile, synchronously. The exit hook runs it; so does the TUI's worker as it
+ * shuts down, since a worker thread hears neither the process's exit nor its signals.
+ */
+export function exitTestBrowsers(): void {
+  for (const b of live) b.exitNow()
+}
+
 /** Installed at the first launch only, so a process that never starts a test browser behaves as before. */
 function hookProcess() {
   if (!exitHooked) {
     exitHooked = true
-    process.once("exit", () => {
-      for (const b of live) b.exitNow()
-    })
+    process.once("exit", exitTestBrowsers)
   }
   if (!signalsHooked) {
     signalsHooked = true
@@ -242,6 +248,8 @@ export class TestBrowser {
   private starting?: Promise<void>
   /** The browser is closing (idle or close()): a new one waits for it, as both use the same profile. */
   private closing?: Promise<void>
+  /** The browser that is closing, until it has: an exit before then kills it. */
+  private shutting?: Launched
   /** close() is running: a new browser waits until it removed the profile, then makes a new one. */
   private ending?: Promise<void>
   private profileDir?: string
@@ -397,8 +405,10 @@ export class TestBrowser {
       tabs.onTabRemoved(id, () => {})
     }
     this.notes.clear()
+    this.shutting = launched
     const closing = launched.close().finally(() => {
       if (this.closing === closing) this.closing = undefined
+      if (this.shutting === launched) this.shutting = undefined
     })
     this.closing = closing
     return closing
@@ -418,14 +428,18 @@ export class TestBrowser {
       // As the extension does when the host goes away: every held navigation is refused, every session dropped.
       for (const id of [...sessions.keys()]) await tabs.release(fake(id, "session.release", {})).catch(() => {})
     }
-    if (this.profileDir) fs.rmSync(this.profileDir, { recursive: true, force: true })
+    if (this.profileDir) {
+      try {
+        fs.rmSync(this.profileDir, { recursive: true, force: true, maxRetries: 3 })
+      } catch {} // a folder that will not go is left to the next start's sweep; close() still ends every state
+    }
     this.profileDir = undefined
     live.delete(this)
   }
 
-  /** @internal At process exit, synchronously: the browser is killed and the profile removed. */
+  /** @internal At process exit, synchronously: the browser (also one still closing) is killed and the profile removed. */
   exitNow() {
-    const launched = this.launched
+    const launched = this.launched ?? this.shutting
     const profileDir = this.profileDir
     const socketDir = launched && profileDir ? singletonDir(profileDir) : undefined
     if (launched) {

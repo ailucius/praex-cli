@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import * as extensionTabs from "../../../../hands-extension/src/tabs"
 import { HandsError } from "../../../src/hands/errors"
-import { FILE_URL, IDLE_TAB, TestBrowser } from "../../../src/hands/local/backend"
+import { exitTestBrowsers, FILE_URL, IDLE_TAB, TestBrowser } from "../../../src/hands/local/backend"
 import type { Cdp } from "../../../src/hands/local/cdp"
 import { createChrome, TEST_TAB_BASE } from "../../../src/hands/local/chrome"
 import { launch, makeProfileDir } from "../../../src/hands/local/launch"
@@ -45,8 +45,49 @@ function processesWith(needle: string): number {
   return count
 }
 
+/** The browser process this test process started on `dir` (its child; the browser's own helpers are the browser's). */
+function browserPid(dir: string): number | undefined {
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      if (!fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(dir)) continue
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8")
+      if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === process.pid) return Number(name)
+    } catch {}
+  }
+  return undefined
+}
+
+/** True while `pid` runs (a stopped process included, a zombie not). */
+function alive(pid: number): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z"
+  } catch {
+    return false
+  }
+}
+
 const profiles = (pid = process.pid) =>
   new Set(fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith(`praex-test-browser-${pid}-`)).map((d) => path.join(os.tmpdir(), d)))
+
+/** For a failure message: a leftover folder's age and what is in it, each entry's time relative to `since`. */
+function describeDir(dir: string, since: number): string {
+  try {
+    const st = fs.statSync(dir)
+    const rel = (ms: number) => `${Math.round(ms - since)} ms`
+    const entries = (fs.readdirSync(dir, { recursive: true }) as string[]).sort().map((name) => {
+      try {
+        return `${name} (${rel(fs.lstatSync(path.join(dir, name)).mtimeMs)})`
+      } catch {
+        return `${name} (gone)`
+      }
+    })
+    return `${dir}: born ${rel(st.birthtimeMs)}, changed ${rel(st.mtimeMs)} after close() returned; ${entries.length} entries: ${entries.slice(0, 60).join(", ")}`
+  } catch (e) {
+    return `${dir}: ${(e as Error).message}`
+  }
+}
 
 /** The error a call rejects with, or "resolved". */
 const failure = (p: Promise<unknown>) =>
@@ -375,7 +416,83 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     } finally {
       await b.close()
     }
-    expect(profiles()).toEqual(before) // and that profile is removed with it
+    // And that profile is removed with it. A folder left over is described (its age and contents) in the failure.
+    const closed = Date.now()
+    const after = profiles()
+    expect([...after].filter((d) => !before.has(d)).map((d) => describeDir(d, closed))).toEqual([])
+    expect(after).toEqual(before)
+  }, 60_000)
+
+  test("exitTestBrowsers() kills the running browser and removes every profile, synchronously", async () => {
+    const chromeTemp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("org.chromium."))
+    const sockets = new Set(chromeTemp())
+    const before = profiles()
+    // One browser closed when idle (its profile kept), and one running.
+    const idle = new TestBrowser({ env, idleMs: 500 })
+    const running = new TestBrowser({ env })
+    try {
+      await open(idle, sid(), "/plain")
+      await until("the idle close", () => !idle.started())
+      await open(running, sid(), "/plain")
+      const dirs = [...profiles()].filter((d) => !before.has(d))
+      expect(dirs).toHaveLength(2)
+      const pid = browserPid(running.profile()!)
+      expect(pid).toBeDefined()
+      exitTestBrowsers()
+      // Done before it returns: nothing after it gets to run when the thread ends.
+      for (const dir of dirs) expect(fs.existsSync(dir)).toBe(false)
+      await until("the browser to end", () => !alive(pid!), 5_000)
+      await until("the browser's processes to end", () => dirs.every((d) => processesWith(d) === 0), 5_000)
+      // The killed browser's single-instance socket folder goes too.
+      expect(chromeTemp().filter((d) => !sockets.has(d))).toEqual([])
+    } finally {
+      await idle.close()
+      await running.close()
+    }
+    expect(profiles()).toEqual(before)
+  }, 60_000)
+
+  test("close() resolves and ends its state when the profile folder will not go", async () => {
+    const b = new TestBrowser({ env })
+    await open(b, sid(), "/plain")
+    const dir = b.profile()!
+    const stuck = path.join(dir, "stuck")
+    fs.mkdirSync(path.join(stuck, "inner"), { recursive: true })
+    fs.chmodSync(stuck, 0o500) // what is inside it cannot be removed
+    try {
+      expect(await failure(b.close())).toBe("resolved")
+      expect(b.started()).toBe(false)
+      expect(b.profile()).toBeUndefined()
+    } finally {
+      fs.chmodSync(stuck, 0o700)
+      fs.rmSync(dir, { recursive: true, force: true })
+      await b.close()
+    }
+  }, 60_000)
+
+  test("an exit while close() shuts the browser down kills it and removes the profile", async () => {
+    const b = new TestBrowser({ env })
+    const before = profiles()
+    let pid: number | undefined
+    try {
+      await open(b, sid(), "/plain")
+      const dir = [...profiles()].filter((d) => !before.has(d))[0]
+      pid = browserPid(dir)
+      expect(pid).toBeDefined()
+      // The browser is held still, so close() stays in its shutdown: an exit lands while it is still closing.
+      process.kill(pid!, "SIGSTOP")
+      const closing = b.close()
+      while (b.started()) await Promise.resolve()
+      exitTestBrowsers()
+      expect(fs.existsSync(dir)).toBe(false)
+      await until("the closing browser to be killed", () => !alive(pid!), 2_000)
+      await closing
+      expect(fs.existsSync(dir)).toBe(false)
+    } finally {
+      if (pid !== undefined && alive(pid)) process.kill(pid, "SIGKILL") // a failed test must not leave it stopped
+      await b.close()
+    }
+    expect(profiles()).toEqual(before)
   }, 60_000)
 
   test("a crash during tabs.create rejects promptly", async () => {

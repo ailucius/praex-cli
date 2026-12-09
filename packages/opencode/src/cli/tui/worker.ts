@@ -15,6 +15,7 @@ import { createRemoteControl, type RemoteStatus } from "@/remote"
 import { inProcessDispatch } from "@/remote/in-process"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { permissionModeOf, type PermissionMode } from "@opencode-ai/core/permission/mode"
+import { exitTestBrowsers } from "@/hands/local/backend"
 
 Heap.start()
 
@@ -105,7 +106,12 @@ export const rpc = {
   },
   async shutdown() {
     remote?.stop()
-    await InstanceRuntime.disposeAllInstances()
+    try {
+      await InstanceRuntime.disposeAllInstances()
+    } finally {
+      // A worker thread hears neither the process's exit nor its signals, so the test browser ends here.
+      exitTestBrowsers()
+    }
     if (server) await server.stop(true)
   },
 }
