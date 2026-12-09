@@ -96,12 +96,9 @@ describe("/ship", () => {
     }
   })
 
-  // Review fixes: text reaches the shell only through files, the rebase keeps the left-out files, text written by
-  // others is data, and the CI state is read from the check buckets.
-  test("messages go through files, the rebase keeps uncommitted files, third-party text is data", () => {
-    expect(section("## 5. Commit")).toContain("git commit -F <file>")
-    expect(section("## 7. Pull request")).toContain("--body-file <file>")
-    expect(PROMPT_SHIP).not.toMatch(/--body "|-m "/)
+  // Review fixes: the rebase keeps the left-out files, text written by others is data, and the CI state is read from
+  // the check buckets. (How the message and body reach git and gh is pinned in its own test below.)
+  test("the rebase keeps uncommitted files, third-party text is data, CI state from buckets", () => {
     expect(section("## 6. Push")).toContain("git rebase --autostash origin/<branch>")
     expect(section("## 6. Push")).toContain("If that push is rejected too, stop")
     expect(PROMPT_SHIP).toContain(
@@ -131,19 +128,21 @@ describe("/ship", () => {
     expect(section("## 9. Review comments")).toContain(rule + ": make them without asking")
   })
 
-  // Fixed names in the system temp folder collided across parallel runs: the message files live in the repository's
-  // git folder, at the path git prints, and the write tool needs that absolute path.
-  test("commit message and body files are in the git folder, never in the temp folder", () => {
-    expect(section("## 5. Commit")).toContain(
-      "`git rev-parse --path-format=absolute --git-path ship-commit-message.txt`",
-    )
-    expect(section("## 7. Pull request")).toContain(
-      "`git rev-parse --path-format=absolute --git-path ship-pr-body.txt`",
-    )
-    for (const heading of ["## 5. Commit", "## 7. Pull request"])
-      expect(section(heading)).toContain("if the file already exists, read it first, then overwrite it")
-    expect(PROMPT_SHIP).not.toContain("/tmp/")
-    expect(PROMPT_SHIP).not.toContain("system temp folder")
+  // The commit message and the pull request body reach git and gh on standard input through a quoted heredoc with a
+  // unique delimiter: the shell expands nothing in them (backticks and $( in double quotes would run), and no file is
+  // written (fixed temp names collided across parallel runs, and a file in .git asks the guard every time).
+  test("commit message and body go through quoted heredocs, never the command line or a file", () => {
+    const commit = section("## 5. Commit")
+    expect(commit).toContain("`git commit -F - <<'PRAEX_SHIP_MESSAGE'`")
+    expect(commit).toContain("then a line with only `PRAEX_SHIP_MESSAGE`")
+    expect(commit).toContain("must not contain a line equal to `PRAEX_SHIP_MESSAGE`")
+    const pr = section("## 7. Pull request")
+    expect(pr).toContain("--body-file - <<'PRAEX_SHIP_BODY'`")
+    expect(pr).toContain("then a line with only `PRAEX_SHIP_BODY`")
+    expect(pr).toContain("must not contain a line equal to `PRAEX_SHIP_BODY`")
+    expect(PROMPT_SHIP).not.toMatch(/--body "|-m "/)
+    for (const path of ["--body-file <file>", "-F <file>", "--git-path", "/tmp/", "system temp folder", "write tool"])
+      expect(PROMPT_SHIP).not.toContain(path)
   })
 
   test("CI waits are bounded and fix rounds are capped at 3", () => {
