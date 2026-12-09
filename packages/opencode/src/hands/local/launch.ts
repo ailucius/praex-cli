@@ -46,9 +46,9 @@ export function findBrowser(opts: {
   const own = opts.env.PRAEX_BROWSER
   if (own && opts.exists(own)) return own
   if (opts.platform === "darwin") {
-    for (const root of ["/Applications", path.join(opts.home, "Applications")]) {
+    for (const root of ["/Applications", path.posix.join(opts.home, "Applications")]) {
       for (const app of MAC_APPS) {
-        const p = path.join(root, app)
+        const p = path.posix.join(root, app)
         if (opts.exists(p)) return p
       }
     }
@@ -108,13 +108,16 @@ export type Launched = {
   removeSocket(): void
 }
 
-const START_TIMEOUT_MS = 10_000
+/** A first start on a fresh Windows machine took more than 10 s (seen on a CI runner), so this allows 30. */
+const START_TIMEOUT_MS = 30_000
 /**
  * How long a close waits for the browser and its helpers to end on their own. The browser waits for its network service
  * to write the cookie store; under load that takes seconds, and killing either sooner loses the cookies. Chrome itself
  * stops waiting for it after about 10 s, so this waits longer than that.
  */
 const CLOSE_WAIT_MS = 15_000
+/** How long the pipe may still deliver what the browser wrote before it ended. */
+const PIPE_AFTER_EXIT_MS = 1_000
 /** After its helpers were killed: long enough for them to end. */
 const KILLED_WAIT_MS = 500
 
@@ -173,6 +176,10 @@ export async function launch(opts: {
     throw new Error(`Could not start the test browser: ${exitReason ?? "it did not start"}.`)
   }
   const cdp = connectPipe(child.stdio[3] as Writable, child.stdio[4] as Readable)
+  // Once the browser has ended, nothing more comes on its pipe. On Windows the pipe did not report its end for minutes
+  // after the browser was killed (seen on a CI runner), and calls waited on it all that time; they fail now, after a
+  // moment for what the browser wrote last.
+  void exited.then(() => setTimeout(() => cdp.close(), PIPE_AFTER_EXIT_MS).unref?.())
 
   /** True while a process of the group runs: the browser or one of its helpers. The group's id stays ours until then. */
   const groupRuns = () => {
@@ -227,7 +234,7 @@ export async function launch(opts: {
     cdp.send("Browser.getVersion").then(() => undefined, (e: Error) => e.message),
     exited.then(() => exitReason ?? "it exited"),
     new Promise<string>((r) => {
-      timer = setTimeout(() => r("it did not answer within 10 seconds"), START_TIMEOUT_MS)
+      timer = setTimeout(() => r("it did not answer within 30 seconds"), START_TIMEOUT_MS)
     }),
   ])
   clearTimeout(timer)

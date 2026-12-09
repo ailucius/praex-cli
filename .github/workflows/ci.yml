@@ -132,8 +132,6 @@ jobs:
 
       - name: Test browser tests (launch, backend, the tools end to end) with Chrome
         working-directory: packages/opencode
-        env:
-          PRAEX_TEST_CDP_TRACE: "1"
         run: bun test --timeout 30000 test/hands/local test/hands/e2e/testbrowser.test.ts
 
       - name: Test browser launch tests with Edge
@@ -149,10 +147,12 @@ jobs:
         working-directory: packages/opencode
         run: bun test --timeout 60000 test/command/ship-powershell.test.ts
 
+      # --skip-install: the build's own install for every platform breaks the hoisted install Windows needs (the
+      # bundler then finds neither @opentui nor @babel). This machine's install already has the win32-x64 packages.
       - name: Build the Windows binary
         if: ${{ !cancelled() }}
         working-directory: packages/opencode
-        run: bun run script/build.ts --only=win32-x64
+        run: bun run script/build.ts --only=win32-x64 --skip-install
 
       - name: Smoke test the Windows binary
         if: ${{ !cancelled() }}

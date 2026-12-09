@@ -186,12 +186,19 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     test("read lists new console errors and failed requests once", async () => {
       const s = sid()
       const { tabId } = await open(b, s, "/")
-      await sleep(300) // the page's fetch may answer a few milliseconds after its load event
-      const first = await read(b, s, tabId)
-      expect(first).toContain("\n\nConsole errors:\n- boom")
-      expect(first).toContain(`\n\nFailed requests:\n- 404 ${base}/missing`)
-      expect(section(first, "Console errors:")).toEqual(["boom"])
-      expect(section(first, "Failed requests:")).toEqual([`404 ${base}/missing`])
+      // The page's fetch may answer a moment after its load event (on a Windows runner more than 300 ms after): the
+      // lines are said once, so they are collected across reads.
+      const errors: string[] = []
+      const failed: string[] = []
+      for (let i = 0; i < 50 && !(errors.length && failed.length); i++) {
+        await sleep(100)
+        const text = await read(b, s, tabId)
+        if (!errors.length) expect(text).toContain("\n\nConsole errors:\n- boom")
+        errors.push(...(section(text, "Console errors:") ?? []))
+        failed.push(...(section(text, "Failed requests:") ?? []))
+      }
+      expect(errors).toEqual(["boom"])
+      expect(failed).toEqual([`404 ${base}/missing`])
       const second = await read(b, s, tabId)
       expect(second).not.toContain("Console errors:")
       expect(second).not.toContain("Failed requests:")
