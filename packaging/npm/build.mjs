@@ -194,13 +194,25 @@ export function buildPlatform(args, version, p, pkgRoot) {
   return dir
 }
 
+// The README's platform sentence, from the platforms this @praex/cli lists (never one npm does not have).
+const PLATFORM_SENTENCE = /^npm installs one prebuilt binary for your machine: [^\n]*?\. /m
+export function platformSentence(platforms) {
+  const labels = platforms.map((p) => p.label)
+  const list = labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels.join("")
+  return `npm installs one prebuilt binary for your machine: ${list}. `
+}
+export function mainReadme(platforms, text = fs.readFileSync(path.join(here, "README.md"), "utf8")) {
+  if (!PLATFORM_SENTENCE.test(text)) throw new Error("packaging/npm/README.md lost its 'npm installs one prebuilt binary' sentence")
+  return text.replace(PLATFORM_SENTENCE, platformSentence(platforms))
+}
+
 export function buildMain(args, version, platforms, pkgRoot) {
   const dir = path.join(pkgRoot, "praex")
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true })
   fs.copyFileSync(path.join(here, "launcher", "praex"), path.join(dir, "bin", "praex"))
   fs.chmodSync(path.join(dir, "bin", "praex"), 0o755)
-  fs.copyFileSync(path.join(here, "README.md"), path.join(dir, "README.md"))
+  fs.writeFileSync(path.join(dir, "README.md"), mainReadme(platforms))
   copyLegal(dir)
   writeJson(path.join(dir, "package.json"), {
     name: "@praex/cli",
@@ -271,9 +283,24 @@ export function platformFailure(output, published) {
   return !published && /\bE40[34]\b/.test(output) ? "warn" : "error"
 }
 
-// Publishes every platform package. Returns the platforms @praex/cli may list and the warnings to show.
-// deps: { publishOne(p) -> { ok, output }, everPublished(name) -> boolean }
+export function printWarning(w) {
+  console.log(process.env.GITHUB_ACTIONS ? `::warning title=npm publish::${w}` : `WARNING: ${w}`)
+}
+
+// The platforms @praex/cli never goes out without: Linux x64 and at least one macOS build.
+export function coreMissing(available) {
+  const names = new Set(available.map((p) => p.pkg))
+  const missing = []
+  if (!names.has("praex-linux-x64")) missing.push("praex-linux-x64")
+  if (!names.has("praex-darwin-arm64") && !names.has("praex-darwin-x64")) missing.push("macOS package")
+  return missing
+}
+
+// Publishes every platform package. Returns the platforms @praex/cli may list and the warnings, each also shown
+// the moment it happens. Throws, so @praex/cli is not published, unless Linux x64 and a macOS build are among them.
+// deps: { publishOne(p) -> { ok, output }, everPublished(name) -> boolean, warn?(text) }
 export function publishPlatforms(platforms, version, deps) {
+  const warn = deps.warn ?? printWarning
   const available = []
   const warnings = []
   for (const p of platforms) {
@@ -284,15 +311,22 @@ export function publishPlatforms(platforms, version, deps) {
     }
     if (platformFailure(r.output, deps.everPublished(p.pkg)) === "warn") {
       const why = (r.output.match(/npm (?:error|ERR!) (?:code )?(E40[34])/) ?? [])[1] ?? "E404/E403"
-      warnings.push(
+      const w =
         `${p.pkg}@${version} was not published (${why}: a new npm package; publish it once by hand and add the ` +
-          `trusted publisher). @praex/cli ${version} goes out without ${p.label}.`,
-      )
+        `trusted publisher). @praex/cli ${version} goes out without ${p.label}; ${p.label} reaches npm with the next ` +
+        `release (rerunning this one will not add it to ${version}).`
+      warnings.push(w)
+      warn(w)
       continue
     }
     throw new Error(`npm publish failed for ${p.pkg}@${version}`)
   }
-  if (!available.length) throw new Error("no platform package could be published; @praex/cli was NOT published")
+  const missing = coreMissing(available)
+  if (missing.length)
+    throw new Error(
+      `@praex/cli ${version} was NOT published: npm has no ${missing.join(" and no ")} at this version ` +
+        `(published: ${available.map((p) => p.pkg).join(", ") || "none"})`,
+    )
   return { available, warnings }
 }
 
@@ -393,7 +427,8 @@ async function main() {
   const r = publish(args, main, "@praex/cli", version)
   if (!r.ok) throw new Error(`npm publish failed for @praex/cli@${version}`)
 
-  for (const w of warnings) console.log(process.env.GITHUB_ACTIONS ? `::warning title=npm publish::${w}` : `WARNING: ${w}`)
+  if (warnings.length) console.log(`${warnings.length} warning(s), shown above:`)
+  for (const w of warnings) printWarning(w)
   console.log(args.publish ? `published @praex/cli@${version}` : `dry run done; tarballs in ${tgzDir}; nothing was published`)
 }
 

@@ -10,7 +10,9 @@ import {
   PLATFORMS,
   buildMain,
   buildPlatform,
+  mainReadme,
   platformFailure,
+  platformSentence,
   publishPlatforms,
   publishStep,
   tarballUrl,
@@ -99,29 +101,95 @@ test("a new package name refused with E404 or E403 is a warning; anything else i
 
 const byPkg = (name) => PLATFORMS.find((p) => p.pkg === name)
 
-test("a new platform npm refuses is left out; the others and @praex/cli still go out without it", () => {
-  const tried = []
-  const { available, warnings } = publishPlatforms(PLATFORMS, "0.1.80", {
+test("a new platform npm refuses is left out, the warning shows at once; the others and @praex/cli go out without it", () => {
+  const events = []
+  const list = [byPkg("praex-linux-x64"), byPkg("praex-windows-x64"), byPkg("praex-darwin-arm64"), byPkg("praex-darwin-x64")]
+  const { available, warnings } = publishPlatforms(list, "0.1.80", {
     publishOne: (p) => {
-      tried.push(p.pkg)
+      events.push(`publish ${p.pkg}`)
       return p.pkg === "praex-windows-x64" ? { ok: false, output: E404 } : { ok: true, output: "" }
     },
     everPublished: (name) => name !== "praex-windows-x64",
+    warn: (w) => events.push(`warn ${w.split(" ")[0]}`),
   })
-  assert.deepEqual(tried, PLATFORMS.map((p) => p.pkg))
-  assert.deepEqual(available.map((p) => p.pkg), PLATFORMS.map((p) => p.pkg).filter((n) => n !== "praex-windows-x64"))
+  // the warning comes right after the failure, before the next platform
+  assert.deepEqual(events, [
+    "publish praex-linux-x64",
+    "publish praex-windows-x64",
+    "warn praex-windows-x64@0.1.80",
+    "publish praex-darwin-arm64",
+    "publish praex-darwin-x64",
+  ])
+  assert.deepEqual(available.map((p) => p.pkg), ["praex-linux-x64", "praex-darwin-arm64", "praex-darwin-x64"])
   assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /^praex-windows-x64@0\.1\.80 was not published \(E404: a new npm package; publish it once by hand and add the trusted publisher\)\. @praex\/cli 0\.1\.80 goes out without Windows x64\.$/)
+  assert.equal(
+    warnings[0],
+    "praex-windows-x64@0.1.80 was not published (E404: a new npm package; publish it once by hand and add the trusted publisher). " +
+      "@praex/cli 0.1.80 goes out without Windows x64; Windows x64 reaches npm with the next release (rerunning this one will not add it to 0.1.80).",
+  )
 
-  // and @praex/cli built from what went out lists only those
+  // and @praex/cli built from what went out lists only those, and its README claims only those
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "praex-npm-avail-"))
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(buildMain(ARGS, "0.1.80", available, tmp), "package.json"), "utf8"))
-    assert.equal("praex-windows-x64" in pkg.optionalDependencies, false)
-    assert.deepEqual(Object.keys(pkg.optionalDependencies), available.map((p) => p.pkg))
+    const dir = buildMain(ARGS, "0.1.80", available, tmp)
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))
+    assert.deepEqual(Object.keys(pkg.optionalDependencies), ["praex-linux-x64", "praex-darwin-arm64", "praex-darwin-x64"])
+    const readme = fs.readFileSync(path.join(dir, "README.md"), "utf8")
+    assert.match(readme, /^npm installs one prebuilt binary for your machine: Linux x64, macOS Apple Silicon and macOS Intel\. Node 18/m)
+    assert.doesNotMatch(readme.match(/^npm installs[^\n]*/m)[0], /Windows/)
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test("@praex/cli is never published without Linux x64 and a macOS build", () => {
+  const ok = () => ({ ok: true, output: "" })
+  const refused = (names) => (p) => (names.includes(p.pkg) ? { ok: false, output: E404 } : { ok: true, output: "" })
+  const never = () => false
+  const quiet = () => {}
+  // Linux x64 refused (as a new name)
+  assert.throws(
+    () =>
+      publishPlatforms([byPkg("praex-linux-x64"), byPkg("praex-darwin-arm64"), byPkg("praex-windows-x64")], "0.1.80", {
+        publishOne: refused(["praex-linux-x64"]),
+        everPublished: never,
+        warn: quiet,
+      }),
+    /^Error: @praex\/cli 0\.1\.80 was NOT published: npm has no praex-linux-x64 at this version \(published: praex-darwin-arm64, praex-windows-x64\)$/,
+  )
+  // both macOS builds refused
+  assert.throws(
+    () =>
+      publishPlatforms([byPkg("praex-linux-x64"), byPkg("praex-darwin-arm64"), byPkg("praex-darwin-x64")], "0.1.80", {
+        publishOne: refused(["praex-darwin-arm64", "praex-darwin-x64"]),
+        everPublished: never,
+        warn: quiet,
+      }),
+    /npm has no macOS package at this version \(published: praex-linux-x64\)/,
+  )
+  // a release without Linux at all
+  assert.throws(
+    () => publishPlatforms([byPkg("praex-darwin-arm64")], "0.1.80", { publishOne: ok, everPublished: never, warn: quiet }),
+    /npm has no praex-linux-x64 at this version/,
+  )
+  // Linux x64 and one macOS build is enough
+  const { available } = publishPlatforms([byPkg("praex-linux-x64"), byPkg("praex-darwin-x64")], "0.1.80", {
+    publishOne: ok,
+    everPublished: never,
+    warn: quiet,
+  })
+  assert.deepEqual(available.map((p) => p.pkg), ["praex-linux-x64", "praex-darwin-x64"])
+})
+
+test("the README names exactly the platforms @praex/cli lists", () => {
+  const all = [byPkg("praex-linux-x64"), byPkg("praex-darwin-arm64"), byPkg("praex-darwin-x64"), byPkg("praex-windows-x64")]
+  assert.equal(
+    platformSentence(all),
+    "npm installs one prebuilt binary for your machine: Linux x64, macOS Apple Silicon, macOS Intel and Windows x64. ",
+  )
+  assert.match(mainReadme(all), /: Linux x64, macOS Apple Silicon, macOS Intel and Windows x64\. Node 18 or newer/)
+  // the source README must keep the sentence the build rewrites
+  assert.throws(() => mainReadme(all, "# @praex/cli\n\nno platform sentence here\n"), /lost its 'npm installs one prebuilt binary' sentence/)
 })
 
 test("a platform npm already has failing stops the run before @praex/cli", () => {
@@ -147,8 +215,9 @@ test("versions already on npm count as there; nothing publishable at all is an e
       publishPlatforms([byPkg("praex-windows-x64")], "0.1.80", {
         publishOne: () => ({ ok: false, output: E404 }),
         everPublished: () => false,
+        warn: () => {},
       }),
-    /no platform package could be published; @praex\/cli was NOT published/,
+    /@praex\/cli 0\.1\.80 was NOT published: npm has no praex-linux-x64 and no macOS package at this version \(published: none\)/,
   )
 })
 
