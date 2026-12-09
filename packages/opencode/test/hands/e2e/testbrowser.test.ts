@@ -176,6 +176,8 @@ describe.skipIf(!chrome)(`e2e test browser through the tools (Chrome: ${chrome ?
     const events = yield* EventV2Bridge.Service
     const agent = yield* (yield* Agent.Service).get("build")
     const session = yield* (yield* Session.Service).create({ title: "Test browser e2e", permission: MANUAL })
+    // Start from "nothing registered": a mode an earlier registry load registered would be OR-ed into this one.
+    resetMode()
     const tools = new Map((yield* registry.all()).map((tool) => [tool.id, tool]))
     // The registry registered the mode from the config, and the eight tools with it.
     expect(mode()).toEqual({ hands: false, test: true })

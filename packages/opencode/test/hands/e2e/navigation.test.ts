@@ -11,6 +11,7 @@ import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Agent } from "../../../src/agent/agent"
 import { Config } from "../../../src/config/config"
 import { RuntimeFlags } from "../../../src/effect/runtime-flags"
+import { resetMode } from "../../../src/hands/local/mode"
 import { Permission } from "../../../src/permission"
 import { MessageID } from "../../../src/session/schema"
 import { Session } from "../../../src/session/session"
@@ -38,6 +39,7 @@ const it = testEffect(
 )
 
 afterEach(async () => {
+  resetMode() // each registry load below registered the browser mode: the next file starts from none
   await disposeAllInstances()
 })
 
