@@ -153,6 +153,23 @@ describe("/ship", () => {
     expect(PROMPT_SHIP).not.toContain("real result")
   })
 
+  // Round 7: a run wrote "exit code 0, no output (both tests ran without assertion errors)" for a script that ran no
+  // tests, and never found the pytest launcher that was on PATH. No summary line means no claim in any wording, and
+  // the test command is looked up before anything is tested.
+  test("no summary line, no claim in any wording; the test command is found first, never installed", () => {
+    const rule =
+      'Without the runner\'s summary line, do not write that tests ran, passed, succeeded or had no errors, in any wording; write only "not tested" and why.'
+    for (const heading of ["## 7. Pull request", "## Report"]) expect(section(heading)).toContain(rule)
+    const look = section("## 3. Look at the change")
+    expect(look).toContain("The test command, found before you test anything")
+    expect(look).toContain(
+      "the repository's own instructions (README, package.json scripts, Makefile, pyproject.toml or CI config)",
+    )
+    expect(look).toContain("then which runner exists on PATH (for example `command -v pytest`")
+    expect(look).toContain("`npm test` when package.json has a test script")
+    expect(look).toContain("Only then fall back to anything else. Never install a runner.")
+  })
+
   test("reasons come from the code, the diff, the request or the comments, never invented", () => {
     expect(section("## 7. Pull request")).toContain(
       "use only reasons you can point to in the code, the diff, the user's request or the comments; otherwise say the reason is not known. Never invent one.",
