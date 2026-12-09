@@ -78,6 +78,9 @@ const EXE = new Uint8Array(Buffer.concat([Buffer.from("MZ"), Buffer.alloc(300_00
 // ---- a fake file system with Windows' rules for a running exe ----
 // A locked file is a running image: it cannot be overwritten, deleted or replaced, but it can be
 // renamed, and the lock moves with it (the process keeps running from the new name).
+// Paths are kept with forward slashes: on Windows the code under test joins with backslashes.
+const slash = (p: string) => p.replaceAll("\\", "/")
+
 class WindowsFs implements SwapFs {
   files = new Map<string, { data: string; locked: boolean }>()
   /** fail a move of a staged update (".praex-update-*") onto this path, like a scanner holding the file */
@@ -87,6 +90,13 @@ class WindowsFs implements SwapFs {
   calls: string[] = []
   constructor(entries: Record<string, string>, locked: string[] = []) {
     for (const [p, data] of Object.entries(entries)) this.files.set(p, { data, locked: locked.includes(p) })
+    // every method sees forward-slash paths, whatever the platform's path module produced
+    const raw = { copyFile: this.copyFile, chmod: this.chmod, rename: this.rename, rm: this.rm, readdir: this.readdir }
+    this.copyFile = (from, to) => raw.copyFile.call(this, slash(from), slash(to))
+    this.chmod = (file, mode) => raw.chmod.call(this, slash(file), mode)
+    this.rename = (from, to) => raw.rename.call(this, slash(from), slash(to))
+    this.rm = (file, opts) => raw.rm.call(this, slash(file), opts)
+    this.readdir = (dir) => raw.readdir.call(this, slash(dir))
   }
   private err(code: string, op: string, p: string) {
     return Object.assign(new Error(`${code}: ${op} '${p}'`), { code })
@@ -98,7 +108,7 @@ class WindowsFs implements SwapFs {
     if (this.files.get(to)?.locked) throw this.err("EBUSY", "copyfile", to)
     this.files.set(to, { data: src.data, locked: false })
   }
-  async chmod(file: string) {
+  async chmod(file: string, _mode?: number) {
     if (!this.files.has(file)) throw this.err("ENOENT", "chmod", file)
   }
   async rename(from: string, to: string) {
@@ -126,10 +136,10 @@ class WindowsFs implements SwapFs {
     this.files.delete(file)
   }
   async readdir(dir: string) {
-    return [...this.files.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p))
+    return [...this.files.keys()].filter((p) => path.posix.dirname(p) === dir).map((p) => path.posix.basename(p))
   }
   names(dir: string) {
-    return [...this.files.keys()].filter((p) => path.dirname(p) === dir).map((p) => path.basename(p)).sort()
+    return [...this.files.keys()].filter((p) => path.posix.dirname(p) === slash(dir)).map((p) => path.posix.basename(p)).sort()
   }
 }
 

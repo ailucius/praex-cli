@@ -189,7 +189,15 @@
     }
 
     Write-Host 'Verifying checksum...'
-    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    # .NET, not Get-FileHash: Windows PowerShell 5.1 started from a PowerShell 7 window inherits 7's module
+    # path, and Get-FileHash is then missing (seen on a Windows Server 2025 runner).
+    $stream = [IO.File]::OpenRead($zip)
+    try {
+      $sha = [Security.Cryptography.SHA256]::Create()
+      $got = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })
+    } finally {
+      $stream.Dispose()
+    }
     if ($got -ne $want.ToLowerInvariant()) {
       Fail "checksum mismatch for $asset. Nothing was installed." @(
         "expected: $($want.ToLowerInvariant())",
