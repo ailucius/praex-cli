@@ -275,7 +275,7 @@
   }
   Write-Host ''
   if ($inSession) { Write-Host '  Start it:           praex' } else { Write-Host "  Start it:           $exe" }
-  Write-Host '  Free hosted model:  praex login   (Velox III: free, every day)'
+  Write-Host '  Free hosted model:  praex login   (Velox IV: free, every day)'
   Write-Host '  Or bring your own keys. praex speaks every major provider.'
   Write-Host '  Other terminals that were already open need a restart to find praex.'
 }
