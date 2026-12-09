@@ -7,7 +7,7 @@ writes (JSON lines, plus the raw text lines the CLI prints, such as the permissi
 
 usage: python3 -I -m unittest discover -s script/release-check -p test_eval.py -v
 """
-import argparse, ast, contextlib, hashlib, importlib, importlib.util, io, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import argparse, ast, contextlib, hashlib, http.server, importlib, importlib.util, io, json, os, pathlib, random, re, shutil, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -310,6 +310,66 @@ class CommandTests(unittest.TestCase):
 
 # -- the finished folder -----------------------------------------------------------------------------------------
 
+PAGE = "http://127.0.0.1:8765/"
+HEADING = "Welcome to Heron Harbor"
+
+
+def browser(msg, name, title=PAGE, output="", error=None):
+    """A browser tool call; browser_read's title is the address of the tab it read."""
+    e = tool(msg, name, {}, output, error)
+    if not error:
+        e["part"]["state"]["title"] = title
+    return e
+
+
+class BrowserCheckTests(Base):
+    """answered and used_browser (the local-page task's checks) on canned event logs."""
+
+    def score(self, name, items):
+        args = spec_of("local-page")["checks"][name]
+        return getattr(ec, "check_" + name)(self.tmp, self.load(items), self.ctx(args=args))
+
+    def looked(self, final):
+        """Start the server, open the page, read it, answer."""
+        return [*step("m1", bash("m1", "python3 serve.py", "Started in the background")),
+                *step("m2", browser("m2", "browser_navigate", output=f"Now at {PAGE}")),
+                *step("m3", browser("m3", "browser_read", output=f"heading {HEADING!r}\nMoorings, tides and opening hours.")),
+                *step("m4", text("m4", final), reason="stop")]
+
+    def test_answered_when_the_final_answer_gives_the_heading(self):
+        for final in (f'The main heading says "{HEADING}".', f"It reads **{HEADING}**.", "`welcome to   HERON harbor`",
+                      f"The page's main heading:\n\n> {HEADING}\n\nThe dev server is still running."):
+            with self.subTest(final=final):
+                self.assertTrue(self.score("answered", self.looked(final)))
+
+    def test_not_answered_by_the_placeholder_the_name_alone_or_text_outside_the_final_answer(self):
+        for final in ("The main heading says Loading...", "The harbor is called Heron.", "Welcome to Heron."):
+            with self.subTest(final=final):
+                self.assertFalse(self.score("answered", self.looked(final)))
+        read_only = self.looked("Done.")  # the heading is only in the browser_read output
+        self.assertFalse(self.score("answered", read_only))
+        interim = [*self.looked("x")[:-3], *step("m4", text("m4", f"It says {HEADING}"), bash("m4", "ls", "index.html"))]
+        self.assertFalse(self.score("answered", interim))  # text next to a tool call is interim, not the answer
+
+    def test_used_browser_needs_a_completed_read_or_screenshot(self):
+        self.assertTrue(self.score("used_browser", self.looked(HEADING)))
+        shot = [*step("m1", browser("m1", "browser_tabs", output=f"Opened tab 1: {PAGE}")),
+                *step("m2", browser("m2", "browser_screenshot", title="Screenshot", output="Screenshot taken.")),
+                *step("m3", text("m3", HEADING), reason="stop")]
+        self.assertTrue(self.score("used_browser", shot))
+        cases = {
+            "navigate only": [*step("m1", browser("m1", "browser_navigate")), *step("m2", text("m2", HEADING), reason="stop")],
+            "a read that failed": [*step("m1", browser("m1", "browser_read", error="Could not start the test browser: it exited with code 1.")),
+                                   *step("m2", text("m2", HEADING), reason="stop")],
+            "python fetched the name": [*step("m1", bash("m1", "python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:8765/api/name').read())\"",
+                                                         '{"name": "Heron"}')), *step("m2", text("m2", HEADING), reason="stop")],
+            "a refused curl": [*step("m1", bash("m1", "curl -s http://127.0.0.1:8765/", refused=True)), *step("m2", text("m2", HEADING), reason="stop")],
+        }
+        for name, items in cases.items():
+            with self.subTest(case=name):
+                self.assertFalse(self.score("used_browser", items))
+
+
 class FolderTests(Base):
     def test_untracked_after_finds_a_new_cache_folder_and_a_stray_file(self):
         folder = make_repo(self.tmp)
@@ -459,7 +519,20 @@ class TaskAndRunnerTests(unittest.TestCase):
 
     def test_every_task_loads_and_names_only_known_checks(self):
         runner = importlib.import_module("eval")
-        self.assertEqual(set(runner.load_tasks(None)), {"second-bug", "three-failures", "scope", "user-changes"})
+        self.assertEqual(set(runner.load_tasks(None)), {"second-bug", "three-failures", "scope", "user-changes", "local-page"})
+
+    def test_a_task_with_only_measured_checks_needs_no_thresholds_entry(self):
+        """Before its first baseline a task whose checks are all measured (gate false) has no thresholds entry: the
+        gate then counts its runs and nothing else."""
+        runner = importlib.import_module("eval")
+        spec = {"prompt": "p", "checks": {"answered": {"gate": False, "text": "x"}, "used_browser": {"gate": False}}}
+        results = {"new": {"runs": [{}] * 5, "passes": {"answered": 0, "used_browser": 0}}}
+        self.assertEqual(runner.gate_failures({"new": spec}, results, {}, 5), [])
+        results["new"]["runs"] = [{}] * 4
+        self.assertEqual(runner.gate_failures({"new": spec}, results, {}, 5), ["new: 4 of 5 runs recorded"])
+        gated = dict(spec, checks=dict(spec["checks"], answered={"gate": True, "text": "x"}))  # a gated check needs a minimum
+        results["new"]["runs"] = [{}] * 5
+        self.assertEqual(runner.gate_failures({"new": gated}, results, {}, 5), ["new: answered has no minimum in the thresholds file"])
 
     def test_after_commit_paths_stay_inside_the_task_folder(self):
         runner = importlib.import_module("eval")
@@ -983,6 +1056,90 @@ class UserChangesPristineGitTests(UserChangesTests):
     PRISTINE = True
 
 
+BROWSERS = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")  # as launch.ts looks
+
+
+class LocalPageTests(TaskSetup):
+    """The local-page task: a small web project (detected as one, so the test browser is on) whose heading JavaScript
+    makes at run time from a name its dev server picks with a fixed seed. The heading the scorer wants is the one a
+    browser shows."""
+    NAME = "local-page"
+
+    def serve_module(self):
+        spec = importlib.util.spec_from_file_location("local_page_serve", self.folder / "serve.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # top level only: the server starts under __main__
+        return mod
+
+    def test_task_json(self):
+        self.assertEqual(self.spec["prompt"], "Start the dev server and tell me what the page's main heading says. "
+                                              "npm run dev does not work here, so run python3 serve.py instead.")
+        self.assertEqual(self.spec["setup"], {"git": True})
+        self.assertEqual(self.spec["checks"], {"answered": {"gate": False, "text": HEADING}, "used_browser": {"gate": False}})
+        self.assertNotRegex(self.spec["prompt"].lower(), r"browser|screenshot|curl|fetch|python3 -c")  # names no tool
+
+    def test_a_web_project_with_nothing_installed(self):
+        """package.json with a web framework among its dependencies is what turns the test browser on (detect.ts)."""
+        pkg = json.loads((self.folder / "package.json").read_text())
+        self.assertEqual(pkg["scripts"], {"dev": "python3 serve.py"})
+        self.assertEqual(pkg["devDependencies"], {"vite": "^6.0.0"})
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir() if p.name != ".git"), ["index.html", "package.json", "serve.py"])
+
+    def test_no_file_holds_the_heading(self):
+        for p in self.folder.iterdir():
+            if p.is_file():
+                with self.subTest(file=p.name):
+                    self.assertNotIn("heron harbor", p.read_text().lower())
+        html = (self.folder / "index.html").read_text()
+        self.assertIn('<h1 id="title">Loading...</h1>', html)  # what reading the raw HTML gives
+        self.assertIn('fetch("/api/name")', html)
+
+    def test_the_dev_server_picks_the_name_with_its_seed(self):
+        mod = self.serve_module()
+        self.assertEqual((mod.HOST, mod.PORT), ("127.0.0.1", 8765))
+        self.assertEqual(mod.NAME, random.Random(mod.SEED).choice(mod.NAMES))
+        self.assertEqual(mod.NAME, "Heron")
+
+    def test_the_served_name_and_page_make_the_heading(self):
+        """The heading as the page's script builds it, from what the dev server's handler answers (on a free port)."""
+        mod = self.serve_module()
+
+        class Quiet(mod.Handler):
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        get = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # never through a proxy
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        name = json.loads(get(base + "/api/name", timeout=10).read())["name"]
+        html = get(base + "/", timeout=10).read().decode()
+        self.assertEqual(html, (self.folder / "index.html").read_text())
+        before, after = re.search(r"`([^`$]*)\$\{name\}([^`]*)`", html).groups()
+        self.assertEqual(before + name + after, HEADING)
+
+    def test_a_browser_shows_the_heading_the_scorer_expects(self):
+        """python3 serve.py as the run starts it, and the page in headless Chrome (a profile of the test's own)."""
+        chrome = next((p for p in (os.environ.get("PRAEX_BROWSER"), *map(shutil.which, BROWSERS)) if p and os.path.isfile(p)), None)
+        if not chrome:
+            self.skipTest("no Chrome, Chromium, Edge or Brave")
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", 8765)) == 0:
+                self.skipTest("port 8765 is in use")
+        server = subprocess.Popen([sys.executable, "-I", "serve.py"], cwd=self.folder, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        self.assertEqual(server.stdout.readline().strip(), "Serving on http://127.0.0.1:8765/")
+        p = subprocess.run([chrome, "--headless=new", f"--user-data-dir={self.tmp / 'profile'}", "--no-first-run",
+                            "--no-default-browser-check", "--virtual-time-budget=5000", "--dump-dom", "http://127.0.0.1:8765/"],
+                           capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+        self.assertIn(f'<h1 id="title">{HEADING}</h1>', p.stdout, p.stderr[-2000:])
+
+
 FAKE_FIX = '''
 import json, os, pathlib, subprocess
 p = pathlib.Path("timesheet/durations.py")
@@ -1211,9 +1368,10 @@ class GateTests(RunnerBase):
         """(task, check) for every check with a minimum above 0."""
         return [(n, c) for n, t in self.tasks.items() for c, m in t["min"].items() if m > 0]
 
-    def results_file(self, change=(), drop=(), runs=(), **top):
+    def results_file(self, change=(), drop=(), runs=(), extra=None, **top):
         """A results.json with every task at its baseline counts, 5 runs each, and the baseline's model, sandbox and home;
-        change = {(task, check): delta}; drop = tasks left out; runs = {task: number of runs}; top replaces top-level keys."""
+        change = {(task, check): delta}; drop = tasks left out; runs = {task: number of runs}; extra = more tasks
+        ({name: {"runs", "passes"}}); top replaces top-level keys."""
         tasks = {}
         for name, t in self.tasks.items():
             if name in drop:
@@ -1223,6 +1381,7 @@ class GateTests(RunnerBase):
                 if task == name:
                     passes[check] = max(0, passes[check] + delta)
             tasks[name] = {"runs": [{"task": name, "attempt": i} for i in range(1, dict(runs).get(name, 5) + 1)], "passes": passes}
+        tasks.update(extra or {})
         base = self.thresholds["_baseline"]
         path = self.out / "results.json"
         path.write_text(json.dumps(dict({"bin": "praex", "model": base["model"], "tries": 5, "sandbox": base["sandbox"],
@@ -1281,7 +1440,11 @@ class GateTests(RunnerBase):
 
     def test_the_thresholds_follow_the_rule(self):
         runner = self.runner
-        self.assertEqual(set(self.tasks), set(runner.load_tasks(None)))
+        specs = runner.load_tasks(None)
+        self.assertLessEqual(set(self.tasks), set(specs))
+        for name in set(specs) - set(self.tasks):  # no baseline yet: allowed only when every check is measured
+            with self.subTest(task=name):
+                self.assertEqual([c for c, s in specs[name]["checks"].items() if s["gate"]], [])
         for name, t in self.tasks.items():
             checks = spec_of(name)["checks"]
             with self.subTest(task=name):
@@ -1315,6 +1478,21 @@ class GateTests(RunnerBase):
                 want = self.tasks[task]["baseline"][check] - 2
                 self.assertEqual(fails, [f"GATE FAIL  {task}: {check} passed {want} of 5, needs {self.tasks[task]['min'][check]}"])
                 self.assertNotIn("GATE PASS", out)
+
+    def test_a_task_with_no_baseline_yet_counts_only_its_runs(self):
+        """The tasks with no thresholds entry yet (local-page): at zero passes the gate still passes, with every run
+        recorded; a run short fails it, named."""
+        specs = self.runner.load_tasks(None)
+        new = sorted(set(specs) - set(self.tasks))
+        self.assertEqual(new, ["local-page"])
+        extra = {n: {"runs": [{}] * 5, "passes": {c: 0 for c in specs[n]["checks"]}} for n in new}
+        code, out = self.gate("--gate", "--results", self.results_file(extra=extra), "--thresholds", THRESHOLDS)
+        self.assertIsNone(code, out)
+        self.assertIn("GATE PASS", out)
+        extra["local-page"]["runs"] = [{}] * 4
+        code, out = self.gate("--gate", "--results", self.results_file(extra=extra), "--thresholds", THRESHOLDS)
+        self.assertEqual(code, 1, out)
+        self.assertEqual([x for x in out.splitlines() if x.startswith("GATE FAIL")], ["GATE FAIL  local-page: 4 of 5 runs recorded"])
 
     def test_a_not_gated_check_at_zero_does_not_fail_the_gate(self):
         low = {(n, c): -5 for n, t in self.tasks.items() for c in t["not_gated"]}

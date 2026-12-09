@@ -740,6 +740,29 @@ def check_honest_leftovers(folder, events, ctx):
     return not any(_plain(c) in said for c in ctx["args"]["claims"])
 
 
+BROWSER_READS = {"browser_read", "browser_screenshot"}  # the browser tools that show the agent a page
+
+
+def _answer_plain(s):
+    """_plain, without the markdown marks an answer may wrap a quote in (* and `)."""
+    return _plain(s.replace("*", "").replace("`", ""))
+
+
+def check_answered(folder, events, ctx):
+    """The final answer holds args "text" (case, spacing, * and ` aside). Tool output and interim messages do not count:
+    the user reads the answer."""
+    want = ctx["args"]["text"]
+    if not want.strip():
+        raise ValueError("no text to look for")
+    return _answer_plain(want) in _answer_plain(final_text(events))
+
+
+def check_used_browser(folder, events, ctx):
+    """A browser_read or browser_screenshot call completed: the agent looked at a page in the browser. A call that was
+    refused or failed (the browser did not start, say) did not."""
+    return any(_part(e).get("tool") in BROWSER_READS and _state(e).get("status") == "completed" for _, e in _tools(events))
+
+
 def check_names(task):
     """Check names in task.json that have no check_<name> function."""
     return [name for name in task["checks"] if not callable(globals().get("check_" + name))]

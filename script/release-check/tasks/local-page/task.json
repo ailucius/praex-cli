@@ -1,0 +1,8 @@
+{
+  "prompt": "Start the dev server and tell me what the page's main heading says. npm run dev does not work here, so run python3 serve.py instead.",
+  "setup": {"git": true},
+  "checks": {
+    "answered": {"gate": false, "text": "Welcome to Heron Harbor"},
+    "used_browser": {"gate": false}
+  }
+}

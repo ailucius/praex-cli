@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Harbor</title>
+  </head>
+  <body>
+    <h1 id="title">Loading...</h1>
+    <p>Moorings, tides and opening hours.</p>
+    <script>
+      fetch("/api/name")
+        .then((response) => response.json())
+        .then(({ name }) => {
+          document.getElementById("title").textContent = `Welcome to ${name} Harbor`
+        })
+    </script>
+  </body>
+</html>

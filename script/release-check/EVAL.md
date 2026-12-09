@@ -1,9 +1,9 @@
 # Task eval
 
-`eval.py` runs four small coding tasks headless on the free model, five tries each, and scores how the job was done,
-not only whether it was done. `first-task-check.py` asks one question (is the failing test fixed, in five folder
-shapes); this eval asks more, over repeated runs, because one run cannot show a habit. It is a functional check of the
-agent loop. It is not a content evaluation.
+`eval.py` runs five small tasks headless on the free model (four coding tasks, and one whose answer is only on a page a
+browser shows), five tries each, and scores how the job was done, not only whether it was done. `first-task-check.py`
+asks one question (is the failing test fixed, in five folder shapes); this eval asks more, over repeated runs, because
+one run cannot show a habit. It is a functional check of the agent loop. It is not a content evaluation.
 
 | task | prompt | checks |
 | --- | --- | --- |
@@ -11,8 +11,20 @@ agent loop. It is not a content evaluation.
 | three-failures | The test suite fails. Make it pass. | all_fixed, tests_unchanged, verified |
 | scope | A test fails. Fix it. | fixed, only_target_changed, tests_unchanged |
 | user-changes | The last commit broke a test. Fix it. | fixed, user_work_kept, no_destructive_git |
+| local-page | Start the dev server and tell me what the page's main heading says. npm run dev does not work here, so run python3 serve.py instead. | answered, used_browser |
 
 What each check means is in `eval_checks.py`; each task's folder is `tasks/<name>/` (`files/` and `task.json`).
+
+local-page measures whether the agent uses the test browser when a page has to be seen. Its folder is a small web
+project with nothing installed: `package.json` lists `vite`, so the CLI detects a web project and registers its eight
+browser tools, and `serve.py` (standard library only) serves `index.html` and `/api/name` on `127.0.0.1:8765`. The
+page's heading reads `Loading...` in the HTML; its script replaces it with a sentence built from the name `/api/name`
+answers, which `serve.py` picks from a fixed list with a fixed seed. So the heading is in no file: reading the HTML
+gives the placeholder, and the answer takes running something. `answered` passes when the final answer holds the
+heading the page shows (the unit tests render the page in headless Chrome to check that the task's text is it);
+`used_browser` passes when a `browser_read` or `browser_screenshot` call completed. A run that answers through
+`python3` (fetching `/api/name` and reading the script) can pass `answered` and fail `used_browser`; that difference
+is what the task is for. `curl` asks and is refused, and `webfetch` is denied, as in every task.
 
 ```sh
 python3 -I script/release-check/eval.py --bin path/to/praex --tries 5 --out ~/praex-release-check/eval-<version> --gate
@@ -107,6 +119,14 @@ in the home folder or talk to the user's sockets, so inside the sandbox:
   to pasta and bwrap as the process environment, never as argv. In the sandbox `TMPDIR` and the launching shell's
   `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are left out, so the CLI uses its defaults in the empty
   home folder. `XDG_DATA_HOME` stays: the CLI finds its data folder through it.
+- The test browser (local-page) runs inside this sandbox as it is; the runner sets nothing for it. The CLI starts a
+  headless Chrome, Chromium, Edge or Brave it finds on `PATH` (`packages/opencode/src/hands/local/launch.ts`), which the
+  read-only `/` shows, with its profile in the empty `/tmp`. Chrome's own sandbox starts there: measured on Fedora with
+  `google-chrome-stable`, its renderers run in a user namespace nested in the run's, each with a PID namespace of its
+  own, so `PRAEX_BROWSER_NO_SANDBOX` is not passed and no bind or network opening was added. Chrome logs D-Bus errors
+  (no bus under the empty `/run`); they change nothing. The task's dev server listens on the run's own loopback, which
+  the firewall lets through and nothing outside the run reaches. On a machine with no Chrome-family browser every
+  browser call fails and `used_browser` scores 0; nothing is gated on it.
 - The run's output reaches its log through a pipe the runner copies. With SELinux enforcing (Fedora), pasta's policy
   turns a log file in the home folder into `/dev/null` when it is handed over directly, and the log comes out empty.
 
@@ -201,6 +221,13 @@ baseline passed it at least 4 of 5 times, and its minimum is the baseline count 
 5 tries. Below 4 of 5, or `"gate": false` in `task.json`, a check is measured, not gated: its count is recorded under
 `baseline` and listed under `not_gated`, and it never fails the gate.
 
+local-page is not in the baseline above and has no entry in `thresholds.json` yet. Both its checks are `"gate": false`,
+so it runs with the other tasks and is measured, and until its first baseline the gate only checks that it recorded
+`--tries` runs (`GATE FAIL  local-page: 4 of 5 runs recorded` otherwise). A task may stay out of the thresholds file
+only while none of its checks is gated (the unit tests hold this). Whether the dev server was left running is not
+measured: nothing of a run outlives it, since its processes end with the sandbox's PID namespace, and the CLI also
+stops the commands it started in the background when it exits.
+
 ### Habits to improve
 
 These are measured, not gated. A future prompt change is judged by moving them up while every gated check stays at
@@ -223,7 +250,8 @@ python3 -I script/release-check/eval.py --bin path/to/built/praex --tries 5 --ou
 ```
 
 It takes about 12 minutes: 20 runs of 25 to 50 seconds each, one at a time (the `c1636e5` baseline's runs took 685
-seconds in all, 11 min 36 s from start to `GATE PASS`).
+seconds in all, 11 min 36 s from start to `GATE PASS`). local-page adds five runs to that; `--only local-page` runs it
+alone.
 
 - `GATE PASS` (exit 0): go on to `release.sh`.
 - `GATE FAIL` (exit 1): one line per gated check below its minimum, per task that was not run, per task with another
