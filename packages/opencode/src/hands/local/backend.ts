@@ -22,7 +22,7 @@ import { launch, makeProfileDir, sweepProfiles, type Launched } from "./launch"
 export const IDLE_TAB = "That tab closed when the test browser stopped after 15 minutes without use. Open the page again."
 export const FILE_URL = "The test browser does not open file:// pages. Serve the folder and open its localhost address."
 
-/** The browser closes after this long without a call. Its profile stays, so a reopened page keeps cookies and storage. */
+/** The browser closes after this long without a call. Its profile stays, so a reopened page keeps persistent cookies and storage, while session cookies end at the idle close. */
 export const IDLE_MS = 15 * 60_000
 const CALL_MS = 30_000
 /** Per heading in a read: at most this many lines, each cut to LINE_MAX characters. */
