@@ -419,7 +419,9 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     // And that profile is removed with it. A folder left over is described (its age and contents) in the failure.
     const closed = Date.now()
     const after = profiles()
-    expect([...after].filter((d) => !before.has(d)).map((d) => describeDir(d, closed))).toEqual([])
+    const left = [...after].filter((d) => !before.has(d))
+    // Thrown rather than compared: a long text in an expect diff is cut in the middle.
+    if (left.length) throw new Error(`Profile folders left after close():\n${left.map((d) => describeDir(d, closed)).join("\n")}`)
     expect(after).toEqual(before)
   }, 60_000)
 
