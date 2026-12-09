@@ -135,11 +135,22 @@ describe("/ship", () => {
   // Round 5 model runs: "passed" from a script that printed nothing plus an added echo; invented reasons in a body
   // and in a suggested reply; a body that still described the first, wrong change after a fix round; an unrelated
   // README line committed with the fix.
-  test("a pass needs output that shows tests ran and passed", () => {
-    expect(section("## 7. Pull request")).toContain(
-      'A test passed only when its output shows tests ran and passed (a count, or the runner\'s pass line). A command that prints nothing, or an echo you added, is not a test result: write "not tested" and why.',
+  // Round 6 made it mechanical: a pass is the runner's own summary line copied as printed; no output, an exit code
+  // alone, an added echo or asserts typed by the model are "not tested".
+  test("a pass is the test runner's own summary line, copied as printed", () => {
+    for (const heading of ["## 7. Pull request", "## Report"]) {
+      const text = section(heading)
+      expect(text).toContain("the test runner's own summary line, copied exactly as printed")
+      expect(text).toContain(
+        "(a script that printed nothing, an exit code alone, an echo you added, asserts you typed yourself)",
+      )
+      expect(text).toContain("Exit code 0 with no output is not a pass.")
+    }
+    expect(section("## 7. Pull request")).toContain('"`pytest -q`: 2 passed in 0.01s"')
+    expect(section("## Report")).toMatch(
+      /^Fixed: .*each test command you actually ran with the runner's summary line as printed, or "not tested" and why/m,
     )
-    expect(section("## Report")).toContain("A command that prints nothing, or an echo you added, is not a test result")
+    expect(PROMPT_SHIP).not.toContain("real result")
   })
 
   test("reasons come from the code, the diff, the request or the comments, never invented", () => {
@@ -167,10 +178,22 @@ describe("/ship", () => {
     expect(never).toContain("Change the title or body of a pull request you did not create in this run")
   })
 
-  test("a file is staged only when its diff is about the same change", () => {
-    expect(section("## 5. Commit")).toContain(
-      "A file belongs to the change only if its diff is about the same change; when unsure, leave it out and list it under Left out of the commit.",
-    )
+  // Round 6 made staging predictable instead of a judgment call: the user's staged files exactly, otherwise every
+  // modified tracked file plus the untracked files of the change, never secrets or build output. The report names
+  // every committed file, and the body covers them.
+  test("staging: the user's staged files, else every modified tracked file; the report lists what was committed", () => {
+    const commit = section("## 5. Commit")
+    expect(commit).toContain("commit exactly the staged files")
+    expect(commit).toContain("stage every modified tracked file (`git diff --name-only` lists them)")
+    expect(commit).toContain("Do not guess whether a tracked edit is related: all of them go in.")
+    expect(commit).toContain("Add untracked files only when they are part of the change")
+    expect(commit).toContain("or build output (compiled files, bundles, caches, logs), even when they are tracked")
+    expect(PROMPT_SHIP).not.toContain("A file belongs to the change only if")
+    expect(section("## 7. Pull request")).toContain("and cover every committed file")
+    const report = section("## Report")
+    expect(report).toMatch(/^Committed: <every file that went into the commits of this run, or "nothing">$/m)
+    expect(report.indexOf("\nCommitted: ")).toBeGreaterThan(-1)
+    expect(report.indexOf("\nCommitted: ")).toBeLessThan(report.indexOf("\nLeft out of the commit: "))
   })
 
   test("clear in-scope review changes are made without asking", () => {
@@ -205,17 +228,15 @@ describe("/ship", () => {
   })
 
   // A model run wrote "existing tests still pass" into a pull request body when no test command had run. The body
-  // and the report's Fixed lines may only name commands run in this session, with their real result.
+  // and the report's Fixed lines may only name commands run in this session, with the runner's summary line.
   test("testing claims: only commands actually run, else not tested and why", () => {
     for (const heading of ["## 7. Pull request", "## Report"]) {
       const text = section(heading)
       expect(text).not.toBe("")
       expect(text).toContain("actually ran in this session")
-      expect(text).toContain("real result")
       expect(text).toContain('"not tested" and why')
       expect(text).toContain("Never describe a check you did not run")
     }
-    expect(section("## Report")).toMatch(/^Fixed: .*actually ran with their real result, or "not tested" and why/m)
   })
 
   // Model runs described "restoring" code that, against the base branch, ends up unchanged. What changed is the pull
@@ -244,7 +265,7 @@ describe("/ship", () => {
   })
 
   test("the final report has a fixed shape", () => {
-    for (const line of ["PR:", "CI:", "Fixed:", "Left out of the commit:", "Needs you:"])
+    for (const line of ["PR:", "CI:", "Fixed:", "Committed:", "Left out of the commit:", "Needs you:"])
       expect(PROMPT_SHIP).toContain(line)
   })
 

@@ -230,7 +230,7 @@ Share current session. [Learn more](/docs/share).
 
 ### ship
 
-Commit, push, open a pull request and see it through CI. It stages only the files that belong to the change, pushes the branch with git, opens a pull request (or uses the branch's open one), waits for the checks, fixes failures it caused, may re-run a failed CI job once, and makes the clear review changes (at most 3 rounds in all). It ends with a short report. It never merges, closes the pull request, force-pushes, pushes to the base branch, deletes branches, changes repository settings, skips hooks or replies on GitHub. Needs the [GitHub CLI](https://cli.github.com) (`gh auth login`).
+Commit, push, open a pull request and see it through CI. It commits exactly the files you staged, or else every modified tracked file plus the new files of the change (never secret-looking files or build output), pushes the branch with git, opens a pull request (or uses the branch's open one), waits for the checks, fixes failures it caused, may re-run a failed CI job once, and makes the clear review changes (at most 3 rounds in all). It ends with a short report that lists every committed file. It never merges, closes the pull request, force-pushes, pushes to the base branch, deletes branches, changes repository settings, skips hooks or replies on GitHub. Needs the [GitHub CLI](https://cli.github.com) (`gh auth login`).
 
 Pass a base branch, or a pull request number or URL to continue it.
 
