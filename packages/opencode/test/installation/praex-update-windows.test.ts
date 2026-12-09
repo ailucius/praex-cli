@@ -8,6 +8,7 @@ import {
   binaryName,
   cleanupOldBinaries,
   extractZipEntry,
+  isGeneratedOld,
   manifestKey,
   parseManifest,
   replaceRunning,
@@ -81,6 +82,8 @@ class WindowsFs implements SwapFs {
   files = new Map<string, { data: string; locked: boolean }>()
   /** fail a move of a staged update (".praex-update-*") onto this path, like a scanner holding the file */
   failRenameTo?: string
+  /** further faults: a move that matches fails with `code`, `times` times (Infinity: always) */
+  faults: { match: (from: string, to: string) => boolean; code: string; times: number }[] = []
   calls: string[] = []
   constructor(entries: Record<string, string>, locked: string[] = []) {
     for (const [p, data] of Object.entries(entries)) this.files.set(p, { data, locked: locked.includes(p) })
@@ -104,6 +107,11 @@ class WindowsFs implements SwapFs {
     if (!src) throw this.err("ENOENT", "rename", from)
     if (to === this.failRenameTo && path.basename(from).startsWith(".praex-update"))
       throw this.err("EACCES", "rename", to)
+    const fault = this.faults.find((f) => f.times > 0 && f.match(from, to))
+    if (fault) {
+      fault.times--
+      throw this.err(fault.code, "rename", to)
+    }
     if (this.files.get(to)?.locked) throw this.err("EPERM", "rename", to)
     this.files.delete(from)
     this.files.set(to, src)
@@ -290,12 +298,57 @@ describe("praex self-update on Windows: replacing the running exe", () => {
     expect(io.names(BIN).filter((n) => n.endsWith(".old"))).toHaveLength(2)
   })
 
-  test("when the new exe cannot be moved in, the old one goes back and nothing is left over", async () => {
+  test("when the new exe cannot be moved in, it is tried 10 times, then the old one goes back and nothing is left over", async () => {
     const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
     io.failRenameTo = EXE_PATH
-    await expect(swapInto(NEW, EXE_PATH, { platform: "win32", fs: io })).rejects.toMatchObject({ code: "EACCES" })
+    await expect(swapInto(NEW, EXE_PATH, { platform: "win32", fs: io, retryDelayMs: 0 })).rejects.toMatchObject({
+      code: "EACCES",
+    })
+    expect(io.calls.filter((c) => c.startsWith("rename .praex-update")).length).toBe(10)
     expect(io.files.get(EXE_PATH)).toEqual({ data: "v1", locked: true })
     expect(io.names(BIN)).toEqual(["praex.exe"])
+  })
+
+  test("a scanner holding the files for a moment: each move is retried and the update goes through", async () => {
+    const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
+    io.faults.push(
+      { match: (from) => from === EXE_PATH, code: "EBUSY", times: 2 },
+      { match: (from, to) => to === EXE_PATH, code: "EPERM", times: 3 },
+    )
+    const started = Date.now()
+    await swapInto(NEW, EXE_PATH, { platform: "win32", fs: io, retryDelayMs: 5 })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(20)
+    expect(io.files.get(EXE_PATH)).toEqual({ data: "v2", locked: false })
+    // 2 busy + 1 good for moving the old one aside, 3 busy + 1 good for moving the new one in
+    expect(io.calls.filter((c) => c.startsWith("rename praex.exe -> ") && c.endsWith(".old")).length).toBe(3)
+    expect(io.calls.filter((c) => c.startsWith("rename .praex-update")).length).toBe(4)
+  })
+
+  test("when the new exe cannot be moved in and the old one cannot go back, the error says where it is", async () => {
+    const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
+    io.failRenameTo = EXE_PATH
+    io.faults.push({ match: (from, to) => from.endsWith(".old") && to === EXE_PATH, code: "EACCES", times: Infinity })
+    const err = await swapInto(NEW, EXE_PATH, { platform: "win32", fs: io, retryDelayMs: 0 }).then(
+      () => undefined,
+      (e: Error) => e,
+    )
+    expect(err?.message).toMatch(
+      /^the new praex\.exe could not be moved in \(EACCES: rename '.*praex\.exe'\), and the previous one could not be moved back\. It is at .*\/praex\.exe\.\d+-[0-9a-f]{8}\.old: rename it to praex\.exe\.$/,
+    )
+    const old = io.names(BIN).filter((n) => n.endsWith(".old"))
+    expect(old).toHaveLength(1)
+    expect(err?.message).toContain(`${BIN}/${old[0]}`)
+    // nothing was lost: the previous build is intact under that name, and the move back was tried 10 times
+    expect(io.files.get(`${BIN}/${old[0]}`)).toEqual({ data: "v1", locked: true })
+    expect(io.calls.filter((c) => c === `rename ${old[0]} -> praex.exe`).length).toBe(10)
+    expect(io.files.has(EXE_PATH)).toBe(false)
+  })
+
+  test("a missing file is not retried", async () => {
+    const io = new WindowsFs({ [EXE_PATH]: "v1" }, [EXE_PATH])
+    await expect(replaceRunning("/Temp/gone/.praex-update-x", EXE_PATH, io, 0)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(io.calls.filter((c) => c.startsWith("rename .praex-update")).length).toBe(1)
+    expect(io.files.get(EXE_PATH)).toEqual({ data: "v1", locked: true })
   })
 
   test("a first install (no praex.exe yet) needs no .old", async () => {
@@ -305,12 +358,15 @@ describe("praex self-update on Windows: replacing the running exe", () => {
     expect(io.names(BIN)).toEqual(["praex.exe"])
   })
 
-  test("a failure other than a missing exe stops before anything moves", async () => {
+  test("a failure other than a missing exe stops before anything moves (after 10 tries)", async () => {
     const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" })
+    let tries = 0
     io.rename = async (from) => {
+      tries++
       throw Object.assign(new Error("EACCES"), { code: "EACCES", from })
     }
-    await expect(replaceRunning(NEW, EXE_PATH, io)).rejects.toMatchObject({ code: "EACCES" })
+    await expect(replaceRunning(NEW, EXE_PATH, io, 0)).rejects.toMatchObject({ code: "EACCES" })
+    expect(tries).toBe(10)
     expect(io.files.get(EXE_PATH)?.data).toBe("v1")
     expect(io.files.get(NEW)?.data).toBe("v2")
   })
@@ -322,15 +378,32 @@ describe("praex self-update on Windows: replacing the running exe", () => {
         [`${BIN}/praex.exe.100-aaaaaaaa.old`]: "v1",
         [`${BIN}/praex.exe.200-bbbbbbbb.old`]: "v2",
         [`${BIN}/PRAEX.EXE.300-cccccccc.OLD`]: "v0",
+        // install.ps1's form: 8 hex, no pid
+        [`${BIN}/praex.exe.0f1e2d3c.old`]: "v-1",
         [`${BIN}/notes.old`]: "not ours",
         [`${BIN}/praex.exe.config`]: "not ours",
         [`${BIN}/.praex-update-1-abc`]: "another update in flight",
+        // backups a user made by hand are never touched
+        [`${BIN}/praex.exe.old`]: "user backup",
+        [`${BIN}/praex.exe.backup.old`]: "user backup",
+        [`${BIN}/praex.exe.mine-aaaaaaaa.old`]: "user backup",
+        [`${BIN}/praex.exe.1-zzzzzzzz.old`]: "user backup",
       },
       [`${BIN}/praex.exe.200-bbbbbbbb.old`],
     )
-    expect(await cleanupOldBinaries(EXE_PATH, { platform: "win32", fs: io })).toBe(2)
+    expect(await cleanupOldBinaries(EXE_PATH, { platform: "win32", fs: io })).toBe(3)
     expect(io.names(BIN)).toEqual(
-      [".praex-update-1-abc", "notes.old", "praex.exe", "praex.exe.200-bbbbbbbb.old", "praex.exe.config"].sort(),
+      [
+        ".praex-update-1-abc",
+        "notes.old",
+        "praex.exe",
+        "praex.exe.1-zzzzzzzz.old",
+        "praex.exe.200-bbbbbbbb.old",
+        "praex.exe.backup.old",
+        "praex.exe.config",
+        "praex.exe.mine-aaaaaaaa.old",
+        "praex.exe.old",
+      ].sort(),
     )
     // off Windows it does nothing at all
     const linux = new WindowsFs({ [EXE_PATH]: "v3", [`${BIN}/praex.exe.1-aaaaaaaa.old`]: "v1" })
@@ -342,6 +415,15 @@ describe("praex self-update on Windows: replacing the running exe", () => {
       throw Object.assign(new Error("EACCES"), { code: "EACCES" })
     }
     expect(await cleanupOldBinaries(EXE_PATH, { platform: "win32", fs: broken })).toBe(0)
+  })
+
+  test("only the generated .old names count as ours", () => {
+    for (const ours of ["praex.exe.1234-deadbeef.old", "praex.exe.deadbeef.old", "PRAEX.EXE.1-ABCDEF01.OLD"])
+      expect([ours, isGeneratedOld(ours)]).toEqual([ours, true])
+    for (const theirs of ["praex.exe.old", "praex.exe.backup.old", "praex.exe.deadbee.old", "praex.exe.deadbeef0.old", "praex.exe.-deadbeef.old", "xpraex.exe.deadbeef.old", "praex.exe.deadbeef.old.txt"])
+      expect([theirs, isGeneratedOld(theirs)]).toEqual([theirs, false])
+    // the exe name is taken literally, not as a pattern
+    expect(isGeneratedOld("praexXexe.deadbeef.old")).toBe(false)
   })
 
   test("the Windows swap and cleanup on a real disk", async () => {

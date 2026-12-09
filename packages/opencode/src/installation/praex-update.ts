@@ -195,6 +195,8 @@ const nodeFs: SwapFs = {
 export interface SwapOptions {
   platform?: string
   fs?: SwapFs
+  /** pause between attempts of a Windows move (default 100 ms; tests pass 0) */
+  retryDelayMs?: number
 }
 
 /** A name for the replaced exe that no other praex process uses: `praex.exe.<pid>-<hex>.old`. */
@@ -203,15 +205,41 @@ function oldName(dest: string) {
 }
 
 /**
- * Windows: a running exe cannot be overwritten or deleted, but it can be renamed. Move the current
- * one aside under a unique `.old` name, then move the new one in. If that second move fails, the
- * old one goes back, so the install is never left without a praex.exe. The `.old` file is never
- * deleted here (it may be the running program); cleanupOldBinaries removes it on a later start.
- * Returns the `.old` path, or undefined when there was nothing to move aside.
+ * The `.old` names this updater (`<exe>.<pid>-<8 hex>.old`) and install.ps1 (`<exe>.<8 hex>.old`)
+ * write. Only these are ever removed, so a backup a user made by hand (praex.exe.old) is kept.
  */
-export async function replaceRunning(staged: string, dest: string, io: SwapFs = nodeFs) {
+export function isGeneratedOld(name: string, exe = "praex.exe") {
+  const base = exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`^${base}\\.(\\d+-)?[0-9a-f]{8}\\.old$`, "i").test(name)
+}
+
+/** Windows codes for a file another process holds for a moment (an antivirus scanner opening a new exe). */
+const BUSY = new Set(["EPERM", "EBUSY", "EACCES"])
+const ATTEMPTS = 10
+
+/** Rename, retried up to 10 times while the file is busy. Any other error, or the 10th, is thrown. */
+async function moveWithRetry(io: SwapFs, from: string, to: string, delayMs: number) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await io.rename(from, to)
+    } catch (err) {
+      if (attempt >= ATTEMPTS || !BUSY.has((err as NodeJS.ErrnoException)?.code ?? "")) throw err
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+    }
+  }
+}
+
+/**
+ * Windows: a running exe cannot be overwritten or deleted, but it can be renamed. Move the current
+ * one aside under a unique `.old` name, then move the new one in; each move is retried for about a
+ * second while something holds the file. If the new one cannot be moved in, the old one goes back.
+ * If that fails too, the error names the `.old` path so the user can rename it to praex.exe. The
+ * `.old` file is never deleted here (it may be the running program); cleanupOldBinaries removes it
+ * on a later start. Returns the `.old` path, or undefined when there was nothing to move aside.
+ */
+export async function replaceRunning(staged: string, dest: string, io: SwapFs = nodeFs, retryDelayMs = 100) {
   const old = oldName(dest)
-  const moved = await io.rename(dest, old).then(
+  const moved = await moveWithRetry(io, dest, old, retryDelayMs).then(
     () => true,
     (err: NodeJS.ErrnoException) => {
       if (err?.code === "ENOENT") return false
@@ -219,28 +247,39 @@ export async function replaceRunning(staged: string, dest: string, io: SwapFs = 
     },
   )
   try {
-    await io.rename(staged, dest)
+    await moveWithRetry(io, staged, dest, retryDelayMs)
   } catch (err) {
-    if (moved) await io.rename(old, dest).catch(() => {})
+    if (moved) {
+      const restored = await moveWithRetry(io, old, dest, retryDelayMs).then(
+        () => true,
+        () => false,
+      )
+      if (!restored) {
+        const reason = err instanceof Error ? err.message : String(err)
+        throw new Error(
+          `the new ${path.basename(dest)} could not be moved in (${reason}), and the previous one could not be moved back. ` +
+            `It is at ${old}: rename it to ${path.basename(dest)}.`,
+        )
+      }
+    }
     throw err
   }
   return moved ? old : undefined
 }
 
 /**
- * Remove the `.old` copies a Windows update left beside `exe`. One still running in another
- * terminal cannot be deleted; it stays until a later start. Never throws. Returns how many went.
+ * Remove the `.old` copies a Windows update or install.ps1 left beside `exe` (only the names they
+ * generate). One still running in another terminal cannot be deleted; it stays until a later start.
+ * Never throws. Returns how many went.
  */
 export async function cleanupOldBinaries(exe: string = process.execPath, opts: SwapOptions = {}) {
   if ((opts.platform ?? process.platform) !== "win32") return 0
   const io = opts.fs ?? nodeFs
   const dir = path.dirname(exe)
-  const prefix = path.basename(exe).toLowerCase() + "."
   const names = await io.readdir(dir).catch(() => [] as string[])
   let removed = 0
   for (const name of names) {
-    const lower = name.toLowerCase()
-    if (!lower.startsWith(prefix) || !lower.endsWith(".old")) continue
+    if (!isGeneratedOld(name, path.basename(exe))) continue
     if (await io.rm(path.join(dir, name), { force: true }).then(() => true, () => false)) removed++
   }
   return removed
@@ -259,7 +298,7 @@ export async function swapInto(binary: string, dest: string, opts: SwapOptions =
   try {
     await io.copyFile(binary, staged)
     await io.chmod(staged, 0o755)
-    if ((opts.platform ?? process.platform) === "win32") await replaceRunning(staged, dest, io)
+    if ((opts.platform ?? process.platform) === "win32") await replaceRunning(staged, dest, io, opts.retryDelayMs)
     else await io.rename(staged, dest)
   } finally {
     await io.rm(staged, { force: true }).catch(() => {})
