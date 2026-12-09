@@ -36,8 +36,10 @@ const args = hideBin(process.argv)
 // Windows: an update moves the running praex.exe aside as praex.exe.<id>.old (it cannot be
 // overwritten while it runs). Remove those copies now that nothing should run from them; one
 // still open in another terminal is skipped and goes on a later start. Awaited (one folder read)
-// so it also happens for commands that exit at once, like --version; it never throws.
-if (process.platform === "win32" && !InstallationLocal) await cleanupOldBinaries()
+// so it also happens for commands that exit at once, like --version, but never for more than
+// 1.5 s (a slow or network folder); it never throws.
+if (process.platform === "win32" && !InstallationLocal)
+  await Promise.race([cleanupOldBinaries(), new Promise<void>((resolve) => setTimeout(resolve, 1500).unref())])
 
 function show(out: string) {
   const text = out.trimStart()

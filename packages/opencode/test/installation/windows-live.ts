@@ -127,14 +127,18 @@ const zipped = await run([
   NEW,
 ])
 check(zipped.code === 0, "release zip written (python zipfile, deflated)", zipped.out)
-writeFileSync(
-  path.join(dl, "latest.json"),
-  JSON.stringify({
-    version: newVersion,
-    sha256: "0".repeat(64),
-    platforms: { "windows-x64": { asset: "praex-windows-x64.zip", sha256: sha256(zip) } },
-  }),
-)
+// latest.json naming the zip with its real checksum, or a wrong one
+const publish = (sha = sha256(zip)) =>
+  writeFileSync(
+    path.join(dl, "latest.json"),
+    JSON.stringify({
+      version: newVersion,
+      sha256: "0".repeat(64),
+      platforms: { "windows-x64": { asset: "praex-windows-x64.zip", sha256: sha } },
+    }),
+  )
+const WRONG = "1".repeat(64)
+publish()
 const channel = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
@@ -157,6 +161,14 @@ const exe = path.join(bin, "praex.exe")
 copyFileSync(OLD, exe)
 const live = await serve(exe)
 check((await health(live.port)) === 200, `praex ${oldVersion} serve answers /global/health (pid ${live.proc.pid})`)
+
+// a wrong checksum in latest.json: the upgrade refuses and nothing in the folder changes
+publish(WRONG)
+const refused = await run([exe, "upgrade", "--force"], { PRAEX_DL_BASE: `${base}/dl` })
+check(refused.code !== 0, `with a wrong checksum praex upgrade exits ${refused.code}`, refused.out)
+check(refused.out.includes("checksum mismatch"), "it says checksum mismatch", refused.out)
+check(readdirSync(bin).join(",") === "praex.exe" && (await versionOf(exe)) === oldVersion, `praex.exe is still ${oldVersion}, nothing else in the folder`, readdirSync(bin).join("\n"))
+publish()
 
 const up = await run([exe, "upgrade", "--force"], { PRAEX_DL_BASE: `${base}/dl` })
 for (const line of up.out.split(/\r?\n/).filter((l) => /Updat|Restart|fail|error/i.test(l))) console.log(`  | ${line.trim()}`)
@@ -184,6 +196,16 @@ check(listed((await userPath()).entries) === 0, "the user PATH does not list it 
 
 const ps = (command: string) =>
   run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], { PRAEX_BASE_URL: base })
+
+// a wrong checksum in latest.json: the installer stops and installs nothing
+publish(WRONG)
+const mismatch = await ps(`irm ${base}/install.ps1 | iex`)
+check(mismatch.code !== 0, `with a wrong checksum install.ps1 exits ${mismatch.code}`, mismatch.out)
+check(mismatch.out.includes("checksum mismatch for praex-windows-x64.zip. Nothing was installed."), "it says checksum mismatch, nothing installed", mismatch.out)
+check(!existsSync(path.join(dir, "praex.exe")), `no praex.exe in ${dir}`)
+check(listed((await userPath()).entries) === 0, "the user PATH was not touched")
+publish()
+
 const first = await ps(`'PowerShell ' + $PSVersionTable.PSVersion.ToString(); irm ${base}/install.ps1 | iex`)
 for (const line of first.out.split(/\r?\n/).filter((l) => l.trim())) console.log(`  | ${line.trim()}`)
 check(first.code === 0, "the first install exited 0", first.out)

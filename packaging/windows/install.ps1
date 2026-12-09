@@ -171,7 +171,7 @@
     $entry = $null
     if ($manifest -and $manifest.platforms) { $entry = $manifest.platforms.$platform }
     $want = $null
-    if ($entry) { $want = [string]$entry.sha256 }
+    if ($entry) { $want = ([string]$entry.sha256).Trim() }
     if (-not $entry -or $want -notmatch '^[0-9a-fA-F]{64}$') {
       Fail "the current release has no Windows build yet (no $platform entry in latest.json)." @('See https://praex.ai/download for other ways to run praex.')
     }
