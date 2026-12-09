@@ -25,7 +25,8 @@ describe("praex self-update", () => {
     if (process.platform !== "win32") expect((await fs.stat(dest)).mode & 0o777).toBe(0o755)
     const left = (await fs.readdir(dir)).filter((f) => f.startsWith(".praex-update"))
     expect(left).toEqual([])
-  })
+    // 8 copies of a 1.6 MB file at once: slow on a Windows runner's disk, so its own limit
+  }, 30_000)
 
   test("a failed swap removes its staged file and leaves the old binary", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "praex-swap-"))
