@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -191,6 +191,16 @@ export async function launch(opts: {
       process.kill(pid, "SIGKILL")
     } catch {}
   }
+  /**
+   * Windows has no process groups: while the browser runs, its helpers are found as its child processes and ended with
+   * it, at once, before this returns.
+   */
+  const killTree = () => {
+    if (grouped || ended) return
+    try {
+      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 5_000 })
+    } catch {}
+  }
   /** Kills the group, then the browser by its own id (it ends even without a group). Only ids still ours are signalled. */
   const kill = () => {
     if (groupRuns()) {
@@ -198,6 +208,7 @@ export async function launch(opts: {
         process.kill(-pid, "SIGKILL")
       } catch {}
     }
+    killTree()
     killBrowser()
   }
   const waitExit = (ms: number) =>

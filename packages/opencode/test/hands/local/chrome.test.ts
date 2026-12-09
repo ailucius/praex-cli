@@ -68,6 +68,33 @@ test("only the surface the extension modules use is there", () => {
   dispose()
 })
 
+/**
+ * With PRAEX_TEST_CDP_TRACE=1, every command to the browser, its answer, each event's name and the browser's exit are
+ * logged with the time since launch: for finding where a run on another machine stops.
+ */
+function traced(browser: Launched): Cdp {
+  if (process.env.PRAEX_TEST_CDP_TRACE !== "1") return browser.cdp
+  const start = Date.now()
+  const log = (line: string) => console.log(`[cdp +${Date.now() - start} ms] ${line}`)
+  void browser.exited.then(() => log("the browser exited"))
+  void browser.cdp.closed.then(() => log("the pipe closed"))
+  return {
+    send(method, params, sessionId) {
+      log(`-> ${method}${sessionId ? ` (${sessionId.slice(0, 8)})` : ""}`)
+      return browser.cdp.send(method, params, sessionId).then(
+        (r) => (log(`<- ${method} ok`), r),
+        (e: Error) => {
+          log(`<- ${method} failed: ${e.message}`)
+          throw e
+        },
+      )
+    },
+    on: (fn) => browser.cdp.on((e) => (log(`event ${e.method}${e.sessionId ? ` (${e.sessionId.slice(0, 8)})` : ""}`), fn(e))),
+    close: () => browser.cdp.close(),
+    closed: browser.cdp.closed,
+  }
+}
+
 describe.skipIf(!binary)("over a real browser", () => {
   let browser: Launched
   let profile: string
@@ -96,7 +123,7 @@ describe.skipIf(!binary)("over a real browser", () => {
     base = `http://127.0.0.1:${server.port}`
     profile = makeProfileDir()
     browser = await launch({ profileDir: profile, env: { ...process.env, PRAEX_BROWSER: binary! } })
-    stand = createChrome(browser.cdp, { onPageEvent: (e) => pageEvents.push(e) })
+    stand = createChrome(traced(browser), { onPageEvent: (e) => pageEvents.push(e) })
     c = stand.chrome
   }, 60_000)
 
