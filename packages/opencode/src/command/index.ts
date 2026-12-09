@@ -10,6 +10,7 @@ import { Skill } from "../skill"
 import { EventV2 } from "@opencode-ai/core/event"
 import PROMPT_INITIALIZE from "./template/initialize.txt"
 import PROMPT_REVIEW from "./template/review.txt"
+import PROMPT_SHIP from "./template/ship.txt"
 
 type State = {
   commands: Record<string, Info>
@@ -54,6 +55,7 @@ export function hints(template: string) {
 export const Default = {
   INIT: "init",
   REVIEW: "review",
+  SHIP: "ship",
 } as const
 
 export interface Interface {
@@ -93,6 +95,18 @@ export const layer = Layer.effect(
         },
         subtask: true,
         hints: hints(PROMPT_REVIEW),
+      }
+      // Main session, not a subtask like review: it commits, pushes and edits the user's work, so each step and
+      // permission request shows in the user's own session, the fix rounds keep the context of what was just
+      // built, and the user can follow up on the report there. Pinned false so a subagent-mode agent does not turn it
+      // into a subtask.
+      commands[Default.SHIP] = {
+        name: Default.SHIP,
+        description: "Commit, push, open a pull request and see it through CI",
+        source: "command",
+        template: PROMPT_SHIP,
+        subtask: false,
+        hints: hints(PROMPT_SHIP),
       }
 
       for (const [name, command] of Object.entries(cfg.command ?? {})) {

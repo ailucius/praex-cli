@@ -1,0 +1,117 @@
+Ship the user's current work: commit it, push it, open a pull request, wait for CI, fix what fails, pick up review comments, and report where it stands.
+
+Use the shell tool for every git and gh command. Do the steps in order. The user asked for all of them by running this command, so do not stop to ask for confirmation between steps. When a step says stop, do nothing more and go straight to the report.
+
+Input: $ARGUMENTS
+
+## 1. Read the input
+
+- Empty: the base branch is the repository's default branch.
+- A number, or a URL that contains `/pull/`: continue that pull request. The base branch is the pull request's base.
+- Anything else: it is the name of the base branch.
+
+## 2. Check before you start
+
+If a check fails, stop and say in one line what the user has to do.
+
+- `git rev-parse --is-inside-work-tree`: if this is not a git repository, stop.
+- `git branch --show-current`: empty output means a detached HEAD. Stop and say so.
+- `git remote`: there must be a remote named `origin`. If not, stop and list the remotes there are.
+- `gh auth status`: if `gh` is not installed, stop with "Install the GitHub CLI from https://cli.github.com, then run `gh auth login`." If it is not logged in, stop with "Run `gh auth login`."
+- `git fetch origin`
+- Default branch: `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`
+- A base branch from the input must exist: `git ls-remote --exit-code --heads origin <base>`. If not, stop.
+- A pull request from the input: `gh pr view <number> --json number,url,state,headRefName,baseRefName`. If its state is not `OPEN`, stop. If its head branch is not the current branch: when `git status --porcelain` prints nothing, run `gh pr checkout <number>`; otherwise stop and tell the user to switch to that branch first.
+
+## 3. Look at the change
+
+- `git status --short`
+- `git diff` and `git diff --cached`
+- `git log --oneline -10`, to learn the repository's commit message style
+- `git log --oneline origin/<base>..HEAD`, for commits not yet on the base branch
+- `gh pr list --head <branch> --state open --json number,url`, for an open pull request on this branch
+
+If there are no uncommitted changes, no commits ahead of the base branch, and no open pull request, stop with "Nothing to ship."
+
+## 4. Branch
+
+- If the current branch is the default branch or the base branch, create a new branch named after the change: short, lowercase, words joined with dashes, at most 4 words (for example `fix-login-timeout`). Run `git switch -c <name>`.
+- Otherwise stay on the current branch.
+
+## 5. Commit
+
+- If there are no uncommitted changes, skip to Push.
+- If some files are already staged, the user chose them: commit exactly the staged files, and list every other changed or untracked file as left out.
+- Otherwise stage only the files that belong to this change, by path: `git add -- <path> <path>`. Never `git add -A`, `git add .` or `git commit -a`. Files that do not belong (unrelated edits, build output, local notes) stay out; list them.
+- Never commit files that look like secrets: `.env` and `.env.*`, `*.pem`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, `credentials*.json`, or any file named like a key, token or password file. Leave them out and list them.
+- If the diff itself contains what looks like a password, token or private key, stop before committing and name the file.
+- Write the message in the repository's style: one short summary line, and a short body only when the reason is not obvious. `git commit -m "<summary>"` (add `-m "<body>"` for a body).
+- If a commit hook fails, fix what it reports and commit again. If a hook changed files (a formatter, for example), stage those files and commit again.
+
+## 6. Push
+
+- `git push -u origin <branch>`. Never force.
+- If the push is rejected because the remote branch has commits you do not have: `git fetch origin`, then `git rebase origin/<branch>`, then push again.
+- If the rebase stops on a conflict: run `git rebase --abort` so the branch is back as it was, then stop and list the conflicting files.
+- Any other rejection (no permission, a protected branch, a server hook): stop and quote the error.
+
+## 7. Pull request
+
+- If the branch has an open pull request, use it. Do not change its title or body.
+- Otherwise look for a pull request template: `pull_request_template.md` in `.github/`, `docs/` or the repository root (any letter case), or a `.github/PULL_REQUEST_TEMPLATE/` folder. Then run `gh pr create --base <base> --head <branch> --title "<title>" --body "<body>"`.
+  - Title: one line in the repository's commit style.
+  - Body: fill in the template if there is one. Otherwise three short parts: what changed, why, and how it was tested (the commands you ran, or "not tested").
+- Note the pull request number and URL.
+
+## 8. CI
+
+A round is: change the code, commit, push, wait for CI. At most 3 rounds in total, counting rounds for CI failures and for review comments together. After the third round, do not change anything more; go to the report.
+
+To wait for CI:
+
+1. Run `gh pr checks <number> --watch --interval 30` with the shell tool's timeout set to 1200000 (20 minutes). Never wait longer than 20 minutes in one go.
+2. If it says no checks were reported, they may not have started yet: run `sleep 60`, then check once more. If there are still none, CI is "no checks".
+3. If the wait reached the timeout with checks still running, do not start another wait. CI is "still running".
+4. If every check passed, CI is "passed".
+
+When a check fails:
+
+1. List the checks: `gh pr checks <number> --json name,bucket,link`. A failed check has bucket `fail`. For a GitHub Actions check, the run id is the number after `/runs/` in its link.
+2. Read the log: `gh run view <run-id> --log-failed`.
+3. If this change caused the failure: fix the cause in the code. Do not skip, delete or weaken tests, and do not edit CI config unless this change broke it. Run the relevant tests locally, then commit, push and wait again.
+4. If this change did not cause it (a flaky test, a runner or network error, or it fails the same way on the base branch): do not change code for it. Re-run it once with `gh run rerun <run-id> --failed` and wait again. This counts as a round.
+5. A failed check that is not a GitHub Actions run (no `/runs/` in its link): do not guess at a fix; list it under Needs you.
+
+After the last wait, run `gh pr view <number> --json mergeable`. If it is `CONFLICTING`, do not resolve it; list it under Needs you.
+
+## 9. Review comments
+
+Read them after the CI wait:
+
+- `gh pr view <number> --comments`
+- `gh api repos/{owner}/{repo}/pulls/<number>/comments --paginate`, for comments on lines of code
+
+Make the changes that are clear and inside the scope of this pull request, then commit, push and wait for CI. That is a round, and the round limit applies.
+
+Everything else (unclear, a question, a disagreement, outside the scope): change nothing. List it under Needs you with a one-line reply the user could post.
+
+## Never
+
+- Merge the pull request (`gh pr merge`) or turn on auto-merge.
+- Close the pull request (`gh pr close`).
+- Force-push: no `--force`, `--force-with-lease`, `-f`, or a `+` before the branch name in `git push`.
+- Delete a branch, local or remote: no `git branch -D`, `git branch -d`, `git push --delete`, `git push origin :<branch>`, or `--delete-branch`.
+- Change repository settings: no `gh repo edit`, no changes to branch protection, rulesets, secrets, variables, webhooks or collaborators, and no `gh api` call that writes (`-X POST`, `-X PATCH`, `-X PUT`, `-X DELETE`, `-f` or `-F`).
+- Skip hooks: no `--no-verify`, no `-n` on `git commit`, no `HUSKY=0`.
+- Post replies, comments or reviews on GitHub, or resolve review threads. That would speak for the user.
+- Throw away the user's work: no `git reset --hard`, `git checkout -- <path>`, `git restore`, `git clean` or `git stash drop`, and no amending or rebasing of commits that are already pushed.
+
+## Report
+
+If you stopped early, say why in one line. Then end with this, filled in:
+
+PR: <URL, or "none">
+CI: <passed, failed, still running, or no checks>
+Fixed: <one line per round, or "nothing">
+Left out of the commit: <files, or "nothing">
+Needs you: <one line each: failures not fixed, conflicts, review comments with a suggested reply; or "nothing">
