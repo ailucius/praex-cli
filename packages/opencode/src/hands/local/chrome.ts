@@ -87,7 +87,15 @@ const alreadyAttached = (id: unknown) => new Error(`Another debugger is already 
 const noWindow = (id: unknown) => new Error(`No window with id: ${id}.`)
 const closedError = () => new Error("The test browser is closed.")
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+/** A wait that can be stopped early, so a call that finished first leaves no timer behind; it never keeps Praex running. */
+function delay(ms: number): { done: Promise<void>; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const done = new Promise<void>((r) => {
+    timer = setTimeout(r, ms)
+    timer.unref?.()
+  })
+  return { done, stop: () => clearTimeout(timer) }
+}
 const frameUrl = (f: { url?: string; urlFragment?: string; unreachableUrl?: string }) =>
   f.unreachableUrl || `${f.url ?? ""}${f.urlFragment ?? ""}`
 
@@ -117,7 +125,16 @@ function storageArea() {
 export function createChrome(
   cdp: Cdp,
   opts: { onPageEvent?: (e: PageEvent) => void } = {},
-): { chrome: typeof globalThis.chrome; isTab(id: number): boolean; tabIds(): number[]; dispose(): void } {
+): {
+  chrome: typeof globalThis.chrome
+  isTab(id: number): boolean
+  tabIds(): number[]
+  /** True while chrome.debugger is attached to the tab. */
+  isAttached(tabId: number): boolean
+  /** A command on the stand-in's own session for the tab (not the debugger's): it works with or without an attachment. */
+  pageSend<T = any>(tabId: number, method: string, params?: object): Promise<T>
+  dispose(): void
+} {
   const tabs = new Map<number, Tab>()
   const byTarget = new Map<string, Tab>()
   const bySession = new Map<string, Tab>()
@@ -376,11 +393,17 @@ export function createChrome(
     }
   })
 
-  // The browser went away on its own: every tab is gone, as when Chrome closes them.
+  /** tabs.create calls waiting for a tab that will not come now. */
+  const giveUp = () => {
+    for (const waiters of [...arriving.values()]) for (const wake of [...waiters]) wake(undefined)
+  }
+
+  // The browser went away on its own: every tab is gone, as when Chrome closes them, and no new one comes.
   void cdp.closed.then(() => {
     if (disposed) return
     for (const t of [...tabs.values()]) drop(t, true)
     disposed = true
+    giveUp()
   })
 
   function arrival(targetId: string): Promise<Tab> {
@@ -411,13 +434,15 @@ export function createChrome(
     const begun = new Promise<chrome.tabs.Tab>((r) => (wake = r))
     const onStart = () => wake(snap(t))
     t.starts.add(onStart)
+    const wait = delay(START_WAIT_MS)
     try {
       const reply = start()
       reply.catch(() => {
         if (pending !== undefined && t.pendingUrl === pending && t.status === "complete") t.pendingUrl = undefined
       })
-      return await Promise.race([begun, reply.then(() => snap(t)), sleep(START_WAIT_MS).then(() => snap(t))])
+      return await Promise.race([begun, reply.then(() => snap(t)), wait.done.then(() => snap(t))])
     } finally {
+      wait.stop()
       t.starts.delete(onStart)
     }
   }
@@ -474,7 +499,8 @@ export function createChrome(
         await Promise.all(
           all.map(async (t) => {
             await cdp.send("Target.closeTarget", { targetId: t.targetId }).catch(() => {})
-            await Promise.race([t.gone, sleep(TARGET_WAIT_MS)])
+            const wait = delay(TARGET_WAIT_MS)
+            await Promise.race([t.gone, wait.done]).finally(wait.stop)
           }),
         )
       },
@@ -601,13 +627,17 @@ export function createChrome(
     chrome: standIn as unknown as typeof globalThis.chrome,
     isTab: (id) => tabs.has(id),
     tabIds: () => [...tabs.keys()],
+    isAttached: (tabId) => tabs.get(tabId)?.dbg !== undefined,
+    async pageSend(tabId, method, params) {
+      return send(await tab(tabId), method, params ?? {})
+    },
     dispose() {
       if (disposed) return
       disposed = true
       off()
       const sessions = [...bySession.keys(), ...byDebugger.keys()]
       for (const t of [...tabs.values()]) drop(t, false)
-      for (const waiters of [...arriving.values()]) for (const wake of [...waiters]) wake(undefined)
+      giveUp()
       for (const sessionId of sessions) void cdp.send("Target.detachFromTarget", { sessionId }).catch(() => {})
       void cdp.send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false }).catch(() => {})
       void cdp.send("Target.setDiscoverTargets", { discover: false }).catch(() => {})
