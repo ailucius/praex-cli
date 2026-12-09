@@ -1,2 +1,2 @@
 Navigates the selected tab. Give url (http or https), or action "back", "forward" or "reload". Waits until the page settles, at most 10 seconds, then reports the final address and title. Use browser_read to see the page.
-Local addresses (localhost, 127.0.0.1) open in a clean test browser with no questions; other sites open in the user's Chrome through Hands when it is on.
+Local addresses (localhost, 127.0.0.1) open in a clean test browser with no questions; other sites open in the user's Chrome through Hands when it is on; with Hands off only local addresses work, and webfetch reads other pages.

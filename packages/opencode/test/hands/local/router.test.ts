@@ -128,7 +128,7 @@ describe("hands.local.router", () => {
     const off = await router.call("s", "tabs.open", { url: "https://example.com/" }).catch((e: unknown) => e)
     expect(off).toBeInstanceOf(HandsError)
     expect((off as Error).message).toBe(HANDS_OFF)
-    expect(HANDS_OFF).toBe("Only local addresses open here (the test browser). Your own Chrome needs Hands: run praex hands install.")
+    expect(HANDS_OFF).toBe("Only local addresses open in the test browser. To read a page on another site, use webfetch.")
     expect(hands.calls).toHaveLength(3)
     expect(tb.calls).toHaveLength(4)
   })

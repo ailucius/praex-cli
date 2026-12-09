@@ -35,7 +35,7 @@ export { TEST_TAB_BASE }
 /** A range rule: a tab of a test browser that has since stopped still belongs to it, which then says why it is gone. */
 export const isTestTab = (id: number): boolean => id >= TEST_TAB_BASE
 
-export const HANDS_OFF = "Only local addresses open here (the test browser). Your own Chrome needs Hands: run praex hands install."
+export const HANDS_OFF = "Only local addresses open in the test browser. To read a page on another site, use webfetch."
 
 /** For a navigation the test browser held and refused because its site is not local. */
 export const heldNonLocal = (origin: string, handsOn: boolean): string =>
