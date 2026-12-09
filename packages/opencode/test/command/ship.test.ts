@@ -74,6 +74,21 @@ describe("/ship", () => {
     expect(section("## Report")).toMatch(/^Fixed: .*actually ran with their real result, or "not tested" and why/m)
   })
 
+  // A model run saw pytest fail (1 failed, 2 passed), then wrote "3 passed, 0 failed" and "fixed" into the pull
+  // request body and pushed the unfixed file. Test results must be the last run on the committed diff, a failing
+  // test is fixed before the push or named in the body, and nothing unchanged is called fixed.
+  test("testing claims: last run on the committed diff, failures fixed or named, nothing unchanged called fixed", () => {
+    const pr = section("## 7. Pull request")
+    expect(pr).toContain("only after your last test run, about the exact diff you are committing")
+    expect(pr).toContain("A result from before your last edit does not count")
+    expect(pr).toContain("If a test fails, fix it before you push, or say in the body which test fails and why")
+    expect(section("## 6. Push")).toMatch(
+      /^- Before you push: .*fix it .*say in the pull request body which test fails and why/m,
+    )
+    for (const heading of ["## 7. Pull request", "## Report"])
+      expect(section(heading)).toContain("Never describe code as fixed that you have not changed")
+  })
+
   test("the final report has a fixed shape", () => {
     for (const line of ["PR:", "CI:", "Fixed:", "Left out of the commit:", "Needs you:"])
       expect(PROMPT_SHIP).toContain(line)

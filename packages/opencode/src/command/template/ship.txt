@@ -50,6 +50,7 @@ If there are no uncommitted changes, no commits ahead of the base branch, and no
 
 ## 6. Push
 
+- Before you push: if a test you ran failed, fix it and run it again, or keep it and say in the pull request body which test fails and why.
 - `git push -u origin <branch>`. Never force.
 - If the push is rejected because the remote branch has commits you do not have: `git fetch origin`, then `git rebase origin/<branch>`, then push again.
 - If the rebase stops on a conflict: run `git rebase --abort` so the branch is back as it was, then stop and list the conflicting files.
@@ -62,6 +63,9 @@ If there are no uncommitted changes, no commits ahead of the base branch, and no
   - Title: one line in the repository's commit style.
   - Body: fill in the template if there is one. Otherwise three short parts: what changed, why, and how it was tested.
   - How it was tested (also in a template's testing part): list only commands you actually ran in this session, each with its real result as the output showed it (for example "`bun test`: 12 pass, 0 fail"). If you ran none, or none succeeded, write "not tested" and why (for example "not tested: pytest is not installed"). Never describe a check you did not run, and never guess a result or a count.
+  - Write the testing part only after your last test run, about the exact diff you are committing. A result from before your last edit does not count.
+  - If a test fails, fix it before you push, or say in the body which test fails and why.
+  - Never describe code as fixed that you have not changed.
 - Note the pull request number and URL.
 
 ## 8. CI
@@ -109,7 +113,7 @@ Everything else (unclear, a question, a disagreement, outside the scope): change
 
 ## Report
 
-If you stopped early, say why in one line. Each Fixed line follows the same rule as the pull request body: name only test commands you actually ran in this session, with their real result; if you ran none, or none succeeded, say "not tested" and why. Never describe a check you did not run. Then end with this, filled in:
+If you stopped early, say why in one line. Each Fixed line follows the same rule as the pull request body: name only test commands you actually ran in this session, with their real result; if you ran none, or none succeeded, say "not tested" and why. Never describe a check you did not run. Never describe code as fixed that you have not changed. Then end with this, filled in:
 
 PR: <URL, or "none">
 CI: <passed, failed, still running, or no checks>
