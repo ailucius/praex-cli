@@ -124,6 +124,41 @@ describe("snapshot.format", () => {
     expect(text.split("\n").filter((l) => l.startsWith("- "))).toEqual([`- button "Save and publish" [e3-1021] disabled`])
   })
 
+  const level = (n: number) => [{ name: "level", value: { type: "integer", value: n } }]
+  const shown = (nodes: AXNode[], query: string) =>
+    format(nodes, { ...opts, query }).text.split("\n").filter((l) => l.startsWith("- "))
+
+  test("query also matches the role word a line shows, case-insensitive", () => {
+    const nodes = [
+      node(1, "heading", { name: v("Pricing"), properties: level(1) }),
+      node(2, "link", { name: v("Home") }),
+      node(3, "heading", { name: v("Plans"), properties: level(2) }),
+      node(4, "button", { name: v("Buy") }),
+    ]
+    expect(shown(nodes, "Heading")).toEqual([`- heading "Pricing" [level 1]`, `- heading "Plans" [level 2]`])
+    expect(shown(nodes, "link")).toEqual([`- link "Home" [e3-1002]`])
+    expect(shown(page(), "heading")).toEqual([`- heading "Production" [level 1]`])
+  })
+
+  test("query on a role word still keeps the names and values that match it", () => {
+    const nodes = [
+      node(1, "link", { name: v("Docs") }),
+      node(2, "button", { name: v("Copy link") }),
+      node(3, "textbox", { name: v("Share"), value: v("A LINK to this page") }),
+      node(4, "button", { name: v("Close") }),
+    ]
+    expect(shown(nodes, "link")).toEqual([
+      `- link "Docs" [e3-1001]`,
+      `- button "Copy link" [e3-1002]`,
+      `- textbox "Share" [e3-1003]: "A LINK to this page"`,
+    ])
+  })
+
+  test("static text shows as text, and query matches that word, not the tree's role name", () => {
+    expect(shown(page(), "text")).toEqual([`- textbox "Release notes" [e3-1015]: "Bug fixes"`, `- text "Version 1.0.0"`])
+    expect(shown(page(), "StaticText")).toEqual([])
+  })
+
   test("generic nodes without names are dropped, named ones are kept", () => {
     const nodes = [node(1, "generic"), node(2, "generic", { name: v("") }), node(3, "generic", { name: v("Panel") })]
     const lines = format(nodes, opts).text.split("\n").filter((l) => l.startsWith("- "))

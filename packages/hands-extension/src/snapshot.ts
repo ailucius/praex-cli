@@ -85,9 +85,11 @@ export function format(nodes: AXNode[], opts: FormatOptions): Snapshot {
       if (p && NAMED_FROM_CONTENT.has(str(p.role)) && pname.includes(name.trim())) return
     }
     const value = VALUED.has(role) ? str(n.value) : ""
-    if (query && !name.toLowerCase().includes(query) && !value.toLowerCase().includes(query)) return
+    /** The role as the line shows it, which the query also matches. */
+    const word = role === "StaticText" ? "text" : role
+    if (query && ![word, name, value].some((s) => s.toLowerCase().includes(query))) return
 
-    let line = `- ${role === "StaticText" ? "text" : role} ${quote(name)}`
+    let line = `- ${word} ${quote(name)}`
     if (heading) {
       const level = prop(n, "level")
       if (typeof level === "number") line += ` [level ${level}]`
