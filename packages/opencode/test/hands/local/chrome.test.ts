@@ -68,33 +68,6 @@ test("only the surface the extension modules use is there", () => {
   dispose()
 })
 
-/**
- * With PRAEX_TEST_CDP_TRACE=1, every command to the browser, its answer, each event's name and the browser's exit are
- * logged with the time since launch: for finding where a run on another machine stops.
- */
-function traced(browser: Launched): Cdp {
-  if (process.env.PRAEX_TEST_CDP_TRACE !== "1") return browser.cdp
-  const start = Date.now()
-  const log = (line: string) => console.log(`[cdp +${Date.now() - start} ms] ${line}`)
-  void browser.exited.then(() => log("the browser exited"))
-  void browser.cdp.closed.then(() => log("the pipe closed"))
-  return {
-    send(method, params, sessionId) {
-      log(`-> ${method}${sessionId ? ` (${sessionId.slice(0, 8)})` : ""}`)
-      return browser.cdp.send(method, params, sessionId).then(
-        (r) => (log(`<- ${method} ok`), r),
-        (e: Error) => {
-          log(`<- ${method} failed: ${e.message}`)
-          throw e
-        },
-      )
-    },
-    on: (fn) => browser.cdp.on((e) => (log(`event ${e.method}${e.sessionId ? ` (${e.sessionId.slice(0, 8)})` : ""}`), fn(e))),
-    close: () => browser.cdp.close(),
-    closed: browser.cdp.closed,
-  }
-}
-
 describe.skipIf(!binary)("over a real browser", () => {
   let browser: Launched
   let profile: string
@@ -123,7 +96,7 @@ describe.skipIf(!binary)("over a real browser", () => {
     base = `http://127.0.0.1:${server.port}`
     profile = makeProfileDir()
     browser = await launch({ profileDir: profile, env: { ...process.env, PRAEX_BROWSER: binary! } })
-    stand = createChrome(traced(browser), { onPageEvent: (e) => pageEvents.push(e) })
+    stand = createChrome(browser.cdp, { onPageEvent: (e) => pageEvents.push(e) })
     c = stand.chrome
   }, 60_000)
 
@@ -226,14 +199,15 @@ describe.skipIf(!binary)("over a real browser", () => {
     await expect(c.debugger.attach({ tabId: id }, "1.3")).rejects.toThrow(/already attached/)
     // Headless: tabs.ts sends this on every attach.
     await c.debugger.sendCommand({ tabId: id }, "Emulation.setFocusEmulationEnabled", { enabled: true })
-    // A browser error comes back as a rejection with the browser's message. Not checked on Windows yet: there, in this
-    // test under bun test, the reply to a failing command on this session never arrived and the browser went silent,
-    // while the same commands through launch() and connectPipe in a plain script got their error replies on the same
-    // machine (Chrome and Edge 158). Not yet known whether the stand-in or the test runner holds it up.
-    if (process.platform !== "win32")
+    // A browser error comes back as a rejection with the browser's message. On Windows these two run in a plain process
+    // instead (test/hands/local/stand-in-errors.ts, in the Windows CI job): under bun test there, the reply to a failing
+    // command on this session never arrived and the browser went silent; the cause is not known yet.
+    if (process.platform !== "win32") {
+      await expect(c.debugger.sendCommand({ tabId: id }, "No.such", {})).rejects.toThrow(/wasn't found|not found/)
       await expect(c.debugger.sendCommand({ tabId: id }, "Page.navigate", { url: "not a url" })).rejects.toThrow(
         "Cannot navigate to invalid URL",
       )
+    }
     await c.debugger.detach({ tabId: id })
     await c.tabs.remove(id)
   })

@@ -82,6 +82,9 @@ const PAGES: Record<string, (port: string) => string> = {
     <img src="http://shop.test:${port}/pixel" alt="">
     <a href="http://shop.test:${port}/elsewhere">Elsewhere</a>`,
   "/broken": () => `<title>Broken</title><h1>Broken</h1><script>console.error("boom"); fetch("/missing")</script>`,
+  "/refs": () => `<title>Refs</title><h1>Refs</h1><p id="log">idle</p>
+    <button id="gone" onclick="document.getElementById('log').textContent = 'clicked'">Gone</button>
+    <button onclick="document.getElementById('gone').remove()">Remove</button>`,
 }
 
 const refOf = (text: string, role: string, name: string) => {
@@ -346,6 +349,30 @@ describe.skipIf(!chrome)(`e2e test browser through the tools (Chrome: ${chrome ?
         expect(after).toContain('heading "Broken"')
         expect(after).not.toContain("Console errors:")
         expect(after).not.toContain("Failed requests:")
+        expect(h.asked).toEqual([])
+      }),
+    TEST_ONLY,
+    60_000,
+  )
+
+  it.instance(
+    "a click on a ref whose element is gone fails at once with the page-changed error and clicks nothing",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness
+        yield* h.run("browser_navigate", { url: `${base}/refs` })
+        const read = (yield* h.run("browser_read", {})).output
+        const gone = refOf(read, "button", "Gone")
+        yield* h.run("browser_click", { ref: refOf(read, "button", "Remove") })
+        const started = Date.now()
+        const exit = yield* Effect.exit(h.run("browser_click", { ref: gone }))
+        const ms = Date.now() - started
+        if (Exit.isSuccess(exit)) throw new Error(`The click on a removed element succeeded: ${exit.value.output}`)
+        const error = Cause.squash(exit.cause) as { code?: string; message?: string }
+        expect([error.code, error.message]).toEqual(["stale_ref", "The page changed. Read it again."])
+        // An answer, not a wait for a reply that never comes: a browser call's own limit is 30 s.
+        expect(ms).toBeLessThan(5_000)
+        expect((yield* h.run("browser_read", {})).output).toContain('"idle"')
         expect(h.asked).toEqual([])
       }),
     TEST_ONLY,

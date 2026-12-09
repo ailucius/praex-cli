@@ -130,7 +130,21 @@ jobs:
           "PRAEX_HANDS_CHROME=$chrome" >> $env:GITHUB_ENV
           "PRAEX_CI_EDGE=$edge" >> $env:GITHUB_ENV
 
+      # The product's path for Chrome's error replies (a stale ref, a scroll to a ref, a click on empty space) in a plain
+      # process, as Praex runs: under bun test on Windows one such reply never arrived (see chrome.test.ts).
+      - name: Stand-in error replies in a plain process (Chrome and Edge)
+        working-directory: packages/opencode
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          bun test/hands/local/stand-in-errors.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PRAEX_HANDS_CHROME = $env:PRAEX_CI_EDGE
+          bun test/hands/local/stand-in-errors.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test browser tests (launch, backend, the tools end to end) with Chrome
+        if: ${{ !cancelled() }}
         working-directory: packages/opencode
         run: bun test --timeout 30000 test/hands/local test/hands/e2e/testbrowser.test.ts
 

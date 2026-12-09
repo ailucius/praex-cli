@@ -35,6 +35,13 @@ function envValue(env: Record<string, string | undefined>, name: string, platfor
   return key === undefined ? undefined : env[key]
 }
 
+/** Windows' own taskkill, from the system folder the environment names, so a taskkill earlier on PATH is not run. */
+function taskkill(env: Record<string, string | undefined>): string {
+  const root = envValue(env, "SystemRoot", "win32") ?? envValue(process.env, "SystemRoot", "win32")
+  const own = root ? path.win32.join(root, "System32", "taskkill.exe") : undefined
+  return own && fs.existsSync(own) ? own : "taskkill"
+}
+
 /** PRAEX_BROWSER, then the usual Chrome-family names. Never downloads anything. */
 export function findBrowser(opts: {
   env: Record<string, string | undefined>
@@ -108,8 +115,11 @@ export type Launched = {
   removeSocket(): void
 }
 
-/** A first start on a fresh Windows machine took more than 10 s (seen on a CI runner), so this allows 30. */
-const START_TIMEOUT_MS = 30_000
+/**
+ * A first start on a fresh Windows machine took more than 10 s (seen on a CI runner). Below a browser call's own 30 s
+ * limit, so a start that fails reaches the user as this error and not as a timeout.
+ */
+const START_TIMEOUT_MS = 25_000
 /**
  * How long a close waits for the browser and its helpers to end on their own. The browser waits for its network service
  * to write the cookie store; under load that takes seconds, and killing either sooner loses the cookies. Chrome itself
@@ -205,7 +215,7 @@ export async function launch(opts: {
   const killTree = () => {
     if (grouped || ended) return
     try {
-      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 5_000 })
+      spawnSync(taskkill(env), ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 5_000 })
     } catch {}
   }
   /** Kills the group, then the browser by its own id (it ends even without a group). Only ids still ours are signalled. */
@@ -234,7 +244,7 @@ export async function launch(opts: {
     cdp.send("Browser.getVersion").then(() => undefined, (e: Error) => e.message),
     exited.then(() => exitReason ?? "it exited"),
     new Promise<string>((r) => {
-      timer = setTimeout(() => r("it did not answer within 30 seconds"), START_TIMEOUT_MS)
+      timer = setTimeout(() => r("it did not answer within 25 seconds"), START_TIMEOUT_MS)
     }),
   ])
   clearTimeout(timer)

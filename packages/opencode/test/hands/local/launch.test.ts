@@ -143,6 +143,9 @@ describe.skipIf(!chrome)("real browser", () => {
     const b = await launch({ profileDir: dir, env: { ...process.env, PRAEX_BROWSER: chrome! } })
     const v = await b.cdp.send<{ product: string }>("Browser.getVersion")
     expect(v.product).toMatch(/Chrome|Edg/)
+    // The Windows CI job runs this file a second time with Edge: it must be Edge that answered.
+    if (process.env.PRAEX_CI_EDGE && chrome === process.env.PRAEX_CI_EDGE) expect(v.product).toMatch(/Edg/)
+    console.log(`launched ${chrome}: ${v.product}`)
     expect(b.pid).toBeGreaterThan(0)
     expect(cmdlineCount(dir)).toBeGreaterThan(0)
     await b.close()

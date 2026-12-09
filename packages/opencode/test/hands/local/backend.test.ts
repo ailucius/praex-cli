@@ -433,7 +433,9 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
   // just removed, which made the folder again; nothing removed it after that.
   const NETWORK = "network.mojom.NetworkService"
 
-  // Holds a helper still with SIGSTOP, which Windows does not have.
+  // Not on Windows, and not for want of a test: there close() has no process group to wait on (launch.ts), so it does
+  // not wait for the browser's helpers, and a slow one may still write into the profile after it is removed. (Holding
+  // a helper still also needs SIGSTOP, which Windows does not have.)
   test.skipIf(!POSIX)("close() removes the profile only after every process of the browser has ended", async () => {
     const b = new TestBrowser({ env })
     const before = profiles()
@@ -455,7 +457,9 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     expect(profiles()).toEqual(before)
   }, 60_000)
 
-  // Holds a helper still with SIGSTOP, which Windows does not have.
+  // Not on Windows, and not for want of a test: there close() has no process group to wait on (launch.ts), so it does
+  // not wait for the browser's helpers, and a slow one may still write into the profile after it is removed. (Holding
+  // a helper still also needs SIGSTOP, which Windows does not have.)
   test.skipIf(!POSIX)("a call during the idle close starts the browser again only after every process of the old one has ended", async () => {
     const b = new TestBrowser({ env, idleMs: 500 })
     let helper: number | undefined
@@ -478,7 +482,9 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  // Holds a helper still with SIGSTOP, which Windows does not have.
+  // Not on Windows, and not for want of a test: there close() has no process group to wait on (launch.ts), so it does
+  // not wait for the browser's helpers, and a slow one may still write into the profile after it is removed. (Holding
+  // a helper still also needs SIGSTOP, which Windows does not have.)
   test.skipIf(!POSIX)("close() waits for a network service that is slow to end, and kills nothing", async () => {
     const b = new TestBrowser({ env })
     let helper: number | undefined
@@ -746,6 +752,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
+  // On Windows a SIGTERM sent to a child ends it at once (TerminateProcess): no handler runs, so there is no close to
+  // test.
   test.skipIf(!POSIX)("SIGTERM closes the test browser, then ends the process as the signal does", async () => {
     const c = await child("wait")
     try {
