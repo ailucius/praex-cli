@@ -77,18 +77,25 @@ describe("/ship", () => {
       "gh api",
       "gh pr edit",
     ]
-    const commands = Array.from(outside.matchAll(/`([^`\n]+)`/g), (match) => match[1]).filter((code) =>
-      /^gh\s/.test(code),
+    // the PowerShell forms pipe a here-string into gh ("'@ | gh ..."): the command after the pipe is checked the same way
+    const commands = Array.from(outside.matchAll(/`([^`\n]+)`/g), (match) => match[1].replace(/^'@ \| /, "")).filter(
+      (code) => /^gh\s/.test(code),
     )
     expect(commands.length).toBeGreaterThan(10)
+    expect(commands).toContain('gh pr create --base <base> --head <branch> --title "<title>" --body-file -')
     for (const code of commands) {
       expect(
         allowed.some((prefix) => code === prefix || code.startsWith(prefix + " ")) ? code : `not allowed: ${code}`,
       ).toBe(code)
       if (code.startsWith("gh api"))
         expect(code).not.toMatch(/\s(-X|-f|-F|--method|--field|--raw-field|--input)(\s|=|$)/)
-      // pr edit only ever replaces the body of a pull request this run created, through the quoted heredoc
-      if (code.startsWith("gh pr edit")) expect(code).toBe("gh pr edit <number> --body-file - <<'PRAEX_SHIP_BODY'")
+      // pr edit only ever replaces the body of a pull request this run created, through the quoted heredoc or the
+      // PowerShell here-string
+      if (code.startsWith("gh pr edit"))
+        expect([
+          "gh pr edit <number> --body-file - <<'PRAEX_SHIP_BODY'",
+          "gh pr edit <number> --body-file -",
+        ]).toContain(code)
     }
   })
 
@@ -262,6 +269,27 @@ describe("/ship", () => {
 
   test("no positional placeholders or file mentions that would change the prompt", () => {
     expect(PROMPT_SHIP).not.toMatch(/\$\d/)
-    expect(ConfigMarkdown.files(PROMPT_SHIP)).toEqual([])
+    // The PowerShell closing line "'@ | ..." matches the mention pattern with an empty name, which
+    // SessionPrompt.resolvePromptParts skips; any named mention would become a file or agent part.
+    expect(ConfigMarkdown.files(PROMPT_SHIP).filter((match) => match[1])).toEqual([])
+  })
+
+  // The desktop app runs on Windows, where the shell tool may be PowerShell or cmd.exe. PowerShell gets a
+  // single-quoted here-string piped to the command (nothing expands); cmd.exe stops in step 2; bash keeps the heredocs.
+  test("PowerShell uses single-quoted here-strings, cmd.exe stops, heredocs stay the default", () => {
+    expect(section("## 2. Check before you start")).toContain(
+      'If it is cmd.exe, stop and tell the user: "/ship needs bash, zsh or PowerShell." If it is PowerShell, use the PowerShell forms in steps 5, 7 and 8; otherwise use the heredocs.',
+    )
+    for (const [heading, closing] of [
+      ["## 5. Commit", "`'@ | git commit -F -`"],
+      ["## 7. Pull request", '`\'@ | gh pr create --base <base> --head <branch> --title "<title>" --body-file -`'],
+      ["## 8. CI", "`'@ | gh pr edit <number> --body-file -`"],
+    ] as const) {
+      const text = section(heading)
+      expect(text).toContain("a line `@'`")
+      expect(text).toContain("then a line " + closing)
+      expect(text).toContain("must not contain a line starting with `'@`")
+    }
+    expect(section("## 5. Commit")).toContain("`git commit -F - <<'PRAEX_SHIP_MESSAGE'`")
   })
 })
