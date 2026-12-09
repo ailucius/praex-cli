@@ -662,7 +662,13 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
         } catch {}
       })()
       if (socket && path.dirname(socket) === os.tmpdir()) fs.rmSync(socket, { recursive: true, force: true })
-      fs.rmSync(dir, { recursive: true, force: true })
+      // Windows keeps the files open while the killed browser's helpers end: the folder goes once they have.
+      await until("the profile to be removed", () => {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true })
+        } catch {}
+        return !fs.existsSync(dir)
+      })
     }
   }, 60_000)
 

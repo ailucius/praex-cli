@@ -135,6 +135,25 @@ for (const [name, focus, local] of [
 }
 server.stop(true)
 
+// D: the same failing commands through Praex's own launch() and connectPipe, outside the test runner.
+{
+  const { launch, makeProfileDir } = await import("../../../src/hands/local/launch")
+  const own = makeProfileDir()
+  const b = await launch({ profileDir: own, env: { ...process.env, PRAEX_BROWSER: chrome } })
+  const timed = (p: Promise<any>, ms = 5_000) =>
+    Promise.race([p.then((r) => ({ result: r }), (e: Error) => ({ error: { message: e.message } })), new Promise((r) => setTimeout(() => r({ noReply: ms }), ms))])
+  outcome("D launch() Browser.getVersion", await timed(b.cdp.send("Browser.getVersion")))
+  outcome("D launch() No.such", await timed(b.cdp.send("No.such")))
+  const t = (await b.cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" })).targetId
+  const sid = (await b.cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId: t, flatten: true })).sessionId
+  outcome("D launch() session Runtime.evaluate", await timed(b.cdp.send("Runtime.evaluate", { expression: "1" }, sid)))
+  outcome("D launch() session Emulation.setFocusEmulationEnabled", await timed(b.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid)))
+  outcome("D launch() session No.such", await timed(b.cdp.send("No.such", {}, sid)))
+  outcome("D launch() session Page.navigate invalid", await timed(b.cdp.send("Page.navigate", { url: "not a url" }, sid)))
+  await b.close()
+  fs.rmSync(own, { recursive: true, force: true, maxRetries: 5 })
+}
+
 await send("Browser.close", {}, undefined, 2_000)
 await Promise.race([new Promise((r) => child.once("exit", r)), new Promise((r) => setTimeout(r, 15_000))])
 if (child.exitCode === null) child.kill()
