@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -87,6 +87,38 @@ describe.skipIf(!chrome)("real browser", () => {
     await b.close()
     await b.exited
     expect(cmdlineCount(dir)).toBe(0)
+  }, 60000)
+
+  test("kill() signals the browser and its group while they run, and nothing once they have ended", async () => {
+    const dir = makeProfileDir()
+    dirs.push(dir)
+    const b = await launch({ profileDir: dir, env: { ...process.env, PRAEX_BROWSER: chrome! } })
+    const kills = spyOn(process, "kill")
+    const sent = () => kills.mock.calls.filter(([, signal]) => signal !== 0 && signal !== undefined)
+    try {
+      b.kill()
+      expect(sent()).toEqual([
+        [-b.pid, "SIGKILL"],
+        [b.pid, "SIGKILL"],
+      ])
+      await b.exited
+      const end = Date.now() + 5_000
+      while (Date.now() < end) {
+        try {
+          process.kill(-b.pid, 0)
+        } catch {
+          break
+        }
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      kills.mockClear()
+      // Both ids are free now and may name another process later: kill() leaves them alone.
+      b.kill()
+      expect(sent()).toEqual([])
+    } finally {
+      kills.mockRestore()
+      await b.close()
+    }
   }, 60000)
 
   test("a dead owner's profile is swept", () => {

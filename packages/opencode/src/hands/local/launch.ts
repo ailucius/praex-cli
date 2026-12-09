@@ -107,12 +107,16 @@ export async function launch(opts: {
   const child = spawn(binary, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], detached: grouped })
   const pid = child.pid
   let exitReason: string | undefined
+  /** Set once the browser process has ended: its id is free then and may name another process. */
+  let ended = false
   const exited = new Promise<void>((resolve) => {
     child.once("exit", (code, signal) => {
+      ended = true
       exitReason = signal ? `it exited on signal ${signal}` : `it exited with code ${code}`
       resolve()
     })
     child.once("error", (err) => {
+      ended = true
       exitReason = err.message
       resolve()
     })
@@ -123,20 +127,7 @@ export async function launch(opts: {
   }
   const cdp = connectPipe(child.stdio[3] as Writable, child.stdio[4] as Readable)
 
-  const kill = () => {
-    if (grouped) {
-      try {
-        process.kill(-pid, "SIGKILL")
-      } catch {}
-    }
-    // The browser itself too, by its own id: it ends even without a process group.
-    try {
-      process.kill(pid, "SIGKILL")
-    } catch {}
-  }
-  const waitExit = (ms: number) =>
-    Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref?.())])
-  /** True while a process of the group runs: the browser or one of its helpers. */
+  /** True while a process of the group runs: the browser or one of its helpers. The group's id stays ours until then. */
   const groupRuns = () => {
     if (!grouped) return false
     try {
@@ -146,6 +137,21 @@ export async function launch(opts: {
       return false
     }
   }
+  /** Kills the group, then the browser by its own id (it ends even without a group). Only ids still ours are signalled. */
+  const kill = () => {
+    if (groupRuns()) {
+      try {
+        process.kill(-pid, "SIGKILL")
+      } catch {}
+    }
+    if (!ended) {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {}
+    }
+  }
+  const waitExit = (ms: number) =>
+    Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref?.())])
   const waitHelpers = async (ms: number) => {
     const end = Date.now() + ms
     while (groupRuns()) {
