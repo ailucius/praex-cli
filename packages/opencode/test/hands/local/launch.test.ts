@@ -125,13 +125,23 @@ test("root without the opt-in gives ROOT", async () => {
 const cmdlineCount = (needle: string) => processesWith(needle).length
 
 const dirs: string[] = []
-afterEach(() => {
+afterEach(async () => {
   for (const d of dirs.splice(0)) {
     try {
       for (const sub of fs.readdirSync(d)) fs.chmodSync(path.join(d, sub), 0o700)
       fs.chmodSync(d, 0o700)
     } catch {}
-    fs.rmSync(d, { recursive: true, force: true })
+    // Windows keeps a killed browser's files open for a moment after it ended: the folder goes once they are closed.
+    const end = Date.now() + 5_000
+    while (true) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true })
+        break
+      } catch (error) {
+        if (Date.now() > end) throw error
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    }
   }
 })
 
