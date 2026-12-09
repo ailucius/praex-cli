@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test"
-import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Database } from "@opencode-ai/core/database/database"
@@ -22,7 +21,7 @@ import { Session } from "../../../src/session/session"
 import { ToolRegistry } from "../../../src/tool/registry"
 import { useHooks } from "../../../src/tool/browser/shared"
 import { testEffect } from "../../lib/effect"
-import { chromeBinary } from "./harness"
+import { chromeBinary, processesWith } from "./harness"
 
 // The test browser end to end: the real tool registry, a real session in manual mode, the real router and a real
 // TestBrowser running a headless Chrome for Testing, against a small app served here. Hands is off. A host rule maps
@@ -105,12 +104,8 @@ function section(text: string, heading: string): string[] | undefined {
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/** The processes `pgrep -f` finds with `dir` in their command line. */
-function pgrep(dir: string): number[] {
-  const r = spawnSync("pgrep", ["-f", escapeRegExp(dir)], { encoding: "utf8" })
-  if (r.status !== 0 && r.status !== 1) throw new Error(`pgrep failed (${r.status}): ${r.stderr}`)
-  return r.stdout.split("\n").filter(Boolean).map(Number)
-}
+/** The running processes with `dir` in their command line. */
+const pgrep = (dir: string): number[] => processesWith(dir)
 
 const until = (done: () => boolean, ms = 5_000) =>
   Effect.gen(function* () {

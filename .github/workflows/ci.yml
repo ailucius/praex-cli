@@ -102,6 +102,65 @@ jobs:
         working-directory: packages/core
         run: bun test --timeout 30000
 
+  # Windows, on a real Windows machine: the test browser over its debugging pipe, its process handling and the browser
+  # tools end to end against the runner's own Chrome (and launch against Edge, which comes with Windows); the /ship
+  # template's PowerShell commit form; the Windows binary. Every step runs even when an earlier one failed, so one run
+  # shows every part.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Find the runner's Chrome and Edge
+        shell: pwsh
+        run: |
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          foreach ($p in @($chrome, $edge)) {
+            if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" }
+            '{0} {1}' -f $p, (Get-Item -LiteralPath $p).VersionInfo.ProductVersion
+          }
+          "PRAEX_HANDS_CHROME=$chrome" >> $env:GITHUB_ENV
+          "PRAEX_CI_EDGE=$edge" >> $env:GITHUB_ENV
+
+      - name: Test browser tests (launch, backend, the tools end to end) with Chrome
+        working-directory: packages/opencode
+        run: bun test --timeout 120000 test/hands/local test/hands/e2e/testbrowser.test.ts
+
+      - name: Test browser launch tests with Edge
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        shell: pwsh
+        run: |
+          $env:PRAEX_HANDS_CHROME = $env:PRAEX_CI_EDGE
+          bun test --timeout 120000 test/hands/local/launch.test.ts
+
+      - name: /ship PowerShell commit form (pwsh and Windows PowerShell)
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun test --timeout 60000 test/command/ship-powershell.test.ts
+
+      - name: Build the Windows binary
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun run script/build.ts --only=win32-x64
+
+      - name: Smoke test the Windows binary
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath dist/opencode-windows-x64/bin/opencode.exe -Destination dist/praex.exe
+          ./dist/praex.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   build:
     runs-on: ubuntu-24.04 # 10-27: ubuntu-latest moved to 26.04, which has no node-gyp for the tree-sitter-powershell install script
     timeout-minutes: 30

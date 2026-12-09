@@ -10,7 +10,7 @@ import type { Cdp } from "../../../src/hands/local/cdp"
 import { createChrome, TEST_TAB_BASE } from "../../../src/hands/local/chrome"
 import { launch, makeProfileDir } from "../../../src/hands/local/launch"
 import type { Event } from "../../../src/hands/protocol"
-import { chromeBinary } from "../e2e/harness"
+import { alive, chromeBinary, POSIX, processes, processesWith as idsWith } from "../e2e/harness"
 
 const chrome = chromeBinary()
 const env = { ...process.env, PRAEX_BROWSER: chrome }
@@ -32,53 +32,14 @@ let n = 0
 const sid = () => `backend-test-${process.pid}-${++n}`
 
 /** Live (non-zombie) processes whose command line names `needle`. */
-function processesWith(needle: string): number {
-  let count = 0
-  for (const name of fs.readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue
-    try {
-      if (!fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(needle)) continue
-      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8")
-      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z") count++
-    } catch {}
-  }
-  return count
-}
+const processesWith = (needle: string): number => idsWith(needle).length
 
 /** The browser process this test process started on `dir` (its child; the browser's own helpers are the browser's). */
-function browserPid(dir: string): number | undefined {
-  for (const name of fs.readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue
-    try {
-      if (!fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(dir)) continue
-      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8")
-      if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]) === process.pid) return Number(name)
-    } catch {}
-  }
-  return undefined
-}
+const browserPid = (dir: string): number | undefined => processes().find((p) => p.cmd.includes(dir) && p.ppid === process.pid)?.pid
 
 /** A helper process of the browser on `dir` whose command line names `kind` (e.g. its network service). */
-function helperPid(dir: string, kind: string): number | undefined {
-  for (const name of fs.readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue
-    try {
-      const cmd = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
-      if (cmd.includes(dir) && cmd.includes(kind) && alive(Number(name))) return Number(name)
-    } catch {}
-  }
-  return undefined
-}
-
-/** True while `pid` runs (a stopped process included, a zombie not). */
-function alive(pid: number): boolean {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z"
-  } catch {
-    return false
-  }
-}
+const helperPid = (dir: string, kind: string): number | undefined =>
+  processes().find((p) => p.cmd.includes(dir) && p.cmd.includes(kind))?.pid
 
 const profiles = (pid = process.pid) =>
   new Set(fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith(`praex-test-browser-${pid}-`)).map((d) => path.join(os.tmpdir(), d)))
@@ -364,7 +325,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("an idle close waits for a network service that is slow to end, so a cookie survives", async () => {
+  // Holds a helper still with SIGSTOP, which Windows does not have.
+  test.skipIf(!POSIX)("an idle close waits for a network service that is slow to end, so a cookie survives", async () => {
     const b = new TestBrowser({ env, idleMs: 500 })
     let helper: number | undefined
     try {
@@ -464,7 +426,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
   // just removed, which made the folder again; nothing removed it after that.
   const NETWORK = "network.mojom.NetworkService"
 
-  test("close() removes the profile only after every process of the browser has ended", async () => {
+  // Holds a helper still with SIGSTOP, which Windows does not have.
+  test.skipIf(!POSIX)("close() removes the profile only after every process of the browser has ended", async () => {
     const b = new TestBrowser({ env })
     const before = profiles()
     let helper: number | undefined
@@ -485,7 +448,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     expect(profiles()).toEqual(before)
   }, 60_000)
 
-  test("a call during the idle close starts the browser again only after every process of the old one has ended", async () => {
+  // Holds a helper still with SIGSTOP, which Windows does not have.
+  test.skipIf(!POSIX)("a call during the idle close starts the browser again only after every process of the old one has ended", async () => {
     const b = new TestBrowser({ env, idleMs: 500 })
     let helper: number | undefined
     try {
@@ -507,7 +471,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("close() waits for a network service that is slow to end, and kills nothing", async () => {
+  // Holds a helper still with SIGSTOP, which Windows does not have.
+  test.skipIf(!POSIX)("close() waits for a network service that is slow to end, and kills nothing", async () => {
     const b = new TestBrowser({ env })
     let helper: number | undefined
     const kills = spyOn(process, "kill")
@@ -543,20 +508,23 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     try {
       await open(b, sid(), "/plain")
       const dir = b.profile()!
-      const socket = path.dirname(fs.readlinkSync(path.join(dir, "SingletonSocket")))
+      // Windows: no socket link, and no SIGSTOP to hold a helper. The crash and what close() leaves are the same check.
+      const socket = POSIX ? path.dirname(fs.readlinkSync(path.join(dir, "SingletonSocket"))) : undefined
       const main = browserPid(dir)
-      helper = helperPid(dir, NETWORK)
       expect(main).toBeDefined()
-      expect(helper).toBeDefined()
-      process.kill(helper!, "SIGSTOP") // held, it would outlive the crash on its own
+      if (POSIX) {
+        helper = helperPid(dir, NETWORK)
+        expect(helper).toBeDefined()
+        process.kill(helper!, "SIGSTOP") // held, it would outlive the crash on its own
+      }
       process.kill(main!, "SIGKILL")
       await until("the crash to be seen", () => !b.started())
       // close() waits for the crashed browser's helpers, killing the held one when it does not end on its own.
       await b.close()
-      expect(alive(helper!)).toBe(false)
+      if (helper !== undefined) expect(alive(helper)).toBe(false)
       expect(processesWith(dir)).toBe(0)
       expect(fs.existsSync(dir)).toBe(false)
-      expect(fs.existsSync(socket)).toBe(false) // a killed browser leaves its socket folder; it goes too
+      if (socket) expect(fs.existsSync(socket)).toBe(false) // a killed browser leaves its socket folder; it goes too
     } finally {
       if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
       await b.close()
@@ -593,7 +561,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     expect(profiles()).toEqual(before)
   }, 60_000)
 
-  test("exitTestBrowsers() removes a browser's socket folder after the profile's link to it went, as while it closes", async () => {
+  // Chrome's single-instance socket and the profile's link to it exist on POSIX only.
+  test.skipIf(!POSIX)("exitTestBrowsers() removes a browser's socket folder after the profile's link to it went, as while it closes", async () => {
     const chromeTemp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("org.chromium."))
     const sockets = new Set(chromeTemp())
     const b = new TestBrowser({ env })
@@ -612,7 +581,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("close() resolves and ends its state when the profile folder will not go", async () => {
+  // Needs POSIX permissions: on Windows a folder's read-only flag does not keep what is inside it.
+  test.skipIf(!POSIX)("close() resolves and ends its state when the profile folder will not go", async () => {
     const b = new TestBrowser({ env })
     await open(b, sid(), "/plain")
     const dir = b.profile()!
@@ -630,7 +600,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("an exit while close() shuts the browser down kills it and removes the profile", async () => {
+  // Holds a helper still with SIGSTOP, which Windows does not have.
+  test.skipIf(!POSIX)("an exit while close() shuts the browser down kills it and removes the profile", async () => {
     const b = new TestBrowser({ env })
     const before = profiles()
     let pid: number | undefined
@@ -700,6 +671,7 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       script,
       `import fs from "node:fs"
        import os from "node:os"
+       import path from "node:path"
        import { getTestBrowser } from ${JSON.stringify(backend)}
        ${then === "handled" ? `process.on("SIGINT", () => console.log("sigint"))
        process.stdin.on("data", () => process.exit(0))` : ""}
@@ -707,7 +679,7 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
        await b.call("child", "origins.allow", { origin: ${JSON.stringify(base)} })
        await b.call("child", "tabs.open", { url: ${JSON.stringify(base + "/plain")} })
        const dir = fs.readdirSync(os.tmpdir()).find((d) => d.startsWith("praex-test-browser-" + process.pid + "-"))
-       console.log(os.tmpdir() + "/" + dir)
+       console.log(path.join(os.tmpdir(), dir))
        ${then === "exit" ? "process.exit(0)" : "setInterval(() => {}, 1000)"}`,
     )
     const stdin = then === "handled" ? "pipe" : "ignore"
@@ -740,7 +712,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("a signal another listener handles leaves the browser and profile alone", async () => {
+  // On Windows a signal sent to a child ends it outright: no listener of its own ever runs.
+  test.skipIf(!POSIX)("a signal another listener handles leaves the browser and profile alone", async () => {
     const c = await child("handled")
     try {
       expect(processesWith(c.dir)).toBeGreaterThan(0)
@@ -760,7 +733,7 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("SIGTERM closes the test browser, then ends the process as the signal does", async () => {
+  test.skipIf(!POSIX)("SIGTERM closes the test browser, then ends the process as the signal does", async () => {
     const c = await child("wait")
     try {
       expect(fs.existsSync(c.dir)).toBe(true)

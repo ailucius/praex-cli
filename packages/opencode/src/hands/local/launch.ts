@@ -17,6 +17,23 @@ const MAC_APPS = [
   "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   "Brave Browser.app/Contents/MacOS/Brave Browser",
 ]
+/** Each browser's place under an install folder. Edge comes with Windows 10 and 11, so one is always there. */
+const WINDOWS_APPS = [
+  "Google\\Chrome\\Application\\chrome.exe",
+  "Chromium\\Application\\chrome.exe",
+  "Microsoft\\Edge\\Application\\msedge.exe",
+  "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+]
+/** The install folders, by their variables: for all users (64-bit, then 32-bit), then for this user. */
+const WINDOWS_ROOTS = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+const WINDOWS_NAMES = ["chrome.exe", "chromium.exe", "msedge.exe", "brave.exe"]
+
+/** A variable by name. Windows names are not case sensitive, and a copy of its environment keeps their own spelling (Path, ProgramFiles). */
+function envValue(env: Record<string, string | undefined>, name: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32" || env[name] !== undefined) return env[name]
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase())
+  return key === undefined ? undefined : env[key]
+}
 
 /** PRAEX_BROWSER, then the usual Chrome-family names. Never downloads anything. */
 export function findBrowser(opts: {
@@ -37,6 +54,22 @@ export function findBrowser(opts: {
     }
     return undefined
   }
+  if (opts.platform === "win32") {
+    // Built from the environment, never from a drive letter. A browser before the next one, wherever it is installed:
+    // Edge is always there, so going folder by folder would pick it over a Chrome installed for this user only.
+    const roots = [...new Set(WINDOWS_ROOTS.map((name) => envValue(opts.env, name, "win32")).filter((v): v is string => !!v))]
+    for (const app of WINDOWS_APPS) {
+      for (const root of roots) {
+        const p = path.win32.join(root, app)
+        if (opts.exists(p)) return p
+      }
+    }
+    for (const name of WINDOWS_NAMES) {
+      const found = opts.which(name)
+      if (found) return found
+    }
+    return undefined
+  }
   for (const name of LINUX_NAMES) {
     const found = opts.which(name)
     if (found) return found
@@ -46,7 +79,7 @@ export function findBrowser(opts: {
 
 function whichIn(env: Record<string, string | undefined>) {
   return (name: string): string | undefined => {
-    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    for (const dir of (envValue(env, "PATH") ?? "").split(path.delimiter)) {
       if (!dir) continue
       const p = path.join(dir, name)
       try {
