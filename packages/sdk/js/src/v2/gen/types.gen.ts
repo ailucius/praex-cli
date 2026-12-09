@@ -2017,9 +2017,6 @@ export type Config = {
       }
   hands?: {
     enabled?: boolean
-    /**
-     * Local addresses open in a clean browser Praex starts itself. Unset: on in web projects.
-     */
     testBrowser?: boolean
   }
   instructions?: Array<string>

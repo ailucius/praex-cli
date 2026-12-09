@@ -90,7 +90,7 @@ It switches on by itself in web projects (a `package.json` that uses a web frame
 
 It uses Chrome, Chromium, Edge or Brave from the usual places and never downloads one. Set `PRAEX_BROWSER` to the path of one of them to pick it. Chrome will not run as root with its sandbox on, so when you run Praex as root or in a container, set `PRAEX_BROWSER_NO_SANDBOX=1`.
 
-It closes after 15 minutes without use and starts again on the next call. Its profile, with cookies and storage, stays until Praex exits. A change to the config takes effect after Praex restarts.
+It closes after 15 minutes without use and starts again on the next call. Its profile stays until Praex exits, so local storage and cookies with an expiry date are still there when it starts again. Session cookies, which most development logins use, end when it closes, so the app may need a new login after that. A change to the config takes effect after Praex restarts.
 
 ## Privacy
 
