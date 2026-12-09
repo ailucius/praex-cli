@@ -106,10 +106,12 @@ export const rpc = {
   },
   async shutdown() {
     remote?.stop()
+    exitTestBrowsers() // bounded, whatever disposal takes
     try {
       await InstanceRuntime.disposeAllInstances()
     } finally {
       // A worker thread hears neither the process's exit nor its signals, so the test browser ends here.
+      // Again after disposal: catches a browser a running tool started meanwhile.
       exitTestBrowsers()
     }
     if (server) await server.stop(true)

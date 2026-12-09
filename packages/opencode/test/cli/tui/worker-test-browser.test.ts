@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { rpc } from "../../../src/cli/tui/worker"
 import { Rpc } from "../../../src/util/rpc"
+import { NetworkGuard } from "../../lib/network-guard"
 import { chromeBinary } from "../../hands/e2e/harness"
 
 // The TUI runs the server and the tools in a worker thread. A worker hears neither the process's exit nor its signals,
@@ -23,6 +24,18 @@ function processesWith(needle: string): number {
     } catch {}
   }
   return count
+}
+
+/** Pids of live processes whose command line names `needle` (the test's own profile directory). */
+function pidsWith(needle: string): number[] {
+  const pids: number[] = []
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      if (fs.readFileSync(`/proc/${name}/cmdline`, "utf8").includes(needle)) pids.push(Number(name))
+    } catch {}
+  }
+  return pids
 }
 
 async function until<T>(what: string, fn: () => T | undefined | false, ms: number): Promise<T> {
@@ -63,7 +76,7 @@ describe.skipIf(!chrome)("the TUI worker's shutdown", () => {
        fs.writeFileSync(${JSON.stringify(out)}, b.profile() ?? "")`,
     )
     const file = path.resolve(import.meta.dir, "../../../src/cli/tui/worker.ts")
-    const worker = new Worker(file, { preload: [setup], env: { ...process.env, PRAEX_BROWSER: chrome } } as WorkerOptions)
+    const worker = new Worker(file, { preload: [NetworkGuard.preload, setup], env: { ...process.env, PRAEX_BROWSER: chrome } } as WorkerOptions)
     let dir = ""
     try {
       const client = Rpc.client<typeof rpc>(worker)
@@ -78,6 +91,14 @@ describe.skipIf(!chrome)("the TUI worker's shutdown", () => {
       await until("the browser's processes to end", () => processesWith(dir) === 0, 5_000)
     } finally {
       worker.terminate()
+      // If the test failed before shutdown, the Chrome it started may still run: kill those processes only.
+      if (dir) {
+        for (const pid of pidsWith(dir)) {
+          try {
+            process.kill(pid, "SIGKILL")
+          } catch {}
+        }
+      }
       if (dir) fs.rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
