@@ -163,9 +163,13 @@ jobs:
 
       # --skip-install: the build's own install for every platform breaks the hoisted install Windows needs (the
       # bundler then finds neither @opentui nor @babel). This machine's install already has the win32-x64 packages.
+      # A release version (not 0.0.0-*), so the binary is on the "latest" channel and self-update is on: the live
+      # upgrade below installs a newer build over this one.
       - name: Build the Windows binary
         if: ${{ !cancelled() }}
         working-directory: packages/opencode
+        env:
+          OPENCODE_VERSION: 1.0.0
         run: bun run script/build.ts --only=win32-x64 --skip-install
 
       - name: Smoke test the Windows binary
@@ -175,6 +179,38 @@ jobs:
         run: |
           Copy-Item -LiteralPath dist/opencode-windows-x64/bin/opencode.exe -Destination dist/praex.exe
           ./dist/praex.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Self-update tests (zip, Windows swap, cleanup) on Windows
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun test --timeout 60000 test/installation
+
+      # The newer release the live upgrade and install.ps1 fetch. --only=windows-x64 is the release name for the
+      # same target; no web UI needed for this one.
+      - name: Build a newer Windows binary (1.0.1)
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'praex-builds'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -LiteralPath dist/opencode-windows-x64/bin/opencode.exe -Destination (Join-Path $out 'old.exe')
+          $env:OPENCODE_VERSION = '1.0.1'
+          bun run script/build.ts --only=windows-x64 --skip-install --skip-embed-web-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath dist/opencode-windows-x64/bin/opencode.exe -Destination (Join-Path $out 'new.exe')
+
+      # praex upgrade while praex serve runs from the same exe, then install.ps1 under Windows PowerShell 5.1 with the
+      # HKCU PATH step and a second install over the first; both from a local release channel.
+      - name: Live upgrade and install.ps1 under Windows PowerShell 5.1
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'praex-builds'
+          bun test/installation/windows-live.ts --old (Join-Path $out 'old.exe') --new (Join-Path $out 'new.exe') --installer ../../packaging/windows/install.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   build:
