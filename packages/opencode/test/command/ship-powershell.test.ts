@@ -8,7 +8,9 @@ import PROMPT_SHIP from "../../src/command/template/ship.txt"
 // Windows only: the /ship template's PowerShell commit form, run as the shell tool runs a command
 // (<shell> -NoLogo -NoProfile -NonInteractive -Command <command>) against a scratch repository. Git only, no gh.
 
-const FORM = "a line `@'`, then the message lines, then a line `'@ | git commit -F -`"
+/** The encoding line the template puts first, read from the template, so the test runs what the model is told. */
+const ENCODING = /a line `(\$OutputEncoding = [^`]+)`, then a line `@'`/.exec(PROMPT_SHIP)?.[1] ?? ""
+const FORM = `a line \`${ENCODING}\`, then a line \`@'\`, then the message lines, then a line \`'@ | git commit -F -\``
 
 /** Every character here would be expanded or ended by some shell if it were not passed as typed. */
 const MESSAGE = [
@@ -17,6 +19,9 @@ const MESSAGE = [
   "A line with `backticks`, $env:PATH, ${braces}, $1, @(at) and a `$ pair,",
   `"double" and 'single' quotes, a backslash \\ and %PATH%, none of them expanded.`,
 ].join("\n")
+
+/** Text outside ASCII, as commit messages and pull request bodies often have. */
+const NON_ASCII = "Café über naïve → done"
 
 const ARGS = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
 
@@ -50,26 +55,27 @@ function commit(shell: string, command: string) {
   }
 }
 
-const hereString = (message: string, prefix = "") => `${prefix}@'\n${message}\n'@ | git commit -F -`
+/** The template's PowerShell commit form; `encoding: false` leaves out its first line. */
+const form = (message: string, encoding = true) => `${encoding ? ENCODING + "\n" : ""}@'\n${message}\n'@ | git commit -F -`
 
 describe.skipIf(process.platform !== "win32")("/ship PowerShell commit form on Windows", () => {
   test("the template still gives this form", () => {
+    expect(ENCODING).toBe("$OutputEncoding = [System.Text.UTF8Encoding]::new($false)")
     expect(PROMPT_SHIP).toContain(FORM)
   })
 
   for (const name of ["pwsh", "powershell"]) {
     const shell = Bun.which(name)
     test.skipIf(!shell)(`${name}: the here-string reaches git commit -F - intact`, () => {
-      expect(commit(shell!, hereString(MESSAGE))).toBe(MESSAGE)
+      expect(commit(shell!, form(MESSAGE))).toBe(MESSAGE)
     })
 
-    // Not a rule of the template yet: what each PowerShell does to text outside ASCII on the way into git, logged so
-    // the run shows it. Windows PowerShell 5.1 encodes what it pipes to a program with $OutputEncoding, ASCII by default.
-    test.skipIf(!shell)(`${name}: text outside ASCII (reported, not asserted)`, () => {
-      const text = "Café über naïve → done"
-      const plain = commit(shell!, hereString(text))
-      const utf8 = commit(shell!, hereString(text, "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"))
-      console.log(`${name} non-ASCII: as typed ${JSON.stringify(text)}; plain form gave ${JSON.stringify(plain)}; with UTF-8 $OutputEncoding gave ${JSON.stringify(utf8)}`)
+    // Windows PowerShell 5.1 pipes text to a program with $OutputEncoding, ASCII by default: without the template's
+    // first line every character outside ASCII reached git as "?". What the form without it gives is logged.
+    test.skipIf(!shell)(`${name}: text outside ASCII reaches git commit -F - intact`, () => {
+      const message = `${NON_ASCII}\n\n${MESSAGE}`
+      expect(commit(shell!, form(message))).toBe(message)
+      console.log(`${name} without the encoding line: ${JSON.stringify(commit(shell!, form(NON_ASCII, false)))}`)
     })
   }
 })

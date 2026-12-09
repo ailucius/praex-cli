@@ -319,7 +319,8 @@ describe("/ship", () => {
   })
 
   // The desktop app runs on Windows, where the shell tool may be PowerShell or cmd.exe. PowerShell gets a
-  // single-quoted here-string piped to the command (nothing expands); cmd.exe stops in step 2; bash keeps the heredocs.
+  // single-quoted here-string piped to the command (nothing expands), after setting the encoding it pipes text with;
+  // cmd.exe stops in step 2; bash keeps the heredocs. test/command/ship-powershell.test.ts runs the commit form on Windows.
   test("PowerShell uses single-quoted here-strings, cmd.exe stops, heredocs stay the default", () => {
     expect(section("## 2. Check before you start")).toContain(
       'If it is cmd.exe, stop and tell the user: "/ship needs bash, zsh or PowerShell." If it is PowerShell, use the PowerShell forms in steps 5, 7 and 8; otherwise use the heredocs.',
@@ -330,7 +331,8 @@ describe("/ship", () => {
       ["## 8. CI", "`'@ | gh pr edit <number> --body-file -`"],
     ] as const) {
       const text = section(heading)
-      expect(text).toContain("a line `@'`")
+      // The encoding first: Windows PowerShell pipes text to a program as ASCII, so anything else would reach git or gh as "?".
+      expect(text).toContain("a line `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`, then a line `@'`")
       expect(text).toContain("then a line " + closing)
       expect(text).toContain("must not contain a line starting with `'@`")
     }
