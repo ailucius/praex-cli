@@ -27,12 +27,14 @@ const skipEmbedWebUi = process.argv.includes("--skip-embed-web-ui")
 // `<os>-<arch>` plus `-musl` / `-baseline` for those variants. Used by the
 // release script so a release builds the platforms we actually ship and
 // nothing else (a full build also emits windows and musl we do not publish).
+// `windows-x64` is accepted for `win32-x64`: the output folder, the release
+// archive and the npm package all say "windows".
 const onlyFlag = process.argv.find((item) => item.startsWith("--only="))?.slice("--only=".length)
 const onlyTargets = onlyFlag
   ? new Set(
       onlyFlag
         .split(",")
-        .map((item) => item.trim())
+        .map((item) => item.trim().replace(/^windows-/, "win32-"))
         .filter(Boolean),
     )
   : undefined

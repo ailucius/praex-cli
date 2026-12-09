@@ -16,7 +16,8 @@
 //   --otp CODE       one-time password for npm 2FA, passed to npm publish
 //   --smoke          install the packed tarballs into a temp prefix and run `praex --version`
 //
-// Layout: one package per platform (praex-<os>-<arch>, holding bin/praex) plus
+// Layout: one package per platform (praex-<os>-<arch>, holding bin/praex, or bin/praex.exe for
+// praex-windows-x64, unpacked from the release's zip) plus
 // the main package `@praex/cli` (npm refused the bare name `praex` as too similar to `rax`), which lists them as optionalDependencies so npm
 // installs only the one matching the machine. No postinstall script, no
 // download at install time.
@@ -34,7 +35,7 @@ const root = path.resolve(here, "../..")
 // Release asset name -> npm package. Platforms without an asset in the
 // release's SHA256SUMS are skipped, so new ones turn on by themselves once a
 // release ships them.
-const PLATFORMS = [
+export const PLATFORMS = [
   { asset: "praex-linux-x64.tar.gz", pkg: "praex-linux-x64", os: "linux", cpu: "x64", label: "Linux x64" },
   { asset: "praex-linux-arm64.tar.gz", pkg: "praex-linux-arm64", os: "linux", cpu: "arm64", label: "Linux arm64" },
   { asset: "praex-darwin-x64.tar.gz", pkg: "praex-darwin-x64", os: "darwin", cpu: "x64", label: "macOS Intel" },
@@ -159,7 +160,7 @@ function common(args, version) {
   }
 }
 
-function buildPlatform(args, version, p, pkgRoot) {
+export function buildPlatform(args, version, p, pkgRoot) {
   const dir = path.join(pkgRoot, p.pkg)
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(dir, { recursive: true })
@@ -193,7 +194,7 @@ function buildPlatform(args, version, p, pkgRoot) {
   return dir
 }
 
-function buildMain(args, version, platforms, pkgRoot) {
+export function buildMain(args, version, platforms, pkgRoot) {
   const dir = path.join(pkgRoot, "praex")
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true })
@@ -236,18 +237,63 @@ export function publishStep(publishing, published) {
   return publishing ? "publish" : "dry-run"
 }
 
+// Publishes (or dry-runs) one tarball. Returns { ok, output }; npm's output is shown as it is.
 function publish(args, tarball, name, version) {
   const step = publishStep(args.publish, isPublished(name, version))
   if (step === "skip") {
     console.log(`already on npm: ${name}@${version}, skipping`)
-    return
+    return { ok: true, output: "" }
   }
   const argv = ["publish", tarball, "--access", "public", "--tag", args.npmTag]
   if (step === "dry-run") argv.push("--dry-run")
   if (args.otp) argv.push("--otp", args.otp)
   console.log(`$ npm ${argv.join(" ").replace(/--otp \S+/, "--otp ***")}`)
-  const r = spawnSync("npm", argv, { stdio: "inherit" })
-  if (r.status !== 0) throw new Error(`npm publish failed for ${name}@${version}`)
+  const r = spawnSync("npm", argv, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  process.stdout.write(r.stdout ?? "")
+  process.stderr.write(r.stderr ?? "")
+  return { ok: r.status === 0, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` }
+}
+
+// Whether npm has ever had this package. Only a clear E404 says no; anything else (a network error)
+// counts as yes, so an unclear answer never turns a real failure into a warning.
+function everPublished(name) {
+  const r = spawnSync("npm", ["view", name, "name"], { encoding: "utf8" })
+  if (r.status === 0) return true
+  return !/\bE404\b/.test(`${r.stdout ?? ""}${r.stderr ?? ""}`)
+}
+
+// What a platform package's failed publish means. npm trusted publishing is set per package, once the package
+// exists, so a platform name npm never had (praex-windows-x64 on its first release) gets E404 or E403 until it is
+// published once by hand and given the trusted publisher. That is a warning: the other platforms and @praex/cli
+// still go out, and @praex/cli lists only the platforms npm has. Any other failure, or a failure of a package npm
+// already has, stops the run (it would otherwise ship @praex/cli without a platform its users had).
+export function platformFailure(output, published) {
+  return !published && /\bE40[34]\b/.test(output) ? "warn" : "error"
+}
+
+// Publishes every platform package. Returns the platforms @praex/cli may list and the warnings to show.
+// deps: { publishOne(p) -> { ok, output }, everPublished(name) -> boolean }
+export function publishPlatforms(platforms, version, deps) {
+  const available = []
+  const warnings = []
+  for (const p of platforms) {
+    const r = deps.publishOne(p)
+    if (r.ok) {
+      available.push(p)
+      continue
+    }
+    if (platformFailure(r.output, deps.everPublished(p.pkg)) === "warn") {
+      const why = (r.output.match(/npm (?:error|ERR!) (?:code )?(E40[34])/) ?? [])[1] ?? "E404/E403"
+      warnings.push(
+        `${p.pkg}@${version} was not published (${why}: a new npm package; publish it once by hand and add the ` +
+          `trusted publisher). @praex/cli ${version} goes out without ${p.label}.`,
+      )
+      continue
+    }
+    throw new Error(`npm publish failed for ${p.pkg}@${version}`)
+  }
+  if (!available.length) throw new Error("no platform package could be published; @praex/cli was NOT published")
+  return { available, warnings }
 }
 
 // The registry lists a new version (and serves the small @praex/cli tarball) minutes before the
@@ -333,10 +379,21 @@ async function main() {
   if (args.smoke) smoke(tarballs, version)
 
   // Platform packages first, so `@praex/cli` never points at versions that are not on npm yet.
-  for (const [i, p] of platforms.entries()) publish(args, tarballs[i], p.pkg, version)
-  if (args.publish) await waitForTarballs(platforms.map((p) => p.pkg), version)
-  publish(args, mainTgz, "@praex/cli", version)
+  const { available, warnings } = publishPlatforms(platforms, version, {
+    publishOne: (p) => publish(args, tarballs[platforms.indexOf(p)], p.pkg, version),
+    everPublished,
+  })
+  if (args.publish) await waitForTarballs(available.map((p) => p.pkg), version)
+  // @praex/cli lists only the platform packages npm has at this version.
+  let main = mainTgz
+  if (available.length !== platforms.length) {
+    console.log(`@praex/cli ${version} lists ${available.map((p) => p.pkg).join(", ")} only`)
+    main = pack(buildMain(args, version, available, pkgRoot), tgzDir)
+  }
+  const r = publish(args, main, "@praex/cli", version)
+  if (!r.ok) throw new Error(`npm publish failed for @praex/cli@${version}`)
 
+  for (const w of warnings) console.log(process.env.GITHUB_ACTIONS ? `::warning title=npm publish::${w}` : `WARNING: ${w}`)
   console.log(args.publish ? `published @praex/cli@${version}` : `dry run done; tarballs in ${tgzDir}; nothing was published`)
 }
 
