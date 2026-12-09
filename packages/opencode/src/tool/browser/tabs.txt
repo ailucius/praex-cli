@@ -1,5 +1,5 @@
 Lists, opens, closes and selects the browser tabs this session controls in the user's Chrome.
-Local addresses (localhost, 127.0.0.1) open in a clean test browser with no questions; other sites open in the user's Chrome through Hands when it is on; with Hands off only local addresses work, and webfetch reads other pages.
+Local addresses (localhost, 127.0.0.1) open in a clean test browser with no questions; other sites open in the user's Chrome through Hands when it is on; with Hands off only local addresses work, and webfetch reads other pages. To see what a local page shows after its scripts run (rendered text, layout, errors), open it in the test browser and read it, rather than reading its source or calling its API by hand.
 - action "list": shows the session's tabs with id, title and address. The selected tab is marked. Other browser tools use the selected tab.
 - action "open": needs url (http or https). Opens it in a new background tab in a Praex tab group and selects it.
 - action "close" and "select": need tabId.

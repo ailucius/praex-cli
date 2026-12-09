@@ -298,6 +298,19 @@ describe("tool.browser", () => {
     }),
   )
 
+  it.instance("browser_navigate and browser_tabs share one line on local addresses, which says to open a local page to see it", () =>
+    Effect.gen(function* () {
+      const local = (description: string) => description.split("\n").filter((l) => l.startsWith("Local addresses"))
+      const navigate = local((yield* initDef(BrowserNavigateTool)).description)
+      const tabs = local((yield* initDef(BrowserTabsTool)).description)
+      expect(navigate).toHaveLength(1)
+      expect(tabs).toEqual(navigate)
+      expect(navigate[0]).toContain(
+        "To see what a local page shows after its scripts run (rendered text, layout, errors), open it in the test browser and read it, rather than reading its source or calling its API by hand.",
+      )
+    }),
+  )
+
   it.instance("two calls in flight hear one held navigation: one question, no false note", () =>
     Effect.gen(function* () {
       const { ctx, asked, sessionID } = fakeCtx()
