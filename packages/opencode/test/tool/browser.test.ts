@@ -320,7 +320,7 @@ describe("tool.browser", () => {
       const refusing = {
         ...ctx,
         ask: (input: Asked) =>
-          input.patterns.includes("https://b.test") && ++questions > 1 ? Effect.die(new Error("rejected")) : ctx.ask(input),
+          input.patterns.some((p) => p === "https://b.test") && ++questions > 1 ? Effect.die(new Error("rejected")) : ctx.ask(input),
       }
       let release!: () => void
       const gate = new Promise<void>((resolve) => (release = resolve))
@@ -334,7 +334,7 @@ describe("tool.browser", () => {
       for (let i = 0; i < 100 && !calls.some((c) => c.method === "navigation.decide"); i++) yield* Effect.sleep("20 millis")
       release()
       const outputs = [(yield* Fiber.join(first)).output, (yield* Fiber.join(second)).output]
-      expect(asked.filter((a) => a.patterns.includes("https://b.test"))).toHaveLength(1)
+      expect(asked.filter((a) => a.patterns.some((p) => p === "https://b.test"))).toHaveLength(1)
       expect(calls.filter((c) => c.method === "navigation.decide")).toHaveLength(1)
       expect(calls.find((c) => c.method === "navigation.decide")!.params).toEqual({ requestId: "4/job-1", allow: true })
       for (const output of outputs) expect(output).not.toContain("Blocked the page")

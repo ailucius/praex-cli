@@ -319,7 +319,11 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
     })
     let id = 0
     const pending = new Map<number, (v: any) => void>()
-    ws.onmessage = (e) => pending.get(JSON.parse(String(e.data)).id)?.(JSON.parse(String(e.data)))
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(String(e.data))
+      const done = pending.get(msg.id)
+      if (typeof done === "function") done(msg)
+    }
     const cdp = (method: string, params: object = {}) =>
       new Promise<any>((resolve) => {
         pending.set(++id, resolve)
@@ -344,8 +348,11 @@ export async function startBrowser(opts: { headless?: boolean; hostRules?: strin
 
   async function navigateAsUser(tabId: number, url: string): Promise<void> {
     const port = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split("\n")[0].trim()
-    const id = (await evalInWorker(`chrome.debugger.getTargets().then((t) => t.find((x) => x.tabId === ${tabId})?.id ?? null)`)) as string | null
+    const id = (await evalInWorker(`chrome.debugger.getTargets().then((t) => t.find((x) => x.tabId === ${Number(tabId)})?.id ?? null)`)) as string | null
     if (!id) throw new Error(`No debugger target for tab ${tabId}.`)
+    // The port comes from our own profile directory and the id from the browser; accept only their plain shapes
+    // so the address stays a local DevTools page address.
+    if (!/^\d{1,5}$/.test(port) || !/^[A-Za-z0-9-]+$/.test(id)) throw new Error(`Unexpected debugger target for tab ${tabId}.`)
     const ws = new WebSocket(`ws://127.0.0.1:${port}/devtools/page/${id}`)
     try {
       await new Promise<void>((resolve, reject) => {

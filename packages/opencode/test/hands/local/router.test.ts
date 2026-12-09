@@ -582,7 +582,7 @@ describe("tool.browser over the router", () => {
           "The test browser only opens local addresses. It stopped the page from opening https://evil.test." +
           (handsOn ? " Open it in your own Chrome with browser_tabs." : "")
         expect(result.output).toBe(`${note}\npage`)
-        expect(asked.some((a) => a.patterns.includes("https://evil.test"))).toBe(false)
+        expect(asked.some((a) => a.patterns.some((p) => p === "https://evil.test"))).toBe(false)
         expect(hands.calls.some((c) => c.method === "navigation.decide")).toBe(false)
       }
     }),

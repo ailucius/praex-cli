@@ -91,7 +91,10 @@ describe.skipIf(!chrome)(`e2e popup (Chrome: ${chrome ?? "none found; set PRAEX_
     const url = browser.site.a.href
     await client.call("ses_note", "origins.allow", { origin: browser.site.a.origin }, { timeoutMs: 15_000 })
     const { tabId } = await client.call<{ tabId: number }>("ses_note", "tabs.open", { url }, { timeoutMs: 15_000 })
-    const popup = await browser.openPopup(`chrome.tabs.query = async () => [{ id: ${tabId}, url: ${JSON.stringify(url)} }]`)
+    // The page script is fixed text; the tab and its address reach it only as a number and a percent-encoded string.
+    const popup = await browser.openPopup(
+      `chrome.tabs.query = async () => [{ id: ${Number(tabId)}, url: decodeURIComponent("${encodeURIComponent(url)}") }]`,
+    )
     popups.push(popup)
     await until("Stop sharing", async () => (await text(popup, "primary")) === "Stop sharing this tab")
     expect(await text(popup, "note")).toBe("Praex asks before it uses a new site in this tab.")

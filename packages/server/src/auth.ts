@@ -1,6 +1,6 @@
 export * as ServerAuth from "./auth"
 
-import { createHash, timingSafeEqual } from "node:crypto"
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { Config as EffectConfig, Context, Effect, Layer, Option, Redacted } from "effect"
 
 export type Credentials = {
@@ -48,11 +48,16 @@ export function required(config: Info) {
 const DEFAULT_USERNAME = "praex"
 const LEGACY_USERNAME = "opencode"
 
-// Compares fixed-length digests in constant time, so neither the content nor the length of the secret leaks
-// through response timing. The digests cover the UTF-16 code units, so the answer matches === for every string.
+// A random key for this process only. Both sides are MACed under it, so the two fixed-length values compared
+// below reveal nothing about either string and cannot be computed ahead of time.
+const compareKey = randomBytes(32)
+
+// Compares fixed-length MACs in constant time, so neither the content nor the length of the secret leaks
+// through response timing. The MACs cover the UTF-16 code units, so the answer matches === for every string.
+// This is a comparison, not password storage: nothing here is kept or reused.
 export function safeEqual(a: string, b: string) {
-  const digest = (value: string) => createHash("sha256").update(value, "utf16le").digest()
-  return timingSafeEqual(digest(a), digest(b))
+  const mac = (value: string) => createHmac("sha256", compareKey).update(value, "utf16le").digest()
+  return timingSafeEqual(mac(a), mac(b))
 }
 
 export function authorized(credentials: DecodedCredentials, config: Info) {

@@ -164,7 +164,8 @@ const attach = async (url) => {
       events.push(data)
       return
     }
-    page.pending.get(data.id)?.(data)
+    const done = page.pending.get(data.id)
+    if (typeof done === "function") done(data)
     page.pending.delete(data.id)
   }
   page.socket = socket
