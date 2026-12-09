@@ -59,7 +59,11 @@ export const UpgradeCommand = {
     } catch (err) {
       spinner.stop("Update failed", 1)
       prompts.log.error(err instanceof Error ? err.message : String(err))
-      prompts.log.info("You can always reinstall: curl -fsSL https://praex.ai/install.sh | bash")
+      prompts.log.info(
+        process.platform === "win32"
+          ? "You can always reinstall in PowerShell: irm https://praex.ai/install.ps1 | iex"
+          : "You can always reinstall: curl -fsSL https://praex.ai/install.sh | bash",
+      )
       prompts.outro("Done")
       process.exitCode = 1
     }

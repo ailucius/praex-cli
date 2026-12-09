@@ -9,13 +9,19 @@ npm install -g @praex/cli
 praex
 ```
 
-npm installs one prebuilt binary for your machine: Linux x64 and macOS (Apple Silicon and Intel). Node 18 or newer is needed only to start it.
+npm installs one prebuilt binary for your machine: Linux x64, macOS (Apple Silicon and Intel) and Windows x64. Node 18 or newer is needed only to start it.
 
 Other ways to install:
 
 ```bash
 brew install downoff/tap/praex
 curl -fsSL https://praex.ai/install.sh | bash
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://praex.ai/install.ps1 | iex
 ```
 
 ## Update

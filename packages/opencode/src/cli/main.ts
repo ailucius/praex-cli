@@ -28,8 +28,15 @@ import { errorMessage } from "../util/error"
 import { PluginCommand } from "./cmd/plug"
 import { HandsCommand } from "./cmd/hands"
 import { Heap } from "./heap"
+import { cleanupOldBinaries } from "@/installation/praex-update"
+import { InstallationLocal } from "@opencode-ai/core/installation/version"
 
 const args = hideBin(process.argv)
+
+// Windows: an update moves the running praex.exe aside as praex.exe.<id>.old (it cannot be
+// overwritten while it runs). Remove those copies now that nothing should run from them; one
+// still open in another terminal is skipped and goes on a later start. Never blocks startup.
+if (process.platform === "win32" && !InstallationLocal) void cleanupOldBinaries().catch(() => {})
 
 function show(out: string) {
   const text = out.trimStart()

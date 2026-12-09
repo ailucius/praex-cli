@@ -16,7 +16,8 @@
 //   --otp CODE       one-time password for npm 2FA, passed to npm publish
 //   --smoke          install the packed tarballs into a temp prefix and run `praex --version`
 //
-// Layout: one package per platform (praex-<os>-<arch>, holding bin/praex) plus
+// Layout: one package per platform (praex-<os>-<arch>, holding bin/praex, or bin/praex.exe for
+// praex-windows-x64, unpacked from the release's zip) plus
 // the main package `@praex/cli` (npm refused the bare name `praex` as too similar to `rax`), which lists them as optionalDependencies so npm
 // installs only the one matching the machine. No postinstall script, no
 // download at install time.
@@ -34,7 +35,7 @@ const root = path.resolve(here, "../..")
 // Release asset name -> npm package. Platforms without an asset in the
 // release's SHA256SUMS are skipped, so new ones turn on by themselves once a
 // release ships them.
-const PLATFORMS = [
+export const PLATFORMS = [
   { asset: "praex-linux-x64.tar.gz", pkg: "praex-linux-x64", os: "linux", cpu: "x64", label: "Linux x64" },
   { asset: "praex-linux-arm64.tar.gz", pkg: "praex-linux-arm64", os: "linux", cpu: "arm64", label: "Linux arm64" },
   { asset: "praex-darwin-x64.tar.gz", pkg: "praex-darwin-x64", os: "darwin", cpu: "x64", label: "macOS Intel" },
@@ -159,7 +160,7 @@ function common(args, version) {
   }
 }
 
-function buildPlatform(args, version, p, pkgRoot) {
+export function buildPlatform(args, version, p, pkgRoot) {
   const dir = path.join(pkgRoot, p.pkg)
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(dir, { recursive: true })
@@ -193,7 +194,7 @@ function buildPlatform(args, version, p, pkgRoot) {
   return dir
 }
 
-function buildMain(args, version, platforms, pkgRoot) {
+export function buildMain(args, version, platforms, pkgRoot) {
   const dir = path.join(pkgRoot, "praex")
   fs.rmSync(dir, { recursive: true, force: true })
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true })

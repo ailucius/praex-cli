@@ -58,7 +58,13 @@ if (env.PRAEX_DISABLE_AUTOUPDATE === undefined && env.OPENCODE_DISABLE_AUTOUPDAT
 
 const child = childProcess.spawn(binary, process.argv.slice(2), { stdio: "inherit", env, windowsHide: false })
 
-const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+// Windows has no signals to pass on: Ctrl+C and Ctrl+Break reach every process attached to the
+// console, praex.exe included, and child.kill() there ends the child at once instead of letting it
+// clean up. So on Windows the launcher ignores them and waits for praex.exe to exit with its code.
+const windows = process.platform === "win32"
+if (windows) for (const s of ["SIGINT", "SIGBREAK"]) process.on(s, () => {})
+
+const signals = windows ? [] : ["SIGINT", "SIGTERM", "SIGHUP"]
 const forwarders = {}
 for (const signal of signals) {
   forwarders[signal] = () => {
