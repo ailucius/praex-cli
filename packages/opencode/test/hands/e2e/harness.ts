@@ -16,16 +16,85 @@ const entry = path.join(repo, "packages/opencode/src/index.ts")
 export function chromeBinary(): string | undefined {
   const env = process.env.PRAEX_HANDS_CHROME
   if (env) return fs.existsSync(env) ? env : undefined
-  const cache = path.join(os.homedir(), ".cache/ms-playwright")
+  const windows = process.platform === "win32"
+  const cache = windows
+    ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "ms-playwright")
+    : path.join(os.homedir(), ".cache/ms-playwright")
   if (!fs.existsSync(cache)) return undefined
   const found = fs
     .readdirSync(cache)
     .map((name) => ({ name, n: /^chromium-(\d+)$/.exec(name)?.[1] }))
     .filter((x): x is { name: string; n: string } => !!x.n)
     .sort((x, y) => Number(y.n) - Number(x.n))
-    .map((x) => path.join(cache, x.name, "chrome-linux64/chrome"))
+    .map((x) => path.join(cache, x.name, windows ? "chrome-win64/chrome.exe" : "chrome-linux64/chrome"))
     .find((p) => fs.existsSync(p))
   return found
+}
+
+/** False on Windows: tests that need POSIX signals, process groups, permissions or Chrome's socket link skip there. */
+export const POSIX = process.platform !== "win32"
+
+/** A running process: its id, its parent's id, and its command line (on Linux with NUL between the arguments). */
+export type Proc = { pid: number; ppid: number; cmd: string }
+
+/**
+ * The processes running now, zombies left out. Linux reads /proc. Windows asks Win32_Process through PowerShell, which
+ * takes about a second; the script goes encoded, so no quoting of the command line can change it.
+ */
+export function processes(): Proc[] {
+  if (process.platform === "win32") {
+    const script =
+      "$t = [char]9; Get-CimInstance Win32_Process | ForEach-Object { [string]$_.ProcessId + $t + [string]$_.ParentProcessId + $t + [string]$_.CommandLine }"
+    const r = spawnSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 },
+    )
+    if (r.status !== 0) throw new Error(`Listing the processes failed (${r.status}): ${r.stderr}`)
+    return r.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const [pid, ppid, ...cmd] = line.split("\t")
+        return { pid: Number(pid), ppid: Number(ppid), cmd: cmd.join("\t") }
+      })
+  }
+  const out: Proc[] = []
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8")
+      const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ") // state ppid pgrp ...
+      if (rest[0] === "Z") continue
+      out.push({ pid: Number(name), ppid: Number(rest[1]), cmd: fs.readFileSync(`/proc/${name}/cmdline`, "utf8") })
+    } catch {}
+  }
+  return out
+}
+
+/** The ids of the running processes whose command line names `needle`. */
+export function processesWith(needle: string): number[] {
+  return processes()
+    .filter((p) => p.cmd.includes(needle))
+    .map((p) => p.pid)
+}
+
+/** True while `pid` runs (on Linux a stopped process included, a zombie not). */
+export function alive(pid: number): boolean {
+  if (process.platform === "win32") {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z"
+  } catch {
+    return false
+  }
 }
 
 /** True while any live (non-zombie) process belongs to the process group. */

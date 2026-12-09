@@ -449,11 +449,7 @@ export class TestBrowser {
     const launched = this.launched ?? this.shutting
     launched?.kill()
     launched?.removeSocket()
-    if (this.profileDir) {
-      try {
-        fs.rmSync(this.profileDir, { recursive: true, force: true })
-      } catch {}
-    }
+    if (this.profileDir) removeNow(this.profileDir, launched && process.platform === "win32" ? EXIT_RM_WAIT_MS : 0)
   }
 
   // ---------------------------------------------------------------- debug lines
@@ -529,6 +525,24 @@ export class TestBrowser {
 }
 
 const cut = (text: string) => oneLine(text).slice(0, LINE_MAX)
+
+/** Windows keeps a killed process's files open for a moment after it ended, so their folder cannot go at once. */
+const EXIT_RM_WAIT_MS = 3_000
+
+/**
+ * Removes `dir` now, trying again for up to `waitMs` while it will not go. Synchronous, for the exit hook: nothing after it
+ * gets to run. A folder that still will not go is left to the next start's sweep.
+ */
+function removeNow(dir: string, waitMs: number) {
+  const end = Date.now() + waitMs
+  while (true) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {}
+    if (!fs.existsSync(dir) || Date.now() >= end) return
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+  }
+}
 
 /** A request for a module call the backend makes itself, or answers with no browser. */
 const fake = (sessionId: string, method: Method, params: Record<string, unknown>): Request => ({ id: 0, session: sessionId, method, params })

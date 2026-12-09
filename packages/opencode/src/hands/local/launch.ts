@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -17,6 +17,30 @@ const MAC_APPS = [
   "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   "Brave Browser.app/Contents/MacOS/Brave Browser",
 ]
+/** Each browser's place under an install folder. Edge comes with Windows 10 and 11, so one is always there. */
+const WINDOWS_APPS = [
+  "Google\\Chrome\\Application\\chrome.exe",
+  "Chromium\\Application\\chrome.exe",
+  "Microsoft\\Edge\\Application\\msedge.exe",
+  "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+]
+/** The install folders, by their variables: for all users (64-bit, then 32-bit), then for this user. */
+const WINDOWS_ROOTS = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+const WINDOWS_NAMES = ["chrome.exe", "chromium.exe", "msedge.exe", "brave.exe"]
+
+/** A variable by name. Windows names are not case sensitive, and a copy of its environment keeps their own spelling (Path, ProgramFiles). */
+function envValue(env: Record<string, string | undefined>, name: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32" || env[name] !== undefined) return env[name]
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase())
+  return key === undefined ? undefined : env[key]
+}
+
+/** Windows' own taskkill, from the system folder the environment names, so a taskkill earlier on PATH is not run. */
+function taskkill(env: Record<string, string | undefined>): string {
+  const root = envValue(env, "SystemRoot", "win32") ?? envValue(process.env, "SystemRoot", "win32")
+  const own = root ? path.win32.join(root, "System32", "taskkill.exe") : undefined
+  return own && fs.existsSync(own) ? own : "taskkill"
+}
 
 /** PRAEX_BROWSER, then the usual Chrome-family names. Never downloads anything. */
 export function findBrowser(opts: {
@@ -29,11 +53,27 @@ export function findBrowser(opts: {
   const own = opts.env.PRAEX_BROWSER
   if (own && opts.exists(own)) return own
   if (opts.platform === "darwin") {
-    for (const root of ["/Applications", path.join(opts.home, "Applications")]) {
+    for (const root of ["/Applications", path.posix.join(opts.home, "Applications")]) {
       for (const app of MAC_APPS) {
-        const p = path.join(root, app)
+        const p = path.posix.join(root, app)
         if (opts.exists(p)) return p
       }
+    }
+    return undefined
+  }
+  if (opts.platform === "win32") {
+    // Built from the environment, never from a drive letter. A browser before the next one, wherever it is installed:
+    // Edge is always there, so going folder by folder would pick it over a Chrome installed for this user only.
+    const roots = [...new Set(WINDOWS_ROOTS.map((name) => envValue(opts.env, name, "win32")).filter((v): v is string => !!v))]
+    for (const app of WINDOWS_APPS) {
+      for (const root of roots) {
+        const p = path.win32.join(root, app)
+        if (opts.exists(p)) return p
+      }
+    }
+    for (const name of WINDOWS_NAMES) {
+      const found = opts.which(name)
+      if (found) return found
     }
     return undefined
   }
@@ -46,7 +86,7 @@ export function findBrowser(opts: {
 
 function whichIn(env: Record<string, string | undefined>) {
   return (name: string): string | undefined => {
-    for (const dir of (env.PATH ?? "").split(path.delimiter)) {
+    for (const dir of (envValue(env, "PATH") ?? "").split(path.delimiter)) {
       if (!dir) continue
       const p = path.join(dir, name)
       try {
@@ -75,13 +115,19 @@ export type Launched = {
   removeSocket(): void
 }
 
-const START_TIMEOUT_MS = 10_000
+/**
+ * A first start on a fresh Windows machine took more than 10 s (seen on a CI runner). Below a browser call's own 30 s
+ * limit, so a start that fails reaches the user as this error and not as a timeout.
+ */
+const START_TIMEOUT_MS = 25_000
 /**
  * How long a close waits for the browser and its helpers to end on their own. The browser waits for its network service
  * to write the cookie store; under load that takes seconds, and killing either sooner loses the cookies. Chrome itself
  * stops waiting for it after about 10 s, so this waits longer than that.
  */
 const CLOSE_WAIT_MS = 15_000
+/** How long the pipe may still deliver what the browser wrote before it ended. */
+const PIPE_AFTER_EXIT_MS = 1_000
 /** After its helpers were killed: long enough for them to end. */
 const KILLED_WAIT_MS = 500
 
@@ -140,6 +186,10 @@ export async function launch(opts: {
     throw new Error(`Could not start the test browser: ${exitReason ?? "it did not start"}.`)
   }
   const cdp = connectPipe(child.stdio[3] as Writable, child.stdio[4] as Readable)
+  // Once the browser has ended, nothing more comes on its pipe. On Windows the pipe did not report its end for minutes
+  // after the browser was killed (seen on a CI runner), and calls waited on it all that time; they fail now, after a
+  // moment for what the browser wrote last.
+  void exited.then(() => setTimeout(() => cdp.close(), PIPE_AFTER_EXIT_MS).unref?.())
 
   /** True while a process of the group runs: the browser or one of its helpers. The group's id stays ours until then. */
   const groupRuns = () => {
@@ -158,6 +208,16 @@ export async function launch(opts: {
       process.kill(pid, "SIGKILL")
     } catch {}
   }
+  /**
+   * Windows has no process groups: while the browser runs, its helpers are found as its child processes and ended with
+   * it, at once, before this returns.
+   */
+  const killTree = () => {
+    if (grouped || ended) return
+    try {
+      spawnSync(taskkill(env), ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true, timeout: 5_000 })
+    } catch {}
+  }
   /** Kills the group, then the browser by its own id (it ends even without a group). Only ids still ours are signalled. */
   const kill = () => {
     if (groupRuns()) {
@@ -165,6 +225,7 @@ export async function launch(opts: {
         process.kill(-pid, "SIGKILL")
       } catch {}
     }
+    killTree()
     killBrowser()
   }
   const waitExit = (ms: number) =>
@@ -183,7 +244,7 @@ export async function launch(opts: {
     cdp.send("Browser.getVersion").then(() => undefined, (e: Error) => e.message),
     exited.then(() => exitReason ?? "it exited"),
     new Promise<string>((r) => {
-      timer = setTimeout(() => r("it did not answer within 10 seconds"), START_TIMEOUT_MS)
+      timer = setTimeout(() => r("it did not answer within 25 seconds"), START_TIMEOUT_MS)
     }),
   ])
   clearTimeout(timer)

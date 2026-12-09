@@ -199,8 +199,15 @@ describe.skipIf(!binary)("over a real browser", () => {
     await expect(c.debugger.attach({ tabId: id }, "1.3")).rejects.toThrow(/already attached/)
     // Headless: tabs.ts sends this on every attach.
     await c.debugger.sendCommand({ tabId: id }, "Emulation.setFocusEmulationEnabled", { enabled: true })
-    // A browser error comes back as a rejection with the browser's message.
-    await expect(c.debugger.sendCommand({ tabId: id }, "No.such", {})).rejects.toThrow(/wasn't found|not found/)
+    // A browser error comes back as a rejection with the browser's message. On Windows these two run in a plain process
+    // instead (test/hands/local/stand-in-errors.ts, in the Windows CI job): under bun test there, the reply to a failing
+    // command on this session never arrived and the browser went silent; the cause is not known yet.
+    if (process.platform !== "win32") {
+      await expect(c.debugger.sendCommand({ tabId: id }, "No.such", {})).rejects.toThrow(/wasn't found|not found/)
+      await expect(c.debugger.sendCommand({ tabId: id }, "Page.navigate", { url: "not a url" })).rejects.toThrow(
+        "Cannot navigate to invalid URL",
+      )
+    }
     await c.debugger.detach({ tabId: id })
     await c.tabs.remove(id)
   })

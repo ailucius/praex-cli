@@ -102,6 +102,81 @@ jobs:
         working-directory: packages/core
         run: bun test --timeout 30000
 
+  # Windows, on a real Windows machine: the test browser over its debugging pipe, its process handling and the browser
+  # tools end to end against the runner's own Chrome (and launch against Edge, which comes with Windows); the /ship
+  # template's PowerShell commit form; the Windows binary. Every step runs even when an earlier one failed, so one run
+  # shows every part.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Find the runner's Chrome and Edge
+        shell: pwsh
+        run: |
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          foreach ($p in @($chrome, $edge)) {
+            if (-not (Test-Path -LiteralPath $p)) { throw "missing: $p" }
+            '{0} {1}' -f $p, (Get-Item -LiteralPath $p).VersionInfo.ProductVersion
+          }
+          "PRAEX_HANDS_CHROME=$chrome" >> $env:GITHUB_ENV
+          "PRAEX_CI_EDGE=$edge" >> $env:GITHUB_ENV
+
+      # The product's path for Chrome's error replies (a stale ref, a scroll to a ref, a click on empty space) in a plain
+      # process, as Praex runs: under bun test on Windows one such reply never arrived (see chrome.test.ts).
+      - name: Stand-in error replies in a plain process (Chrome and Edge)
+        working-directory: packages/opencode
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          bun test/hands/local/stand-in-errors.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PRAEX_HANDS_CHROME = $env:PRAEX_CI_EDGE
+          bun test/hands/local/stand-in-errors.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test browser tests (launch, backend, the tools end to end) with Chrome
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun test --timeout 30000 test/hands/local test/hands/e2e/testbrowser.test.ts
+
+      - name: Test browser launch tests with Edge
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        shell: pwsh
+        run: |
+          $env:PRAEX_HANDS_CHROME = $env:PRAEX_CI_EDGE
+          bun test --timeout 120000 test/hands/local/launch.test.ts
+
+      - name: /ship PowerShell commit form (pwsh and Windows PowerShell)
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun test --timeout 60000 test/command/ship-powershell.test.ts
+
+      # --skip-install: the build's own install for every platform breaks the hoisted install Windows needs (the
+      # bundler then finds neither @opentui nor @babel). This machine's install already has the win32-x64 packages.
+      - name: Build the Windows binary
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        run: bun run script/build.ts --only=win32-x64 --skip-install
+
+      - name: Smoke test the Windows binary
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath dist/opencode-windows-x64/bin/opencode.exe -Destination dist/praex.exe
+          ./dist/praex.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   build:
     runs-on: ubuntu-24.04 # 10-27: ubuntu-latest moved to 26.04, which has no node-gyp for the tree-sitter-powershell install script
     timeout-minutes: 30
