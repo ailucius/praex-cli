@@ -13,6 +13,7 @@ import { deriveSubagentSessionPermission } from "../../../src/agent/subagent-per
 import { Config } from "../../../src/config/config"
 import { RuntimeFlags } from "../../../src/effect/runtime-flags"
 import * as Access from "../../../src/hands/access"
+import { HandsError } from "../../../src/hands/errors"
 import type { TestBrowser } from "../../../src/hands/local/backend"
 import { resetMode, setMode } from "../../../src/hands/local/mode"
 import { HANDS_OFF, TEST_TAB_BASE } from "../../../src/hands/local/router"
@@ -198,6 +199,27 @@ describe("hands.local.access: quiet checks on test-browser tabs", () => {
           expect(methods(hands.calls)).toEqual(rules === MANUAL ? ["tabs.list"] : [])
           expect(asked).toEqual([])
         }
+      }),
+    HANDS,
+  )
+
+  it.instance(
+    "navigate to localhost opens a test tab while Hands is on but Chrome is not running",
+    () =>
+      Effect.gen(function* () {
+        setMode({ hands: true, test: true })
+        // Hands' list fails and the test browser has no tab yet: the session simply has no selected tab.
+        hands.answer((m) => (m === "tabs.list" ? new HandsError("not_running") : {}))
+        tb.answer((m, p) => (m === "tabs.open" ? { tabId: TEST_TAB_BASE + 1, url: p.url, title: "App" } : {}))
+        const { run, asked } = yield* harness(MANUAL)
+        const exit = yield* run("browser_navigate", { url: "http://localhost:5173/app" })
+        expect(output(exit)).toBe('Now at http://localhost:5173/app ("App"). Use browser_read to see the page.')
+        expect(tb.calls.map((c) => [c.method, c.params])).toEqual([
+          ["origins.allow", { origin: "http://localhost:5173" }],
+          ["tabs.open", { url: "http://localhost:5173/app" }],
+        ])
+        expect(methods(hands.calls)).toEqual(["tabs.list"])
+        expect(asked).toEqual([])
       }),
     HANDS,
   )

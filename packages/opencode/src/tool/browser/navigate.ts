@@ -35,9 +35,9 @@ export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Sess
             metadata: { url: result.url },
           })
           // A local address goes to the test browser. From the user's own Chrome, or with no tab yet, it opens there in a
-          // new tab, which becomes the selected one.
+          // new tab, which becomes the selected one. A list that fails (Chrome not running) counts as no tab yet.
           const local = params.url !== undefined && mode().test && isLocalUrl(params.url)
-          const selected = local ? yield* selectedTab(ctx) : undefined
+          const selected = local ? yield* selectedTab(ctx).pipe(Effect.catch(() => Effect.succeed(undefined))) : undefined
           if (local && (!selected || !isTestTab(selected.tabId))) {
             yield* Access.askLook(ctx, webOrigin(params.url!), `Opens ${short(params.url!, 200)}`, { test: true })
             return done(yield* run<{ url: string; title: string }>(ctx, "tabs.open", { url: params.url }))
