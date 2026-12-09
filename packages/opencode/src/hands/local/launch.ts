@@ -60,7 +60,11 @@ function whichIn(env: Record<string, string | undefined>) {
   }
 }
 
-export type Launched = { cdp: Cdp; pid: number; exited: Promise<void>; close(): Promise<void> }
+/**
+ * `exited`: the browser process ended. `close()` resolves once its helper processes have ended too, since one can outlive
+ * it and still write into the profile. `kill()` kills the browser and its helpers, at once.
+ */
+export type Launched = { cdp: Cdp; pid: number; exited: Promise<void>; close(): Promise<void>; kill(): void }
 
 const START_TIMEOUT_MS = 10_000
 const CLOSE_WAIT_MS = 3_000
@@ -95,7 +99,10 @@ export async function launch(opts: {
     ...(opts.extraArgs ?? []),
     "about:blank",
   ]
-  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] })
+  // In its own process group (not on Windows), which its helper processes share: they can be waited for and killed
+  // with it. It also no longer gets the terminal's signals, which Praex handles. It still ends when Praex does: its pipe closes.
+  const grouped = process.platform !== "win32"
+  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], detached: grouped })
   const pid = child.pid
   let exitReason: string | undefined
   const exited = new Promise<void>((resolve) => {
@@ -116,11 +123,29 @@ export async function launch(opts: {
 
   const kill = () => {
     try {
-      process.kill(pid, "SIGKILL")
+      process.kill(grouped ? -pid : pid, "SIGKILL")
     } catch {}
   }
   const waitExit = (ms: number) =>
     Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref?.())])
+  /** True while a process of the group runs: the browser or one of its helpers. */
+  const groupRuns = () => {
+    if (!grouped) return false
+    try {
+      process.kill(-pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const waitHelpers = async (ms: number) => {
+    const end = Date.now() + ms
+    while (groupRuns()) {
+      if (Date.now() > end) return false
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    return true
+  }
 
   let timer: ReturnType<typeof setTimeout> | undefined
   const failure = await Promise.race([
@@ -150,8 +175,13 @@ export async function launch(opts: {
         kill()
         await exited
       }
+      if (!(await waitHelpers(CLOSE_WAIT_MS))) {
+        kill()
+        await waitHelpers(CLOSE_WAIT_MS)
+      }
       cdp.close()
     },
+    kill,
   }
 }
 

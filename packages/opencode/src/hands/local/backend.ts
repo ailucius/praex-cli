@@ -437,16 +437,12 @@ export class TestBrowser {
     live.delete(this)
   }
 
-  /** @internal At process exit, synchronously: the browser (also one still closing) is killed and the profile removed. */
+  /** @internal At process exit, synchronously: the browser (also one still closing) and its helpers are killed and the profile removed. */
   exitNow() {
     const launched = this.launched ?? this.shutting
     const profileDir = this.profileDir
     const socketDir = launched && profileDir ? singletonDir(profileDir) : undefined
-    if (launched) {
-      try {
-        process.kill(launched.pid, "SIGKILL")
-      } catch {}
-    }
+    launched?.kill()
     for (const dir of [profileDir, socketDir]) {
       if (!dir) continue
       try {

@@ -58,6 +58,18 @@ function browserPid(dir: string): number | undefined {
   return undefined
 }
 
+/** A helper process of the browser on `dir` whose command line names `kind` (e.g. its network service). */
+function helperPid(dir: string, kind: string): number | undefined {
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const cmd = fs.readFileSync(`/proc/${name}/cmdline`, "utf8")
+      if (cmd.includes(dir) && cmd.includes(kind) && alive(Number(name))) return Number(name)
+    } catch {}
+  }
+  return undefined
+}
+
 /** True while `pid` runs (a stopped process included, a zombie not). */
 function alive(pid: number): boolean {
   try {
@@ -423,6 +435,54 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     // Thrown rather than compared: a long text in an expect diff is cut in the middle.
     if (left.length) throw new Error(`Profile folders left after close():\n${left.map((d) => describeDir(d, closed)).join("\n")}`)
     expect(after).toEqual(before)
+  }, 60_000)
+
+  // A helper process (here the network service, held still as a slow one under load is) can outlive the browser's
+  // main process, and can still write into the profile. Under load one wrote its store into a profile close() had
+  // just removed, which made the folder again; nothing removed it after that.
+  const NETWORK = "network.mojom.NetworkService"
+
+  test("close() removes the profile only after every process of the browser has ended", async () => {
+    const b = new TestBrowser({ env })
+    const before = profiles()
+    let helper: number | undefined
+    try {
+      await open(b, sid(), "/plain")
+      const dir = b.profile()!
+      helper = helperPid(dir, NETWORK)
+      expect(helper).toBeDefined()
+      process.kill(helper!, "SIGSTOP")
+      await b.close()
+      expect(alive(helper!)).toBe(false) // it did not stay to write into the removed profile
+      expect(processesWith(dir)).toBe(0)
+      expect(fs.existsSync(dir)).toBe(false)
+    } finally {
+      if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL") // a failed test must not leave it stopped
+      await b.close()
+    }
+    expect(profiles()).toEqual(before)
+  }, 60_000)
+
+  test("a call during the idle close starts the browser again only after every process of the old one has ended", async () => {
+    const b = new TestBrowser({ env, idleMs: 500 })
+    let helper: number | undefined
+    try {
+      const s = sid()
+      await open(b, s, "/plain")
+      const dir = b.profile()!
+      helper = helperPid(dir, NETWORK)
+      expect(helper).toBeDefined()
+      process.kill(helper!, "SIGSTOP")
+      await until("the idle close", () => !b.started())
+      // The old browser is still closing (its helper is held): the call waits for it, as both use the same profile.
+      const tab = await open(b, s, "/plain")
+      expect(alive(helper!)).toBe(false) // the new browser did not share the profile with it
+      expect(b.profile()).toBe(dir)
+      expect(await read(b, s, tab.tabId)).toContain(`heading "Plain"`)
+    } finally {
+      if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
+      await b.close()
+    }
   }, 60_000)
 
   test("exitTestBrowsers() kills the running browser and removes every profile, synchronously", async () => {
