@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -485,13 +485,42 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  test("a browser that crashes takes its helpers with it, so close() removes the profile with nothing left on it", async () => {
+  test("close() waits for a helper that ends on its own after the browser, and kills none", async () => {
+    const b = new TestBrowser({ env })
+    let helper: number | undefined
+    const kills = spyOn(process, "kill")
+    try {
+      await open(b, sid(), "/plain")
+      const dir = b.profile()!
+      const main = browserPid(dir)!
+      helper = helperPid(dir, NETWORK)!
+      // Slow as under load: it ends on its own 4 s after the browser (writing its stores first, when it has them).
+      process.kill(helper, "SIGSTOP")
+      const closing = b.close()
+      await until("the browser to end", () => !alive(main), 10_000)
+      await sleep(4_000)
+      try {
+        process.kill(helper, "SIGCONT")
+      } catch {} // already gone: killed, which the check below reports
+      await closing
+      expect(alive(helper)).toBe(false)
+      expect(processesWith(dir)).toBe(0)
+      expect(kills.mock.calls.filter(([pid, signal]) => signal === "SIGKILL" && pid === -main)).toEqual([])
+    } finally {
+      kills.mockRestore()
+      if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
+      await b.close()
+    }
+  }, 60_000)
+
+  test("a browser that crashes has its helpers ended, so close() removes the profile with nothing left on it", async () => {
     const b = new TestBrowser({ env })
     const before = profiles()
     let helper: number | undefined
     try {
       await open(b, sid(), "/plain")
       const dir = b.profile()!
+      const socket = path.dirname(fs.readlinkSync(path.join(dir, "SingletonSocket")))
       const main = browserPid(dir)
       helper = helperPid(dir, NETWORK)
       expect(main).toBeDefined()
@@ -499,10 +528,12 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       process.kill(helper!, "SIGSTOP") // held, it would outlive the crash on its own
       process.kill(main!, "SIGKILL")
       await until("the crash to be seen", () => !b.started())
-      await until("the crashed browser's helper to be killed", () => !alive(helper!), 5_000)
+      // close() waits for the crashed browser's helpers, killing the held one when it does not end on its own.
       await b.close()
+      expect(alive(helper!)).toBe(false)
       expect(processesWith(dir)).toBe(0)
       expect(fs.existsSync(dir)).toBe(false)
+      expect(fs.existsSync(socket)).toBe(false) // a killed browser leaves its socket folder; it goes too
     } finally {
       if (helper !== undefined && alive(helper)) process.kill(helper, "SIGKILL")
       await b.close()
@@ -537,6 +568,25 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       await running.close()
     }
     expect(profiles()).toEqual(before)
+  }, 60_000)
+
+  test("exitTestBrowsers() removes a browser's socket folder after the profile's link to it went, as while it closes", async () => {
+    const chromeTemp = () => fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith("org.chromium."))
+    const sockets = new Set(chromeTemp())
+    const b = new TestBrowser({ env })
+    try {
+      await open(b, sid(), "/plain")
+      const dir = b.profile()!
+      const socket = path.dirname(fs.readlinkSync(path.join(dir, "SingletonSocket")))
+      // A closing browser removes the profile's links before its socket folder: an exit can land in between.
+      fs.unlinkSync(path.join(dir, "SingletonSocket"))
+      exitTestBrowsers()
+      expect(fs.existsSync(socket)).toBe(false)
+      expect(fs.existsSync(dir)).toBe(false)
+      expect(chromeTemp().filter((d) => !sockets.has(d))).toEqual([])
+    } finally {
+      await b.close()
+    }
   }, 60_000)
 
   test("close() resolves and ends its state when the profile folder will not go", async () => {

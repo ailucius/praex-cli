@@ -1,7 +1,5 @@
 /// <reference types="chrome" />
 import fs from "node:fs"
-import os from "node:os"
-import path from "node:path"
 import * as control from "../../../../hands-extension/src/control"
 import * as input from "../../../../hands-extension/src/input"
 import * as navigation from "../../../../hands-extension/src/navigation"
@@ -372,16 +370,21 @@ export class TestBrowser {
   }
 
   /**
-   * The browser ended without being asked (a crash): the stand-in reported its tabs closed. The next call starts it again.
-   * Its helpers are killed, so none stays on the profile beside the next browser or after close() removes it.
+   * The browser ended without being asked (a crash): the stand-in reported its tabs closed. The next call starts it again,
+   * once the crashed browser's helpers have ended (killed if they do not), as after a close: none stays on the profile
+   * beside the next browser or after close() removes it.
    */
   private exitedOnItsOwn(launched: Launched) {
     if (this.launched !== launched) return
-    launched.kill()
     this.launched = undefined
     clearTimeout(this.idleTimer)
     this.notes.clear()
-    launched.cdp.close()
+    this.shutting = launched
+    const closing = launched.close().finally(() => {
+      if (this.closing === closing) this.closing = undefined
+      if (this.shutting === launched) this.shutting = undefined
+    })
+    this.closing = closing
   }
 
   private arm() {
@@ -444,13 +447,11 @@ export class TestBrowser {
   /** @internal At process exit, synchronously: the browser (also one still closing) and its helpers are killed and the profile removed. */
   exitNow() {
     const launched = this.launched ?? this.shutting
-    const profileDir = this.profileDir
-    const socketDir = launched && profileDir ? singletonDir(profileDir) : undefined
     launched?.kill()
-    for (const dir of [profileDir, socketDir]) {
-      if (!dir) continue
+    launched?.removeSocket()
+    if (this.profileDir) {
       try {
-        fs.rmSync(dir, { recursive: true, force: true })
+        fs.rmSync(this.profileDir, { recursive: true, force: true })
       } catch {}
     }
   }
@@ -528,22 +529,6 @@ export class TestBrowser {
 }
 
 const cut = (text: string) => oneLine(text).slice(0, LINE_MAX)
-
-/**
- * The folder a Chrome-family browser keeps its single-instance socket in (named by the profile's SingletonSocket link).
- * It removes it when it closes; a killed one leaves it in the temp folder. Only that exact folder: directly in the temp
- * folder, holding nothing but the socket and its cookie.
- */
-function singletonDir(profileDir: string): string | undefined {
-  try {
-    const dir = path.dirname(fs.readlinkSync(path.join(profileDir, "SingletonSocket")))
-    if (path.dirname(dir) !== path.resolve(os.tmpdir())) return undefined
-    if (fs.readdirSync(dir).some((name) => name !== "SingletonSocket" && name !== "SingletonCookie")) return undefined
-    return dir
-  } catch {
-    return undefined
-  }
-}
 
 /** A request for a module call the backend makes itself, or answers with no browser. */
 const fake = (sessionId: string, method: Method, params: Record<string, unknown>): Request => ({ id: 0, session: sessionId, method, params })

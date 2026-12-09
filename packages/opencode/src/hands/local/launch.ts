@@ -61,13 +61,27 @@ function whichIn(env: Record<string, string | undefined>) {
 }
 
 /**
- * `exited`: the browser process ended. `close()` resolves once its helper processes have ended too, since one can outlive
- * it and still write into the profile. `kill()` kills the browser and its helpers, at once.
+ * `exited`: the browser process ended. `close()` closes it as Chrome closes itself and resolves once its helper processes
+ * have ended too, since one can outlive it and still write into the profile. It kills them only when they have not ended
+ * on their own after a wait. `kill()` kills the browser and its helpers at once, for when Praex exits. `removeSocket()`
+ * removes the browser's single-instance socket folder, which a killed browser leaves in the temp folder.
  */
-export type Launched = { cdp: Cdp; pid: number; exited: Promise<void>; close(): Promise<void>; kill(): void }
+export type Launched = {
+  cdp: Cdp
+  pid: number
+  exited: Promise<void>
+  close(): Promise<void>
+  kill(): void
+  removeSocket(): void
+}
 
 const START_TIMEOUT_MS = 10_000
 const CLOSE_WAIT_MS = 3_000
+/**
+ * Once the browser ended, its helpers end on their own; the network service writes its cookie store first. Under load
+ * that takes seconds, and killing it sooner loses the cookies.
+ */
+const HELPERS_WAIT_MS = 10_000
 /** After its helpers were killed: long enough for them to end. */
 const KILLED_WAIT_MS = 500
 
@@ -137,6 +151,13 @@ export async function launch(opts: {
       return false
     }
   }
+  /** The browser alone, by its own id while that is still ours. Its helpers then end on their own. */
+  const killBrowser = () => {
+    if (ended) return
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {}
+  }
   /** Kills the group, then the browser by its own id (it ends even without a group). Only ids still ours are signalled. */
   const kill = () => {
     if (groupRuns()) {
@@ -144,11 +165,7 @@ export async function launch(opts: {
         process.kill(-pid, "SIGKILL")
       } catch {}
     }
-    if (!ended) {
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {}
-    }
+    killBrowser()
   }
   const waitExit = (ms: number) =>
     Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref?.())])
@@ -177,6 +194,16 @@ export async function launch(opts: {
     throw new Error(`Could not start the test browser: ${reason}.`)
   }
 
+  // Read now, while it runs: as it closes, the browser removes the profile's link before the folder itself.
+  const socketDir = singletonDir(opts.profileDir)
+  const removeSocket = () => {
+    if (!socketDir) return
+    try {
+      if (fs.readdirSync(socketDir).some((name) => name !== "SingletonSocket" && name !== "SingletonCookie")) return
+      fs.rmSync(socketDir, { recursive: true, force: true })
+    } catch {}
+  }
+
   return {
     cdp,
     pid,
@@ -186,16 +213,32 @@ export async function launch(opts: {
         await Promise.race([cdp.send("Browser.close"), new Promise((r) => setTimeout(r, CLOSE_WAIT_MS))])
       } catch {}
       if (!(await waitExit(CLOSE_WAIT_MS))) {
-        kill()
+        killBrowser()
         await exited
       }
-      if (!(await waitHelpers(CLOSE_WAIT_MS))) {
-        kill()
+      if (!(await waitHelpers(HELPERS_WAIT_MS))) {
+        kill() // the last resort: a helper that did not end on its own
         await waitHelpers(KILLED_WAIT_MS)
       }
+      removeSocket()
       cdp.close()
     },
     kill,
+    removeSocket,
+  }
+}
+
+/**
+ * The folder a Chrome-family browser keeps its single-instance socket in (named by the profile's SingletonSocket link).
+ * It removes it when it closes; a killed one leaves it in the temp folder. Only a folder directly in the temp folder, and
+ * removeSocket() removes it only while it holds nothing but the socket and its cookie.
+ */
+function singletonDir(profileDir: string): string | undefined {
+  try {
+    const dir = path.dirname(fs.readlinkSync(path.join(profileDir, "SingletonSocket")))
+    return path.dirname(dir) === path.resolve(os.tmpdir()) ? dir : undefined
+  } catch {
+    return undefined
   }
 }
 
