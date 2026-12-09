@@ -101,6 +101,7 @@ const withBrokenPlugin = testEffect(
 )
 
 afterEach(async () => {
+  resetMode()
   await disposeAllInstances()
 })
 

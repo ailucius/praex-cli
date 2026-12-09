@@ -14,7 +14,7 @@ import { Config } from "../../../src/config/config"
 import { RuntimeFlags } from "../../../src/effect/runtime-flags"
 import * as Access from "../../../src/hands/access"
 import type { TestBrowser } from "../../../src/hands/local/backend"
-import { setMode } from "../../../src/hands/local/mode"
+import { resetMode, setMode } from "../../../src/hands/local/mode"
 import { HANDS_OFF, TEST_TAB_BASE } from "../../../src/hands/local/router"
 import type { Event } from "../../../src/hands/protocol"
 import { Permission } from "../../../src/permission"
@@ -167,7 +167,7 @@ describe("hands.local.access: quiet checks on test-browser tabs", () => {
   beforeAll(() => useHooks({ client: async () => hands as never, test: () => tb as unknown as TestBrowser, installed: () => true }))
   afterAll(() => useHooks())
   afterEach(async () => {
-    setMode({ hands: true, test: false })
+    resetMode()
     running = false
     hands.calls.length = 0
     tb.calls.length = 0

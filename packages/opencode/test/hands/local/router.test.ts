@@ -7,7 +7,7 @@ import { SessionID, MessageID } from "../../../src/session/schema"
 import { HandsError } from "../../../src/hands/errors"
 import { markUsed } from "../../../src/hands/access"
 import { FILE_URL, type TestBrowser } from "../../../src/hands/local/backend"
-import { mode, setMode } from "../../../src/hands/local/mode"
+import { mode, resetMode, setMode } from "../../../src/hands/local/mode"
 import { createRouter, HANDS_OFF, TEST_TAB_BASE } from "../../../src/hands/local/router"
 import type { Event, Method } from "../../../src/hands/protocol"
 import { BrowserReadTool } from "../../../src/tool/browser/read"
@@ -69,7 +69,7 @@ const listed = (tabs: { tabId: number; url?: string; selected?: boolean }[]) => 
 })
 const selectedIds = (r: unknown) => (r as { tabs: { tabId: number; selected: boolean }[] }).tabs.filter((t) => t.selected).map((t) => t.tabId)
 
-afterEach(() => setMode({ hands: true, test: false }))
+afterEach(() => resetMode())
 
 describe("hands.local.router", () => {
   test("the mode defaults to Hands on and the test browser off", () => {

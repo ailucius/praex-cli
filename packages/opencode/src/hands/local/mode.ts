@@ -7,7 +7,9 @@ const DEFAULT: Mode = { hands: true, test: false }
 let current: Mode = { ...DEFAULT }
 let registered = false
 
+/** For tests only: production code goes through registerMode. Counts as a registration, so a registry load that follows ORs into it. */
 export function setMode(m: Mode): void {
+  registered = true
   current = { hands: m.hands, test: m.test }
 }
 
