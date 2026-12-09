@@ -174,13 +174,17 @@ let signalsHooked = false
 
 const SIGNALS = ["SIGINT", "SIGTERM"] as const
 
-/** Closes every test browser, then lets the signal do what it does without this handler. */
+/**
+ * A signal Praex handles itself (its run loop's Ctrl-C clears a draft; an open editor ignores it) is left to Praex: if
+ * Praex then exits, the exit hook cleans up. Only as the signal's sole listener does this one close every test browser
+ * and then let the signal end the process as it would without any listener.
+ */
 async function onSignal(signal: NodeJS.Signals) {
+  if (process.listenerCount(signal) > 1) return
   for (const s of SIGNALS) process.removeListener(s, onSignal)
   signalsHooked = false
   await Promise.all([...live].map((b) => b.close().catch(() => {})))
-  // Other listeners already heard this signal; raising it again would tell them twice.
-  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal)
+  process.kill(process.pid, signal)
 }
 
 /** Installed at the first launch only, so a process that never starts a test browser behaves as before. */

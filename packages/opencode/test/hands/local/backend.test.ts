@@ -411,8 +411,12 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
     }
   }, 60_000)
 
-  /** Runs a child praex-side process that opens a page in the test browser, then prints its profile dir and waits. */
-  async function child(then: "exit" | "wait") {
+  /**
+   * Runs a child praex-side process that opens a page in the test browser, then prints its profile dir and waits.
+   * "handled": the child has its own SIGINT listener that does not exit (as praex's run lifecycle does), and exits when
+   * a line comes on its stdin.
+   */
+  async function child(then: "exit" | "wait" | "handled") {
     const script = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "backend-child-")), "child.ts")
     const backend = path.resolve(import.meta.dir, "../../../src/hands/local/backend.ts")
     fs.writeFileSync(
@@ -420,6 +424,8 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       `import fs from "node:fs"
        import os from "node:os"
        import { getTestBrowser } from ${JSON.stringify(backend)}
+       ${then === "handled" ? `process.on("SIGINT", () => console.log("sigint"))
+       process.stdin.on("data", () => process.exit(0))` : ""}
        const b = getTestBrowser()
        await b.call("child", "origins.allow", { origin: ${JSON.stringify(base)} })
        await b.call("child", "tabs.open", { url: ${JSON.stringify(base + "/plain")} })
@@ -427,18 +433,19 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
        console.log(os.tmpdir() + "/" + dir)
        ${then === "exit" ? "process.exit(0)" : "setInterval(() => {}, 1000)"}`,
     )
-    const proc = spawn(process.execPath, [script], { env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "inherit"] })
+    const stdin = then === "handled" ? "pipe" : "ignore"
+    const proc = spawn(process.execPath, [script], { env: env as NodeJS.ProcessEnv, stdio: [stdin, "pipe", "inherit"] })
     let out = ""
     proc.stdout!.on("data", (c) => (out += c))
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
       proc.once("exit", (code, signal) => r({ code, signal })),
     )
-    const dir = await until("the child's profile dir", () => out.includes("\n") && out.trim(), 30_000)
+    const dir = await until("the child's profile dir", () => out.includes("\n") && out.split("\n")[0].trim(), 30_000)
     const cleanup = () => {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL") // a failed test must not leave it running
       fs.rmSync(path.dirname(script), { recursive: true, force: true })
     }
-    return { proc, dir, exited, cleanup }
+    return { proc, dir, exited, cleanup, output: () => out }
   }
 
   test("a process that exits removes its profile and leaves no browser", async () => {
@@ -450,6 +457,26 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       expect(fs.existsSync(c.dir)).toBe(false)
       // The killed browser's own socket folder goes too (a closed one removes it itself).
       expect(chromeTemp().filter((d) => !before.has(d))).toEqual([])
+      await until("the browser's processes to end", () => processesWith(c.dir) === 0, 5_000)
+    } finally {
+      c.cleanup()
+    }
+  }, 60_000)
+
+  test("a signal another listener handles leaves the browser and profile alone", async () => {
+    const c = await child("handled")
+    try {
+      expect(processesWith(c.dir)).toBeGreaterThan(0)
+      c.proc.kill("SIGINT")
+      await until("the child's own SIGINT listener", () => c.output().includes("sigint"), 10_000)
+      await sleep(1_500) // time for a close the test browser must not do
+      expect([c.proc.exitCode, c.proc.signalCode]).toEqual([null, null]) // the child's listener kept it running
+      expect(fs.existsSync(c.dir)).toBe(true)
+      expect(processesWith(c.dir)).toBeGreaterThan(0)
+      // Praex ends later: the exit hook removes the profile and the browser then.
+      c.proc.stdin!.write("exit\n")
+      expect(await c.exited).toEqual({ code: 0, signal: null })
+      expect(fs.existsSync(c.dir)).toBe(false)
       await until("the browser's processes to end", () => processesWith(c.dir) === 0, 5_000)
     } finally {
       c.cleanup()
