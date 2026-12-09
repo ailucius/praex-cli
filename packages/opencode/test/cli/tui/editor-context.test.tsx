@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { EditorContextProvider, useEditorContext, type EditorIntegration } from "@opencode-ai/tui/context/editor"
 import { tmpdir } from "../../fixture/fixture"
@@ -12,9 +12,17 @@ import { discoverEditorConnection } from "@opencode-ai/tui/editor"
 const originalClaudePort = process.env.CLAUDE_CODE_SSE_PORT
 const originalOpencodePort = process.env.OPENCODE_EDITOR_SSE_PORT
 
+/** Puts a variable back as it was; one that was not set is removed (assigning undefined stores the text "undefined"). */
+function restoreEnv(key: string, value: string | undefined) {
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
+}
+
 afterEach(() => {
-  process.env.CLAUDE_CODE_SSE_PORT = originalClaudePort
-  process.env.OPENCODE_EDITOR_SSE_PORT = originalOpencodePort
+  // The spies on os.homedir and process.cwd last for the whole process unless restored: later files would see them.
+  mock.restore()
+  restoreEnv("CLAUDE_CODE_SSE_PORT", originalClaudePort)
+  restoreEnv("OPENCODE_EDITOR_SSE_PORT", originalOpencodePort)
 })
 
 function nextTick() {
