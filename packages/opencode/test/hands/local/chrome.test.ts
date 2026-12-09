@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import type { Cdp } from "../../../src/hands/local/cdp"
-import { createChrome, type PageEvent } from "../../../src/hands/local/chrome"
+import { createChrome, TEST_TAB_BASE, type PageEvent } from "../../../src/hands/local/chrome"
 import { launch, makeProfileDir, type Launched } from "../../../src/hands/local/launch"
 import { chromeBinary } from "../e2e/harness"
 
 const binary = chromeBinary()
-const FIRST_TAB = 1_000_000_001
+const FIRST_TAB = TEST_TAB_BASE
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -117,7 +117,7 @@ describe.skipIf(!binary)("over a real browser", () => {
     return tab.id!
   }
 
-  test("tabs.create gives ids from 1000000001 and fires onCreated", async () => {
+  test("tabs.create gives ids from 2^31 and fires onCreated", async () => {
     const created: chrome.tabs.Tab[] = []
     const onCreated = (t: chrome.tabs.Tab) => void created.push(t)
     c.tabs.onCreated.addListener(onCreated)

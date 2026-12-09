@@ -3,6 +3,7 @@ import { HandsError } from "../errors"
 import type { Event, Method } from "../protocol"
 import { isFileUrl, isLocalOrigin, isLocalUrl } from "./address"
 import { FILE_URL, type TestBrowser } from "./backend"
+import { TEST_TAB_BASE } from "./chrome"
 import { mode } from "./mode"
 
 /** What the browser tools call: the Hands client, or the router in front of it and the test browser. */
@@ -28,8 +29,8 @@ export type Router = Caller & {
   dispose(): void
 }
 
-/** The test browser's first tab id. Its ids only go up, and no Chrome hands out ids this high. */
-export const TEST_TAB_BASE = 1_000_000_001
+/** The test browser's first tab id (2^31, defined beside its counter). Its ids only go up; Chrome's stay below it. */
+export { TEST_TAB_BASE }
 
 /** A range rule: a tab of a test browser that has since stopped still belongs to it, which then says why it is gone. */
 export const isTestTab = (id: number): boolean => id >= TEST_TAB_BASE

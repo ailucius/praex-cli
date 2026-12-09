@@ -167,6 +167,27 @@ describe("hands.local.router", () => {
     expect(hands.calls.at(-1)!.method).toBe("state")
   })
 
+  test("a Chrome tab id just below 2^31 goes to Hands", async () => {
+    setMode({ hands: true, test: true })
+    const { hands, tb, router } = setup()
+    // Chrome's tab ids are 32-bit signed and handed out at random up to 2^31 - 1 (1918153822 came from a real run).
+    expect(TEST_TAB_BASE).toBe(2_147_483_648)
+    for (const id of [2_147_483_647, 1_918_153_822, 7]) {
+      expect(router.isTestTab(id)).toBe(false)
+      expect(router.side("read", { tabId: id })).toBe("hands")
+      await router.call("s", "read", { tabId: id })
+    }
+    expect(router.side("read", { tabId: 2_147_483_648 })).toBe("test")
+    await router.call("s", "read", { tabId: 2_147_483_648 })
+    expect(hands.calls.map((c) => c.params.tabId)).toEqual([2_147_483_647, 1_918_153_822, 7])
+    expect(tb.calls.map((c) => c.params.tabId)).toEqual([2_147_483_648])
+    // a held navigation's answer goes back by the same rule when no backend was recorded for it
+    await router.call("s", "navigation.decide", { requestId: "2147483647/x", allow: true })
+    await router.call("s", "navigation.decide", { requestId: "2147483648/x", allow: true })
+    expect(hands.calls.at(-1)!.method).toBe("navigation.decide")
+    expect(tb.calls.at(-1)!.method).toBe("navigation.decide")
+  })
+
   test("origins.allow goes to the side of the origin; with Hands off a non-local one is skipped", async () => {
     setMode({ hands: true, test: true })
     const { hands, tb, router } = setup()

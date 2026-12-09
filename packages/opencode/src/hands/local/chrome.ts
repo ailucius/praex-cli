@@ -9,8 +9,14 @@ import type { Cdp, CdpEvent } from "./cdp"
 
 export type PageEvent = { tabId: number; method: string; params: Record<string, any> }
 
+/**
+ * The test browser's first tab id. Chrome's tab ids are 32-bit signed (at most 2^31 - 1, handed out at random up to
+ * there), so the test browser's start at 2^31 and the two never meet.
+ */
+export const TEST_TAB_BASE = 2 ** 31
+
 /** Tab ids are above any id real Chrome hands out, and never reused while Praex runs (also across browser restarts). */
-let nextTabId = 1_000_000_001
+let nextTabId = TEST_TAB_BASE
 
 const WINDOW_ID = 1
 const WINDOW_ID_NONE = -1

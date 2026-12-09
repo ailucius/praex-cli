@@ -7,14 +7,14 @@ import * as extensionTabs from "../../../../hands-extension/src/tabs"
 import { HandsError } from "../../../src/hands/errors"
 import { FILE_URL, IDLE_TAB, TestBrowser } from "../../../src/hands/local/backend"
 import type { Cdp } from "../../../src/hands/local/cdp"
-import { createChrome } from "../../../src/hands/local/chrome"
+import { createChrome, TEST_TAB_BASE } from "../../../src/hands/local/chrome"
 import { launch, makeProfileDir } from "../../../src/hands/local/launch"
 import type { Event } from "../../../src/hands/protocol"
 import { chromeBinary } from "../e2e/harness"
 
 const chrome = chromeBinary()
 const env = { ...process.env, PRAEX_BROWSER: chrome }
-const FIRST_TAB = 1_000_000_001
+const FIRST_TAB = TEST_TAB_BASE
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

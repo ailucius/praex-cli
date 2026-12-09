@@ -489,9 +489,9 @@ describe("hands.local.access: quiet checks on test-browser tabs", () => {
     "with the test browser off, a Hands tab whose id is in the test range still asks",
     () =>
       Effect.gen(function* () {
-        // Chrome hands out tab ids up to 2^31; this one came from Chrome for Testing in the e2e run.
-        const id = 1_918_153_822
-        expect(id).toBeGreaterThanOrEqual(TEST_TAB_BASE)
+        // Chrome's own ids stay below the test range; whatever a tab id says, a check is quiet only while the test
+        // browser is on (every call then goes to Hands).
+        const id = TEST_TAB_BASE + 5
         hands.answer((m) =>
           m === "tabs.list"
             ? { tabs: [{ tabId: id, url: "https://a.test/", title: "A", selected: true }] }
