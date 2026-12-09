@@ -60,7 +60,8 @@ If there are no uncommitted changes, no commits ahead of the base branch, and no
 - If the branch has an open pull request, use it. Do not change its title or body.
 - Otherwise look for a pull request template: `pull_request_template.md` in `.github/`, `docs/` or the repository root (any letter case), or a `.github/PULL_REQUEST_TEMPLATE/` folder. Then run `gh pr create --base <base> --head <branch> --title "<title>" --body "<body>"`.
   - Title: one line in the repository's commit style.
-  - Body: fill in the template if there is one. Otherwise three short parts: what changed, why, and how it was tested (the commands you ran, or "not tested").
+  - Body: fill in the template if there is one. Otherwise three short parts: what changed, why, and how it was tested.
+  - How it was tested (also in a template's testing part): list only commands you actually ran in this session, each with its real result as the output showed it (for example "`bun test`: 12 pass, 0 fail"). If you ran none, or none succeeded, write "not tested" and why (for example "not tested: pytest is not installed"). Never describe a check you did not run, and never guess a result or a count.
 - Note the pull request number and URL.
 
 ## 8. CI
@@ -108,10 +109,10 @@ Everything else (unclear, a question, a disagreement, outside the scope): change
 
 ## Report
 
-If you stopped early, say why in one line. Then end with this, filled in:
+If you stopped early, say why in one line. Each Fixed line follows the same rule as the pull request body: name only test commands you actually ran in this session, with their real result; if you ran none, or none succeeded, say "not tested" and why. Never describe a check you did not run. Then end with this, filled in:
 
 PR: <URL, or "none">
 CI: <passed, failed, still running, or no checks>
-Fixed: <one line per round, or "nothing">
+Fixed: <one line per round: what changed, and the test commands you actually ran with their real result, or "not tested" and why; or "nothing">
 Left out of the commit: <files, or "nothing">
 Needs you: <one line each: failures not fixed, conflicts, review comments with a suggested reply; or "nothing">

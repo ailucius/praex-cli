@@ -10,8 +10,9 @@ import { testEffect } from "../lib/effect"
 // gh, edit, read). These tests hold the registration and the template's hard rules; no model is run.
 const it = testEffect(Command.defaultLayer)
 
-// The lines under "## Never", so each rule is checked where the model reads it as a rule.
-const never = PROMPT_SHIP.split("## Never")[1]?.split("\n## ")[0] ?? ""
+// The lines under one heading, so each rule is checked where the model reads it as a rule.
+const section = (heading: string) => PROMPT_SHIP.split(heading)[1]?.split("\n## ")[0] ?? ""
+const never = section("## Never")
 
 describe("/ship", () => {
   it.instance(
@@ -57,6 +58,20 @@ describe("/ship", () => {
     expect(PROMPT_SHIP).toContain("20 minutes")
     expect(PROMPT_SHIP).toContain("gh run view <run-id> --log-failed")
     expect(PROMPT_SHIP).toContain("At most 3 rounds")
+  })
+
+  // A model run wrote "existing tests still pass" into a pull request body when no test command had run. The body
+  // and the report's Fixed lines may only name commands run in this session, with their real result.
+  test("testing claims: only commands actually run, else not tested and why", () => {
+    for (const heading of ["## 7. Pull request", "## Report"]) {
+      const text = section(heading)
+      expect(text).not.toBe("")
+      expect(text).toContain("actually ran in this session")
+      expect(text).toContain("real result")
+      expect(text).toContain('"not tested" and why')
+      expect(text).toContain("Never describe a check you did not run")
+    }
+    expect(section("## Report")).toMatch(/^Fixed: .*actually ran with their real result, or "not tested" and why/m)
   })
 
   test("the final report has a fixed shape", () => {
