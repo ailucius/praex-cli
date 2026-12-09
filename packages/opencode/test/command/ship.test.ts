@@ -118,6 +118,7 @@ describe("/ship", () => {
     expect(ci).toContain("The first push is not a round")
     expect(ci).toContain("Bucket `fail` or `cancel` is failed")
     expect(ci).toContain("Re-run each run id at most once")
+    expect(ci).toContain("A re-run of a failed job with `gh run rerun` and its wait is a round too.")
     expect(ci).toContain("do not change code: read the review comments (step 9), list them under Needs you")
   })
 
@@ -175,7 +176,7 @@ describe("/ship", () => {
       "use only reasons you can point to in the code, the diff, the user's request or the comments; otherwise say the reason is not known. Never invent one.",
     )
     expect(section("## 5. Commit")).toContain(
-      "A reason must come from the code, the diff, the user's request or the comments (step 7); never invent one.",
+      "A reason must come from the code, the diff, the user's request or code comments (step 7); never invent one.",
     )
     expect(section("## 9. Review comments")).toContain(
       "A reason in that reply must come from the code, the diff, the user's request or the comments; otherwise the reply says the reason is not known. Never invent one.",
@@ -201,6 +202,11 @@ describe("/ship", () => {
   test("staging: the user's staged files, else every modified tracked file; the report lists what was committed", () => {
     const commit = section("## 5. Commit")
     expect(commit).toContain("commit exactly the staged files")
+    // "exactly the staged files" must not let a staged .env through: a secret-looking staged file stops the run
+    expect(commit).toMatch(
+      /^- If some files are already staged, .*But if a staged file looks like a secret \(the names in the "Never stage files that look like secrets" rule below\), stop before committing and name it; do not unstage it yourself\.$/m,
+    )
+    expect(commit).toContain("- Never stage files that look like secrets")
     expect(commit).toContain("stage every modified tracked file (`git diff --name-only` lists them)")
     expect(commit).toContain("Do not guess whether a tracked edit is related: all of them go in.")
     expect(commit).toContain("Add untracked files only when they are part of the change")
