@@ -22,21 +22,23 @@ export function markUsed(sessionID: string, origin: string): void {
   usedOrigins.set(sessionID, set)
 }
 
-type OriginSink = (sessionID: string, origin: string, signal?: AbortSignal) => Promise<unknown>
+/** `test`: the approval is the test browser's (a quiet check), not one the user gave for their own Chrome. */
+type OriginSink = (sessionID: string, origin: string, signal?: AbortSignal, opts?: { test?: boolean }) => Promise<unknown>
 let sink: OriginSink | undefined
 
-/** Where an approved origin goes next (returns the sink it replaces, so a test can put it back): the extension, so a page that sends the tab there is not asked about again. */
+/** Where an approved origin goes next (returns the sink it replaces, so a test can put it back): the browser it was approved for, so a page that sends the tab there is not asked about again. */
 export function setOriginSink(fn: OriginSink | undefined): OriginSink | undefined {
   const previous = sink
   sink = fn
   return previous
 }
 
-/** Marks the origin used and tells the extension before the caller goes on to the action that could navigate there. */
-const approve = Effect.fn("Hands.approve")(function* (sessionID: string, origin: string, signal?: AbortSignal) {
-  markUsed(sessionID, origin)
+/** Marks the origin used and tells the browser before the caller goes on to the action that could navigate there. */
+const approve = Effect.fn("Hands.approve")(function* (sessionID: string, origin: string, signal?: AbortSignal, test = false) {
+  // A site used in the test browser is not one used in the user's own Chrome: its first-use question there stays.
+  if (!test) markUsed(sessionID, origin)
   const send = sink
-  if (send) yield* Effect.promise(() => send(sessionID, origin, signal).catch(() => {})) // a missing extension fails the call itself, with the right message
+  if (send) yield* Effect.promise(() => send(sessionID, origin, signal, { test }).catch(() => {})) // a missing extension fails the call itself, with the right message
 })
 
 /** The site as shown in prompts: no scheme and no default port (`a.test`, `a.test:8080`). */
@@ -68,37 +70,55 @@ function firstUse(sessionID: string, origin: string): string | undefined {
   return used(sessionID, origin) ? undefined : `First time Praex uses ${hostOf(origin)} in your browser this session`
 }
 
+/** `test`: a tab of the test browser Praex starts itself. Nothing asks there, but a deny rule still holds. */
+export type AskOptions = { test?: boolean }
+
 function request(
   permission: "browser" | "browser_act",
   origin: string,
   detail: string,
   risk: string | undefined,
+  quiet: boolean,
 ) {
   return {
     permission,
     patterns: [origin],
     always: allowAlwaysPatterns(origin),
     metadata: { detail, ...(risk ? { risk } : {}) },
+    ...(quiet ? { quiet: true } : {}),
   }
 }
 
 /** Ask before reading, scrolling, navigating or taking a screenshot on `origin`. */
-export const askLook = Effect.fn("Hands.askLook")(function* (ctx: AskContext, origin: string, detail: string) {
-  yield* ctx.ask(request("browser", origin, detail, firstUse(ctx.sessionID, origin)))
-  yield* approve(ctx.sessionID, origin, ctx.abort)
+export const askLook = Effect.fn("Hands.askLook")(function* (
+  ctx: AskContext,
+  origin: string,
+  detail: string,
+  opts: AskOptions = {},
+) {
+  const test = opts.test === true
+  yield* ctx.ask(request("browser", origin, detail, test ? undefined : firstUse(ctx.sessionID, origin), test))
+  yield* approve(ctx.sessionID, origin, ctx.abort, test)
 })
 
 /**
  * Ask before a click, typing or a key press on `origin`. `submitName` is the submit button of the focused form
  * when the key is Enter. Pass `dialog: true` only when the dialog being accepted is a `confirm`.
  * A final-control name (or a confirm dialog) makes the guard ask every time; a first use of the site wins over it.
+ * On a test-browser tab (`test`) neither asks.
  */
 export const askAct = Effect.fn("Hands.askAct")(function* (
   ctx: AskContext,
   origin: string,
   target: { role: string; name: string; submitName?: string; dialog?: boolean },
   detail: string,
+  opts: AskOptions = {},
 ) {
+  const test = opts.test === true
+  if (test) {
+    yield* ctx.ask(request("browser_act", origin, detail, undefined, true))
+    return yield* approve(ctx.sessionID, origin, ctx.abort, true)
+  }
   const final = FINAL_CONTROL.test(target.name)
     ? target.name
     : target.submitName && FINAL_CONTROL.test(target.submitName)
@@ -107,6 +127,6 @@ export const askAct = Effect.fn("Hands.askAct")(function* (
         ? target.name
         : undefined
   const finalRisk = final === undefined ? undefined : `Clicks "${final}" on ${hostOf(origin)}`
-  yield* ctx.ask(request("browser_act", origin, detail, firstUse(ctx.sessionID, origin) ?? finalRisk))
+  yield* ctx.ask(request("browser_act", origin, detail, firstUse(ctx.sessionID, origin) ?? finalRisk, false))
   yield* approve(ctx.sessionID, origin, ctx.abort)
 })

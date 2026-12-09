@@ -9,6 +9,7 @@ import {
   currentTab,
   frameSite,
   inspect,
+  isTestTab,
   openDialog,
   originOf,
   quiet,
@@ -16,6 +17,7 @@ import {
   runOn,
   settle,
   short,
+  testSiteCheck,
   type Action,
   type Inspect,
 } from "./shared"
@@ -59,15 +61,18 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
           const detail = `Presses ${short(params.keys, 100)}`
           // The site the question is about: the page's for a dialog, else the site of the focused element's document.
           let site = originOf(tab.url)
+          const test = isTestTab(tab.tabId)
           if ("dialog" in seen) {
             const { type, message } = seen.dialog
             // Accepting a confirm (or a leave-the-page prompt) is a final step; dismissing, or accepting an alert, is not.
             const final = answer === "enter" && (type === "confirm" || type === "beforeunload")
+            yield* testSiteCheck(tab, site)
             yield* Access.askAct(
               ctx,
               originOf(tab.url),
               { role: "dialog", name: final ? `OK on ${type} ${JSON.stringify(short(message, 60))}` : "JavaScript dialog", dialog: final },
               `${answer === "enter" ? "Accepts" : "Dismisses"} the ${type} dialog ${JSON.stringify(short(message, 100))}`,
+              { test },
             )
           } else {
             if (seen.field) return yield* Effect.fail(refusal(seen.field))
@@ -75,11 +80,13 @@ export const BrowserKeyTool = Tool.define<typeof Parameters, Record<string, neve
             // A text field's own name is not a final step; Enter in it is judged by the form's submit button.
             const name = TEXT_ROLES.has(seen.role) || !activates(params.keys) ? "" : seen.name
             site = originOf(seen.origin || tab.url)
+            yield* testSiteCheck(tab, site)
             yield* Access.askAct(
               ctx,
               site,
               { role: seen.role, name, ...(enter && seen.submitName ? { submitName: seen.submitName } : {}) },
               `${detail} in ${seen.role} ${JSON.stringify(short(seen.name))}`,
+              { test },
             )
           }
           const result = yield* runOn<Action>(ctx, tab, "key", { keys: params.keys, ...frameSite(tab, site), ...quiet(params.snapshot) })

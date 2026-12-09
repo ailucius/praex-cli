@@ -2540,6 +2540,7 @@ export type PermissionRequest = {
     messageID: string
     callID: string
   }
+  quiet?: boolean
 }
 
 export type PermissionSavedRule = {

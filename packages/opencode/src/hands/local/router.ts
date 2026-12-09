@@ -9,8 +9,12 @@ import { mode } from "./mode"
 export type Caller = Pick<HandsClient, "call"> & Partial<Pick<HandsClient, "on">>
 
 type CallOptions = NonNullable<Parameters<HandsClient["call"]>[3]>
-/** `hands: false` keeps Hands out of the call: a list of both sides leaves it out, a call only Hands answers fails. */
-export type RouterCallOptions = CallOptions & { hands?: boolean }
+/**
+ * `hands: false` keeps Hands out of the call: a list of both sides leaves it out, a call only Hands answers fails.
+ * `side` (origins.allow only) names the browser an approval was given for: "test" for a quiet check on the test
+ * browser, which never reaches Hands; "hands" for one the user answered, which goes to Hands whatever the site.
+ */
+export type RouterCallOptions = CallOptions & { hands?: boolean; side?: "test" | "hands" }
 
 /** Where a call goes. `both` lists or releases on each side. */
 export type Side = "test" | "hands" | "both"
@@ -54,10 +58,10 @@ function testOptions(opts: RouterCallOptions | undefined): { signal?: AbortSigna
   }
 }
 
-/** The options as Hands takes them: the caller's own object, unless it carries the router's `hands`. */
+/** The options as Hands takes them: the caller's own object, unless it carries the router's `hands` or `side`. */
 function handsOptions(opts: RouterCallOptions | undefined): CallOptions | undefined {
-  if (!opts || !Object.hasOwn(opts, "hands")) return opts
-  const { hands: _, ...rest } = opts
+  if (!opts || (!Object.hasOwn(opts, "hands") && !Object.hasOwn(opts, "side"))) return opts
+  const { hands: _, side: __, ...rest } = opts
   return rest
 }
 
@@ -183,10 +187,23 @@ export function createRouter(deps: { hands: () => Promise<Caller>; test: () => T
     return {}
   }
 
+  /**
+   * A quiet approval of the test browser. Hands never hears it, whatever the site; the test browser records it only
+   * for a local site (a recorded site loads there with no hold), and the call does not start the browser.
+   */
+  async function allowTest(session: string, params: Record<string, unknown>, opts: RouterCallOptions): Promise<unknown> {
+    if (!mode().test || typeof params.origin !== "string" || !isLocalOrigin(params.origin)) return {}
+    return test().call(session, "origins.allow", params, testOptions(opts))
+  }
+
   return {
     async call<T = unknown>(session: string, method: Method, params: Record<string, unknown>, opts?: RouterCallOptions): Promise<T> {
+      if (method === "origins.allow" && opts?.side === "test") return (await allowTest(session, params, opts)) as T
       if (!mode().test) return (await hands()).call<T>(session, method, params, handsOptions(opts))
       const handsOn = mode().hands && opts?.hands !== false
+      // An approval the user answered is for their own Chrome, local sites included: Hands then stops holding them.
+      if (method === "origins.allow" && opts?.side === "hands")
+        return (handsOn ? await (await hands()).call<T>(session, method, params, handsOptions(opts)) : {}) as T
       if (method === "tabs.list") return (await list(session, opts, handsOn)) as T
       if (method === "session.release") return (await release(session, opts, handsOn)) as T
       if (method === "tabs.open" && isFileUrl(params.url)) throw new HandsError("failed", FILE_URL)

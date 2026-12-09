@@ -23316,6 +23316,9 @@
             },
             "required": ["messageID", "callID"],
             "additionalProperties": false
+          },
+          "quiet": {
+            "type": "boolean"
           }
         },
         "required": ["id", "sessionID", "permission", "patterns", "metadata", "always"],

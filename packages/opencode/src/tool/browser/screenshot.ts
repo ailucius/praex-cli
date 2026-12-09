@@ -3,7 +3,7 @@ import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
 import * as Tool from "../tool"
 import DESCRIPTION from "./screenshot.txt"
-import { currentTab, originOf, runOn, settle } from "./shared"
+import { currentTab, isTestTab, originOf, runOn, settle } from "./shared"
 
 export const Parameters = Schema.Struct({})
 
@@ -17,7 +17,7 @@ export const BrowserScreenshotTool = Tool.define<typeof Parameters, Record<strin
       execute: (_params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Record<string, never>>) =>
         Effect.gen(function* () {
           const tab = yield* currentTab(ctx)
-          yield* Access.askLook(ctx, originOf(tab.url), "Takes a screenshot of the tab")
+          yield* Access.askLook(ctx, originOf(tab.url), "Takes a screenshot of the tab", { test: isTestTab(tab.tabId) })
           const { png } = yield* runOn<{ png: string }>(ctx, tab, "screenshot")
           return {
             title: "Screenshot",

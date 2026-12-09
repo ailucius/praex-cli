@@ -36,6 +36,8 @@ export const Request = Schema.Struct({
     messageID: Schema.String,
     callID: Schema.String,
   }).pipe(Schema.optional),
+  // Set by the caller only: a deny still fails, anything that would ask runs without asking. Never published.
+  quiet: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "PermissionRequest" })
 export type Request = typeof Request.Type
 

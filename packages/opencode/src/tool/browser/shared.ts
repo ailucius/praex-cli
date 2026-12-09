@@ -24,12 +24,22 @@ export function useHooks(hooks: { client?: () => Promise<Caller>; installed?: ()
   installed = hooks.installed ?? (() => isInstalled({ platform: process.platform, home: os.homedir() }))
 }
 
-/** True for a tab of the test browser (also one that closed when it stopped). */
-export const isTestTab = (tabId: number): boolean => router.isTestTab(tabId)
+/**
+ * True for a tab of the test browser (also one that closed when it stopped), and only while the test browser is on.
+ * With it off every call goes to Hands, and Chrome's own tab ids can be as high as the test browser's, so the range
+ * alone must never make a check quiet: the quiet checks follow where the router sends the call.
+ */
+export const isTestTab = (tabId: number): boolean => mode().test && router.isTestTab(tabId)
 
-// Approved origins go to the extension as soon as a check passes, before the action that could navigate there.
-Access.setOriginSink(async (sessionID, origin, signal) =>
-  (await provider()).call(sessionID, "origins.allow", { origin }, { timeoutMs: 5_000, ...(signal ? { signal } : {}) }),
+// Approved origins go to their browser as soon as a check passes, before the action that could navigate there: a quiet
+// check's to the test browser only, one the user answered to Hands.
+Access.setOriginSink(async (sessionID, origin, signal, opts) =>
+  (await provider()).call(
+    sessionID,
+    "origins.allow",
+    { origin },
+    { timeoutMs: 5_000, side: opts?.test ? "test" : "hands", ...(signal ? { signal } : {}) },
+  ),
 )
 
 // Sessions whose title the host has already been told about, in this process.
@@ -96,7 +106,11 @@ function watchBlocked(client: Caller) {
 const claimed = new Set<string>()
 const asking = new Map<string, Promise<boolean>>()
 
-/** Answers one `navigation.paused`: the first-use question for the site, then the extension's decide. */
+/**
+ * Answers one `navigation.paused`: the first-use question for the site, then the browser's decide. A hold of the test
+ * browser (only the router marks one so) asks nothing: a local site goes through the quiet check, where only a deny
+ * rule stops it, and any other site stays out of it.
+ */
 async function answerPaused(
   ctx: Ctx,
   services: Context.Context<never>,
@@ -109,20 +123,21 @@ async function answerPaused(
   claimed.add(requestId)
   setTimeout(() => claimed.delete(requestId), 300_000).unref?.()
   const origin = String(params.origin)
-  if (params.backend === "test") {
-    // The test browser opens local addresses only, without a question; any other site stays out of it.
-    const allow = isLocalOrigin(origin)
-    if (!allow) addNote(ctx.sessionID, heldNonLocal(origin, mode().hands))
-    await client.call(ctx.sessionID, "navigation.decide", { requestId: params.requestId, allow }).catch(() => {})
+  const test = params.backend === "test"
+  if (test && !isLocalOrigin(origin)) {
+    addNote(ctx.sessionID, heldNonLocal(origin, mode().hands))
+    await client.call(ctx.sessionID, "navigation.decide", { requestId: params.requestId, allow: false }).catch(() => {})
     return
   }
-  const key = `${ctx.sessionID}|${origin}`
+  // A quiet check never answers a hold of the user's own Chrome, nor the other way round.
+  const key = `${ctx.sessionID}|${test ? "test|" : ""}${origin}`
   let question = asking.get(key)
   if (!question) {
     const ask = (async () => {
       try {
         // The ask needs the calling fiber's services (the project instance), so it runs with the ones the call has.
-        await Effect.runPromiseWith(services)(Access.askLook(ctx, origin, `The page is opening ${short(String(params.url), 200)}`), {
+        const detail = `The page is opening ${short(String(params.url), 200)}`
+        await Effect.runPromiseWith(services)(Access.askLook(ctx, origin, detail, { test }), {
           signal: ctx.abort,
         })
         return true
@@ -219,14 +234,33 @@ export type TabInfo = { tabId: number; url: string; title: string; selected: boo
 /** A tab as the tool saw it: its id and the address tabs.list gave. */
 export type Tab = { tabId: number; url: string }
 
-/** The session's selected tab. Never opens one. */
-export const currentTab = (ctx: Ctx) =>
+/** The session's selected tab, if it has one. Never opens one. */
+export const selectedTab = (ctx: Ctx) =>
   Effect.gen(function* () {
     const { tabs } = yield* run<{ tabs: TabInfo[] }>(ctx, "tabs.list", {})
     const tab = tabs.find((t) => t.selected)
-    if (!tab) return yield* Effect.fail(new Error("This session has no selected tab. Open one with browser_tabs (action open)."))
-    return { tabId: tab.tabId, url: tab.url } satisfies Tab
+    return tab ? ({ tabId: tab.tabId, url: tab.url } satisfies Tab) : undefined
   })
+
+/** The session's selected tab. Never opens one. */
+export const currentTab = (ctx: Ctx) =>
+  Effect.gen(function* () {
+    const tab = yield* selectedTab(ctx)
+    if (!tab) return yield* Effect.fail(new Error("This session has no selected tab. Open one with browser_tabs (action open)."))
+    return tab
+  })
+
+/** For a non-local address while the selected tab is the test browser's. */
+export const navNonLocal = (origin: string) =>
+  `The test browser only opens local addresses. To open ${origin} in your own Chrome, use browser_tabs with action open.`
+
+/** For a click, typing or a key whose target, on a test-browser tab, is inside a frame of a site that is not local. */
+export const frameNonLocal = (origin: string) =>
+  `That element is inside an embedded ${origin} frame. The test browser only acts on local pages.`
+
+/** On a test-browser tab, input lands on local sites only: a target in another site's frame fails. Other tabs pass. */
+export const testSiteCheck = (tab: Tab, site: string): Effect.Effect<void, Error> =>
+  isTestTab(tab.tabId) && !isLocalOrigin(site) ? Effect.fail(new HandsError("failed", frameNonLocal(site))) : Effect.void
 
 export type Inspect = {
   role: string

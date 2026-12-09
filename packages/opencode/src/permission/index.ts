@@ -13,8 +13,11 @@ import { ReadOnly } from "./readonly"
 import { PermissionSaved } from "@opencode-ai/core/permission/saved"
 import { Database } from "@opencode-ai/core/database/database"
 
+// A quiet request is never asked, so the asked event has no use for the flag.
+const { quiet: _quiet, ...asked } = PermissionV1.Request.fields
+
 export const Event = {
-  Asked: EventV2.define({ type: "permission.asked", schema: PermissionV1.Request.fields }),
+  Asked: EventV2.define({ type: "permission.asked", schema: asked }),
   Replied: EventV2.define({
     type: "permission.replied",
     schema: {
@@ -107,7 +110,7 @@ export const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
       const { approved, pending, saved } = yield* InstanceState.get(state)
-      const { ruleset, ...request } = input
+      const { ruleset, quiet, ...request } = input
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -138,6 +141,9 @@ export const layer = Layer.effect(
       if (guarded?.action === "ask") needsAsk = true
 
       if (!needsAsk) return
+      // A quiet request (the test browser Praex starts itself) runs where it would ask: the denies above are its only
+      // check. Nothing is published and nothing waits for an answer.
+      if (quiet) return
 
       const id = request.id ?? PermissionV1.ID.ascending()
       const info: PermissionV1.Request = {

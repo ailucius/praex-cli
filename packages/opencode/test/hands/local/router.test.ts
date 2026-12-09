@@ -362,7 +362,7 @@ describe("hands.local.router", () => {
 
 // ---------------------------------------------------------------- the shared tool layer over the router
 
-type Asked = { permission: string; patterns: readonly string[]; metadata: Record<string, any> }
+type Asked = { permission: string; patterns: readonly string[]; metadata: Record<string, any>; quiet?: boolean }
 
 let interactive = true
 const hands = fake()
@@ -525,7 +525,8 @@ describe("tool.browser over the router", () => {
       expect(tb.calls.filter((c) => c.method === "navigation.decide").map((c) => c.params)).toEqual([
         { requestId: `${TEST_TAB_BASE}/r1`, allow: true },
       ])
-      expect(asked.some((a) => a.patterns.includes("http://localhost:5173"))).toBe(false)
+      // It goes through the quiet check (a deny rule would still stop it), which asks nobody.
+      expect(asked.filter((a) => a.patterns.includes("http://localhost:5173")).map((a) => a.quiet)).toEqual([true])
       expect(result.output).toBe("page")
       expect(hands.calls).toEqual([])
     }),

@@ -1,6 +1,8 @@
 import { Effect, Schema } from "effect"
 import { Session } from "@/session/session"
 import * as Access from "../../hands/access"
+import { isLocalUrl } from "../../hands/local/address"
+import { mode } from "../../hands/local/mode"
 import * as Tool from "../tool"
 import DESCRIPTION from "./tabs.txt"
 import { run, settle, short, webOrigin, type TabInfo } from "./shared"
@@ -32,8 +34,10 @@ export const BrowserTabsTool = Tool.define<typeof Parameters, Metadata, Session.
           if (params.action === "open") {
             if (!params.url) return yield* Effect.fail(new Error("Give a url to open."))
             const origin = webOrigin(params.url)
-            yield* Access.requireInteractive(ctx)
-            yield* Access.askLook(ctx, origin, `Opens ${short(params.url, 200)} in a new tab`)
+            // A local address opens in the test browser, which needs no interactive session; the user's own Chrome does.
+            const test = mode().test && isLocalUrl(params.url)
+            if (!test) yield* Access.requireInteractive(ctx)
+            yield* Access.askLook(ctx, origin, `Opens ${short(params.url, 200)} in a new tab`, { test })
             const tab = yield* run<{ tabId: number; url: string; title: string }>(ctx, "tabs.open", { url: params.url })
             return done(
               `Opened ${tab.url}`,

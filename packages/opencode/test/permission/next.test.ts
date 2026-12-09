@@ -1940,3 +1940,63 @@ it.instance(
     }),
   { git: true },
 )
+
+it.instance(
+  "quiet never asks: allow and ask run, deny still fails",
+  () =>
+    Effect.gen(function* () {
+      const events = yield* EventV2Bridge.Service
+      const asked: Record<string, unknown>[] = []
+      const unsub = yield* events.listen((event) => {
+        if (event.type === Permission.Event.Asked.type) asked.push(event.data as Record<string, unknown>)
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsub)
+      const local = { patterns: ["http://localhost:3000"], always: ["http://localhost:3000", "http://localhost:3000/*"] }
+      const request = {
+        sessionID: SessionID.make("session_quiet"),
+        permission: "browser",
+        ...local,
+        metadata: { detail: "Reads the page" },
+        quiet: true,
+      }
+      const risk = { detail: "Reads the page", risk: "First time Praex uses localhost:3000 in your browser this session" }
+
+      // what would ask runs: a rule that asks, no rule at all, manual mode with a risk the guard asks about
+      yield* ask({ ...request, ruleset: [{ permission: "browser", pattern: "*", action: "ask" }] })
+      yield* ask({ ...request, ruleset: [] })
+      yield* ask({ ...request, metadata: risk, ruleset: BROWSER_MANUAL })
+      yield* ask({ ...request, permission: "browser_act", ruleset: BROWSER_MANUAL })
+      // allow runs
+      yield* ask({ ...request, ruleset: [{ permission: "browser", pattern: "*", action: "allow" }] })
+      expect(yield* list()).toEqual([])
+
+      // a deny still fails: the session's own, a subagent's, and the guard's
+      const denies: PermissionV1.Ruleset[] = [
+        [
+          { permission: "browser", pattern: "*", action: "allow" },
+          { permission: "browser", pattern: "http://localhost:3000", action: "deny" },
+        ],
+        [...BROWSER_MANUAL, { permission: "browser", pattern: "*", action: "deny" }],
+      ]
+      for (const ruleset of denies) expect(yield* fail(ask({ ...request, ruleset }))).toBeInstanceOf(PermissionV1.DeniedError)
+      const guard: PermissionV1.Ruleset = [{ permission: "destructive", pattern: "*", action: "deny" }]
+      expect(yield* fail(ask({ ...request, metadata: risk, ruleset: guard }))).toBeInstanceOf(PermissionV1.DeniedError)
+      // an earlier "always" does not lift a deny of a quiet request either
+      expect(yield* fail(ask({ ...request, ruleset: denies[0] }))).toBeInstanceOf(PermissionV1.DeniedError)
+
+      expect(yield* list()).toEqual([])
+      expect(asked).toEqual([])
+
+      // the same request without quiet asks, and the published request never carries the flag
+      const fiber = yield* ask({ ...request, quiet: false, ruleset: BROWSER_MANUAL }).pipe(Effect.forkScoped)
+      const [pending] = yield* waitForPending(1)
+      expect(pending).not.toHaveProperty("quiet")
+      for (let i = 0; i < 100 && asked.length === 0; i++) yield* Effect.sleep("10 millis")
+      expect(asked).toHaveLength(1)
+      expect(asked[0]).not.toHaveProperty("quiet")
+      yield* rejectAll()
+      yield* Fiber.await(fiber)
+    }),
+  { git: true },
+)
