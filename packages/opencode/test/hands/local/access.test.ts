@@ -508,6 +508,75 @@ describe("hands.local.access: quiet checks on test-browser tabs", () => {
   )
 
   it.instance(
+    "a destructive deny holds for a final control on a test tab; the default ask still asks nothing",
+    () =>
+      Effect.gen(function* () {
+        setMode({ hands: true, test: true })
+        tb.start()
+        tb.answer((m) =>
+          m === "tabs.list"
+            ? testTabs()
+            : m === "inspect"
+              ? { role: "button", name: "Submit order", origin: LOCAL, field: null, submitName: "Submit order" }
+              : { text: "done" },
+        )
+        hands.answer((m) => (m === "tabs.list" ? { tabs: [] } : {}))
+        const DENY: PermissionV1.Ruleset = [
+          { permission: "*", pattern: "*", action: "allow" },
+          { permission: "destructive", pattern: "*", action: "deny" },
+        ]
+        const denied = yield* harness(DENY)
+        const isDenied = (exit: ToolExit) => expect(failure(exit)).toBeInstanceOf(PermissionV1.DeniedError)
+        isDenied(yield* denied.run("browser_click", { ref: "e1-2" }))
+        isDenied(yield* denied.run("browser_type", { ref: "e1-3", text: "2", submit: true }))
+        isDenied(yield* denied.run("browser_key", { keys: "Enter" }))
+        // Reading the page is no final step: it runs. Nothing was clicked, typed or pressed.
+        expect(output(yield* denied.run("browser_read", {}))).toBe("done")
+        expect(methods(tb.calls).filter((m) => m === "click" || m === "type" || m === "key")).toEqual([])
+        expect(denied.asked).toEqual([])
+
+        // The terminal's default (manual mode, destructive: ask) asks nothing on the same tab.
+        tb.calls.length = 0
+        const manual = yield* harness(MANUAL)
+        expect(output(yield* manual.run("browser_click", { ref: "e1-2" }))).toStartWith('Clicked button "Submit order".')
+        expect(methods(tb.calls).filter((m) => m === "click")).toEqual(["click"])
+        expect(manual.asked).toEqual([])
+      }),
+    HANDS,
+  )
+
+  it.instance(
+    "a deny rule on a held local navigation in the test browser refuses it",
+    () =>
+      Effect.gen(function* () {
+        setMode({ hands: true, test: true })
+        tb.start()
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        tb.answer((m) => (m === "tabs.list" ? testTabs() : m === "read" ? gate.then(() => ({ text: "page" })) : {}))
+        hands.answer((m) => (m === "tabs.list" ? { tabs: [] } : {}))
+        const rules: PermissionV1.Ruleset = [...MANUAL, { permission: "browser", pattern: "http://localhost:5173", action: "deny" }]
+        const { run, asked, session } = yield* harness(rules)
+        const reading = yield* Effect.forkChild(run("browser_read", {}))
+        yield* until(() => tb.calls.some((c) => c.method === "read"))
+        tb.emit({
+          event: "navigation.paused",
+          session: session.id,
+          params: { requestId: `${TEST_TAB_BASE}/access-denied`, tabId: TEST_TAB_BASE, url: "http://localhost:5173/admin", origin: "http://localhost:5173" },
+        })
+        yield* until(() => decided(tb.calls).length > 0)
+        release()
+        expect(output(yield* Fiber.join(reading))).toBe("Blocked the page from opening http://localhost:5173.\npage")
+        expect(decided(tb.calls)).toEqual([{ requestId: `${TEST_TAB_BASE}/access-denied`, allow: false }])
+        // The denied site was not approved anywhere.
+        expect(allowed(tb.calls)).toEqual([LOCAL])
+        expect(asked).toEqual([])
+        expect(methods(hands.calls)).toEqual(["tabs.list"])
+      }),
+    HANDS,
+  )
+
+  it.instance(
     "with the test browser off, a Hands tab whose id is in the test range still asks",
     () =>
       Effect.gen(function* () {

@@ -1982,8 +1982,6 @@ it.instance(
       for (const ruleset of denies) expect(yield* fail(ask({ ...request, ruleset }))).toBeInstanceOf(PermissionV1.DeniedError)
       const guard: PermissionV1.Ruleset = [{ permission: "destructive", pattern: "*", action: "deny" }]
       expect(yield* fail(ask({ ...request, metadata: risk, ruleset: guard }))).toBeInstanceOf(PermissionV1.DeniedError)
-      // an earlier "always" does not lift a deny of a quiet request either
-      expect(yield* fail(ask({ ...request, ruleset: denies[0] }))).toBeInstanceOf(PermissionV1.DeniedError)
 
       expect(yield* list()).toEqual([])
       expect(asked).toEqual([])
@@ -1997,6 +1995,18 @@ it.instance(
       expect(asked[0]).not.toHaveProperty("quiet")
       yield* rejectAll()
       yield* Fiber.await(fiber)
+
+      // an earlier "always" for the site does not lift a deny of a quiet request either
+      const always = yield* ask({ ...request, id: PermissionV1.ID.make("per_quiet_always"), quiet: false, ruleset: BROWSER_MANUAL }).pipe(
+        Effect.forkScoped,
+      )
+      yield* waitForPending(1)
+      yield* reply({ requestID: PermissionV1.ID.make("per_quiet_always"), reply: "always" })
+      yield* Fiber.join(always)
+      // the approval took: the same request, not quiet, now runs with no question
+      yield* ask({ ...request, quiet: false, ruleset: BROWSER_MANUAL })
+      expect(yield* list()).toEqual([])
+      expect(yield* fail(ask({ ...request, ruleset: denies[0] }))).toBeInstanceOf(PermissionV1.DeniedError)
     }),
   { git: true },
 )

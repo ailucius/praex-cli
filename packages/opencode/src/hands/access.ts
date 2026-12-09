@@ -105,7 +105,8 @@ export const askLook = Effect.fn("Hands.askLook")(function* (
  * Ask before a click, typing or a key press on `origin`. `submitName` is the submit button of the focused form
  * when the key is Enter. Pass `dialog: true` only when the dialog being accepted is a `confirm`.
  * A final-control name (or a confirm dialog) makes the guard ask every time; a first use of the site wins over it.
- * On a test-browser tab (`test`) neither asks.
+ * On a test-browser tab (`test`) neither asks, but the final-control risk still goes along: a guard rule that denies
+ * it holds there too.
  */
 export const askAct = Effect.fn("Hands.askAct")(function* (
   ctx: AskContext,
@@ -115,10 +116,6 @@ export const askAct = Effect.fn("Hands.askAct")(function* (
   opts: AskOptions = {},
 ) {
   const test = opts.test === true
-  if (test) {
-    yield* ctx.ask(request("browser_act", origin, detail, undefined, true))
-    return yield* approve(ctx.sessionID, origin, ctx.abort, true)
-  }
   const final = FINAL_CONTROL.test(target.name)
     ? target.name
     : target.submitName && FINAL_CONTROL.test(target.submitName)
@@ -127,6 +124,10 @@ export const askAct = Effect.fn("Hands.askAct")(function* (
         ? target.name
         : undefined
   const finalRisk = final === undefined ? undefined : `Clicks "${final}" on ${hostOf(origin)}`
+  if (test) {
+    yield* ctx.ask(request("browser_act", origin, detail, finalRisk, true))
+    return yield* approve(ctx.sessionID, origin, ctx.abort, true)
+  }
   yield* ctx.ask(request("browser_act", origin, detail, firstUse(ctx.sessionID, origin) ?? finalRisk, false))
   yield* approve(ctx.sessionID, origin, ctx.abort)
 })
