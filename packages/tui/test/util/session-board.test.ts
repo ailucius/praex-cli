@@ -5,6 +5,7 @@ import {
   describePermission,
   describeQuestion,
   pruneSeen,
+  scheduleLabel,
   sessionBoard,
   sessionsNeedingYou,
   type BoardInput,
@@ -176,5 +177,48 @@ describe("seen map on disk", () => {
     const seen = { a: 5, b: 9, other_project: 10, c: 7, bad: Number.NaN }
     expect(pruneSeen(seen, 3)).toEqual({ other_project: 10, b: 9, c: 7 })
     expect(Object.keys(pruneSeen(seen))).toHaveLength(4)
+  })
+})
+
+describe("scheduled sessions", () => {
+  const sched = (id: string, minutesAgo: number): BoardSession => ({
+    ...s(id, minutesAgo),
+    metadata: { source: "schedule:nightly" },
+  })
+
+  test("a scheduled run with no live status, updated 1 h ago and never seen, is Done", () => {
+    const rows = sessionBoard({
+      sessions: [sched("a", 60)],
+      order: ["a"],
+      status: {},
+      permission: {},
+      question: {},
+      pinned: [],
+      seen: {},
+      now: NOW,
+    })
+    expect(rows).toEqual([{ id: "a", group: BOARD_GROUP.done, state: "done" }])
+  })
+
+  test("seen after its update, or updated 13 h ago, it falls to its day group", () => {
+    expect(board({ sessions: [sched("a", 60)], seen: { a: NOW - 30 * MIN } })).toEqual([["a", BOARD_GROUP.today]])
+    expect(board({ sessions: [sched("a", 13 * 60)] })).toEqual([["a", BOARD_GROUP.today]])
+  })
+
+  test("a plain session from another process with the same times stays in its day group", () => {
+    expect(board({ sessions: [s("a", 60)] })).toEqual([["a", BOARD_GROUP.today]])
+  })
+
+  test("a scheduled subagent session does not count as Done", () => {
+    const sub: BoardSession = { ...s("sub", 10, "top"), metadata: { source: "schedule:nightly" } }
+    expect(board({ sessions: [s("top", 60), sub] })).toEqual([["top", BOARD_GROUP.today]])
+  })
+
+  test("scheduleLabel", () => {
+    expect(scheduleLabel({ metadata: { source: "schedule:nightly" } })).toBe("scheduled \u00b7 nightly")
+    expect(scheduleLabel({ metadata: { source: "other:nightly" } })).toBeUndefined()
+    expect(scheduleLabel({ metadata: { source: 5 } })).toBeUndefined()
+    expect(scheduleLabel({ metadata: { source: "schedule:" } })).toBeUndefined()
+    expect(scheduleLabel({})).toBeUndefined()
   })
 })

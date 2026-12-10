@@ -11,6 +11,7 @@ export type BoardSession = {
   title: string
   parentID?: string
   time: { updated: number }
+  metadata?: Readonly<Record<string, unknown>>
 }
 export type BoardPermission = {
   permission: string
@@ -56,6 +57,20 @@ export const BOARD_GROUP = {
 export const DONE_WINDOW_MS = 12 * 60 * 60 * 1000
 
 const MAX_ASK = 60
+
+const SCHEDULE_PREFIX = "schedule:"
+
+function scheduleName(s: Pick<BoardSession, "metadata">) {
+  const source = s.metadata?.source
+  if (typeof source !== "string" || !source.startsWith(SCHEDULE_PREFIX)) return undefined
+  return source.slice(SCHEDULE_PREFIX.length) || undefined
+}
+
+// 10 Dec: label for sessions started by `praex schedule` (metadata.source = "schedule:<name>").
+export function scheduleLabel(s: Pick<BoardSession, "metadata">): string | undefined {
+  const name = scheduleName(s)
+  return name ? `scheduled \u00b7 ${name}` : undefined
+}
 
 function clip(text: string, max = MAX_ASK) {
   const line = text.replace(/\s+/g, " ").trim()
@@ -166,6 +181,11 @@ export function sessionBoard(input: BoardInput): BoardRow[] {
     if (item?.busy) return "working"
     const seen = input.seen[id]
     if (seen !== undefined && updated(id) > seen && input.now - updated(id) < DONE_WINDOW_MS) return "done"
+    // 10 Dec: a scheduled run always runs in another process, so it has no live status here; until you open it,
+    // it counts as finished for DONE_WINDOW_MS after its last update.
+    if (seen === undefined || updated(id) > seen) {
+      if (scheduleName(byID.get(id)!) && input.now - updated(id) < DONE_WINDOW_MS) return "done"
+    }
     return "idle"
   }
   const states = new Map(ids.map((id) => [id, state(id)]))
