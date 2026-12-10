@@ -65,7 +65,14 @@ function writeAtomic(file: string, text: string) {
   }
 }
 
-export function loadSchedules(file: string = SchedulePaths.schedules()): Schedule[] {
+/**
+ * The schedules in the store. An entry with an invalid name throws, unless `onInvalid` is given: then it is reported
+ * there and left out (uninstall removes what it can).
+ */
+export function loadSchedules(
+  file: string = SchedulePaths.schedules(),
+  opts: { onInvalid?: (message: string) => void } = {},
+): Schedule[] {
   let text: string
   try {
     text = fs.readFileSync(file, "utf8")
@@ -82,16 +89,22 @@ export function loadSchedules(file: string = SchedulePaths.schedules()): Schedul
   const list = (data as { schedules?: unknown } | null)?.schedules
   if (!Array.isArray(list)) throw new ScheduleError(`The schedules file ${file} has an unexpected shape. Fix or delete it.`)
   // 10 Dec: names become file and unit names (worktree, lock, OS entry): a bad one is refused before any path is built.
+  const valid: Schedule[] = []
   for (const entry of list) {
     const name = entry && typeof entry === "object" ? (entry as { name?: unknown }).name : undefined
     if (typeof name !== "string" || !NAME_RE.test(name)) {
       const shown = typeof name === "string" ? JSON.stringify(name.slice(0, 40)) : "missing"
+      if (opts.onInvalid) {
+        opts.onInvalid(`Skipped an entry with an invalid name (${shown}) in the schedules file ${file}: nothing was removed for it.`)
+        continue
+      }
       throw new ScheduleError(
         `The schedules file ${file} has an entry with an invalid name (${shown}). Names use 1 to 32 characters: lowercase letters, digits and hyphens. Fix or remove that entry.`,
       )
     }
+    valid.push(entry as Schedule)
   }
-  return list as Schedule[]
+  return valid
 }
 
 export function saveSchedules(list: Schedule[], file: string = SchedulePaths.schedules()): void {

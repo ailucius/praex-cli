@@ -9,6 +9,8 @@ import {
   REASON_MAX,
   runArgs,
   runSchedule,
+  HUNG_LOCK_MS,
+  isScheduleRun,
   STALE_LOCK_MS,
   TIME_LIMIT_MS,
   type RunDeps,
@@ -81,6 +83,15 @@ const refused = () => JSON.stringify({ type: "permission.refused", sessionID: "s
 
 describe("pure helpers", () => {
   test("time limit", () => expect(TIME_LIMIT_MS).toBe(3600000))
+
+  test("isScheduleRun matches only `schedule run <name>` with that exact name", () => {
+    expect(isScheduleRun("/usr/local/bin/praex schedule run nightly", "nightly")).toBe(true)
+    expect(isScheduleRun("C:\\Users\\u\\praex.exe  schedule   run nightly", "nightly")).toBe(true)
+    expect(isScheduleRun("praex schedule run nightly-2", "nightly")).toBe(false)
+    expect(isScheduleRun("praex schedule run", "nightly")).toBe(false)
+    expect(isScheduleRun("praex run nightly", "nightly")).toBe(false)
+    expect(isScheduleRun("vim schedule run nightly.md", "nightly")).toBe(false)
+  })
 
   test("runArgs", () => {
     const s = sched("/r")
@@ -258,6 +269,70 @@ describe("runSchedule", () => {
     const rec = await runSchedule(sched(repo), deps)
     expect(rec.result).toBe("skipped")
     expect(readRuns({ file: deps.paths.runs })).toHaveLength(1)
+  })
+
+  test("a lock past the stale age is kept when the live pid's command line is that run (a run stretched by sleep)", async () => {
+    const repo = makeRepo()
+    let spawned = 0
+    const { deps, root } = setup(
+      async () => {
+        spawned++
+        return { code: 0, timedOut: false }
+      },
+      { isAlive: () => true, cmdline: () => "/usr/local/bin/praex schedule run nightly" },
+    )
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - STALE_LOCK_MS - 60_000 }))
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("skipped")
+    expect(spawned).toBe(0)
+  })
+
+  test("a live pid running something else is a reused pid: the lock is taken over even when recent", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), {
+      isAlive: () => true,
+      cmdline: () => "/usr/bin/vim notes.txt",
+    })
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - 60_000 }))
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("no-changes")
+    expect(readRuns({ file: deps.paths.runs })[1]).toMatchObject({ result: "failed", reason: "interrupted" })
+  })
+
+  test("another schedule's run with the same pid does not count: the name must match", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), {
+      isAlive: () => true,
+      cmdline: () => "praex schedule run nightly-2",
+    })
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - 60_000 }))
+    expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+  })
+
+  test("past the hard limit even a matching command line is taken over (a hung run)", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), {
+      isAlive: () => true,
+      cmdline: () => "praex schedule run nightly",
+    })
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - HUNG_LOCK_MS - 1000 }))
+    expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+  })
+
+  test("a run removes only its own lock: a lock another run took over meanwhile stays", async () => {
+    const repo = makeRepo()
+    let lockFile = ""
+    const { deps, root } = setup(async () => {
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: 777, started: NOW + 1 }))
+      return { code: 0, timedOut: false }
+    })
+    lockFile = path.join(root, "locks", "nightly.lock")
+    await runSchedule(sched(repo), deps)
+    expect(JSON.parse(fs.readFileSync(lockFile, "utf8"))).toEqual({ pid: 777, started: NOW + 1 })
   })
 
   test("quiet skips the notice", async () => {
@@ -500,6 +575,36 @@ describe("runSchedule save step and branches", () => {
     expect(rec.filesChanged).toBe(1)
     expect(git(repo, "rev-list", "--count", `${start}..${rec.branch}`)).toBe("1")
     expect(git(repo, "show", `${rec.branch}:m.txt`)).toBe("on main")
+  })
+
+  test("agent switches to a branch and leaves work uncommitted: the save commit goes on the run branch only", async () => {
+    const repo = makeRepo()
+    // the person's folder is on another branch, so main is free to check out in the worktree
+    git(repo, "switch", "-q", "-c", "side")
+    const mainBefore = git(repo, "rev-parse", "main")
+    const { deps } = setup(async (o) => {
+      git(o.cwd, "switch", "-q", "main")
+      fs.writeFileSync(path.join(o.cwd, "u.txt"), "uncommitted\n")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(git(repo, "rev-parse", "main")).toBe(mainBefore)
+    expect(git(repo, "show", `${rec.branch}:u.txt`)).toBe("uncommitted")
+  })
+
+  test("agent's own new branch with uncommitted work: that branch keeps only the agent's commits", async () => {
+    const repo = makeRepo()
+    const { deps } = setup(async (o) => {
+      git(o.cwd, "switch", "-q", "-c", "agent-topic")
+      fs.writeFileSync(path.join(o.cwd, "t.txt"), "left over\n")
+      return { code: 0, timedOut: false }
+    })
+    const start = git(repo, "rev-parse", "main")
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(git(repo, "rev-parse", "agent-topic")).toBe(start)
+    expect(git(repo, "show", `${rec.branch}:t.txt`)).toBe("left over")
   })
 
   test("the worktree is detached after the run: the result branch can be checked out in the person's folder", async () => {

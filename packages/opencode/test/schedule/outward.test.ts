@@ -107,6 +107,13 @@ const MORE_FORMS = [
   "bun publish",
   "npx npm publish",
   "GH_TOKEN=x  gh   issue   comment 3 -b hi",
+  // a package runner names its command with a version ("npm@10"); git lfs push sends objects to the remote
+  "npx npm@10 publish",
+  "npx -y npm@10.2.0 publish",
+  "bunx npm@latest publish",
+  "pnpx pnpm@9 publish",
+  "git lfs push origin main",
+  "git lfs push --all origin",
 ]
 
 const ALL = [...REVIEW_FORMS, ...PATTERN_FORMS, ...MORE_FORMS]
@@ -126,6 +133,10 @@ const ALLOWED = [
   "bun test",
   "echo git push",
   "cat push.txt",
+  "npx prettier@3 --check .",
+  "npx @scope/tool@1.2.3 publish-docs",
+  "git lfs pull",
+  "git lfs ls-files",
 ]
 
 const build = Permission.merge(

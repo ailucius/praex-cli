@@ -157,9 +157,16 @@ export function addSchedule(
 
 export function removeSchedule(
   name: string,
-  deps: { backend: Backend; file?: string; git: Git; paths?: { worktrees: string; locks: string } },
+  deps: {
+    backend: Backend
+    file?: string
+    git: Git
+    paths?: { worktrees: string; locks: string }
+    /** uninstall: entries with an invalid name are skipped (and dropped from the store) instead of refused */
+    onInvalid?: (message: string) => void
+  },
 ): string[] {
-  const list = loadSchedules(deps.file)
+  const list = loadSchedules(deps.file, { onInvalid: deps.onInvalid })
   const found = list.find((s) => s.name === name)
   if (!found) throw new ScheduleError(`No schedule named ${name}.`)
   const paths = deps.paths ?? { worktrees: SchedulePaths.worktrees(), locks: SchedulePaths.locks() }
@@ -251,7 +258,8 @@ export function removeAllSchedules(
 ) {
   let list: Schedule[]
   try {
-    list = loadSchedules(deps.file)
+    // 10 Dec: a hand-edited entry with a bad name is reported and skipped, the others are still removed.
+    list = loadSchedules(deps.file, { onInvalid: print })
   } catch (err) {
     print(`Could not read the schedules: ${(err as Error).message}`)
     return
@@ -266,7 +274,8 @@ export function removeAllSchedules(
   }
   for (const s of list) {
     try {
-      for (const line of removeSchedule(s.name, { backend, git: deps.git ?? realGit, file: deps.file, paths: deps.paths }))
+      const quiet = () => {}
+      for (const line of removeSchedule(s.name, { backend, git: deps.git ?? realGit, file: deps.file, paths: deps.paths, onInvalid: quiet }))
         if (!line.startsWith("Removed schedule") && !line.startsWith("Result branches")) print(line)
     } catch (err) {
       print(`Could not remove the schedule ${s.name}: ${(err as Error).message}`)
@@ -281,6 +290,19 @@ function isAlive(pid: number) {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM"
   }
+}
+
+// 10 Dec: the command line of a live process, so a schedule lock held by a reused pid is told from a running run.
+// Windows has no cheap way to read it: undefined, and the runner falls back to the lock's age.
+export function cmdline(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
+  try {
+    if (platform === "linux") return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").join(" ").trim()
+    if (platform === "darwin") {
+      const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 5000 })
+      return r.status === 0 ? r.stdout.trim() : undefined
+    }
+  } catch {}
+  return undefined
 }
 
 /** One line, exit 1 for a ScheduleError; anything else is a real bug and propagates. */
@@ -378,6 +400,7 @@ const RunCommand = cmd({
         notify,
         trusted,
         isAlive,
+        cmdline: (pid) => cmdline(pid),
         paths: { runs: SchedulePaths.runs(), locks: SchedulePaths.locks(), worktrees: SchedulePaths.worktrees() },
       })
       for (const line of runsLines([rec])) console.log(line)

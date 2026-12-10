@@ -2177,8 +2177,9 @@ function gitPush(args: Command, ctx: GuardContext, depth: number): string | unde
     return GIT_PUSHES.has(alias.trim().split(/\s+/)[0] ?? "") ? PUSHED : undefined
   }
   const rest = args.slice(i + 1)
-  // "git subtree push", and what "git submodule foreach" runs in each submodule
-  if (sub.text === "subtree" && rest.find((word) => !word.text.startsWith("-"))?.text === "push") return PUSHED
+  // "git subtree push", "git lfs push", and what "git submodule foreach" runs in each submodule
+  if ((sub.text === "subtree" || sub.text === "lfs") && rest.find((word) => !word.text.startsWith("-"))?.text === "push")
+    return PUSHED
   if (sub.text === "submodule") {
     const at = rest.findIndex((word) => word.text === "foreach")
     const script = rest.slice(at + 1).filter((word) => word.text !== "--recursive" && word.text !== "-q" && word.text !== "--quiet")
@@ -2251,7 +2252,12 @@ function checkOutward(command: Command, words: Command, head: string, ctx: Guard
       }
       i += ["-p", "--package", "-c", "--call"].includes(option) ? 2 : 1
     }
-    inner.push(args.slice(i))
+    // 10 Dec: the runner's command may name a version ("npx npm@10 publish"): the program is "npm". A scoped package
+    // ("@scope/tool@1") is not a program the checks know, so it stays as written.
+    const run = args.slice(i)
+    const bare = run[0]?.text.match(/^([^@/\s]+)@[^/\s]*$/)
+    if (bare) run[0] = { ...run[0]!, text: bare[1]! }
+    inner.push(run)
   }
   for (const command of inner) {
     if (!command.length) continue

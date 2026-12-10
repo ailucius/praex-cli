@@ -5,6 +5,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import {
   addSchedule,
+  cmdline,
   listLines,
   pickBin,
   realGit,
@@ -320,6 +321,20 @@ describe("pickBin", () => {
   })
 })
 
+describe("cmdline", () => {
+  test("reads a live process's command line on Linux and macOS, nothing on Windows", () => {
+    const own = cmdline(process.pid)
+    if (process.platform === "linux" || process.platform === "darwin") expect(own).toContain(path.basename(process.execPath))
+    else expect(own).toBeUndefined()
+    expect(cmdline(process.pid, "win32")).toBeUndefined()
+  })
+  test.skipIf(process.platform === "win32")("a process that is gone gives no command line", () => {
+    const p = Bun.spawnSync(["true"])
+    expect(p.exitCode).toBe(0)
+    expect(cmdline(p.pid)).toBeUndefined()
+  })
+})
+
 describe("removeAllSchedules (uninstall)", () => {
   test("goes on after a failure and prints a line for it", () => {
     const file = path.join(tmp, "s.json")
@@ -346,6 +361,24 @@ describe("removeAllSchedules (uninstall)", () => {
     })
     expect(removed).toEqual(["b"])
     expect(out).toEqual(["Could not remove the schedule a: denied"])
+  })
+
+  test("one hand-edited bad name does not stop the others from being removed", () => {
+    const file = path.join(tmp, "s.json")
+    const good = { name: "good", prompt: "p", at: "daily 10:00", dir: tmp, branch: "main", quiet: false, bin: "/b", path: "", created: 1 }
+    fs.writeFileSync(file, JSON.stringify({ version: 1, schedules: [{ ...good, name: "Bad Name" }, good] }))
+    const { backend, calls } = fakeBackend()
+    const out: string[] = []
+    removeAllSchedules((l) => out.push(l), {
+      backend: () => backend,
+      git: () => ({ code: 0, stdout: "" }),
+      file,
+      paths: { worktrees: path.join(tmp, "wt"), locks: path.join(tmp, "locks") },
+    })
+    expect(calls.remove).toEqual(["good"])
+    expect(out).toHaveLength(1)
+    expect(out[0]).toContain('invalid name ("Bad Name")')
+    expect(loadSchedules(file, { onInvalid: () => {} }).map((s) => s.name)).toEqual([])
   })
 })
 

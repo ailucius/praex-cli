@@ -23,13 +23,27 @@ export type RunDeps = {
   notify(title: string, body: string): void
   trusted(dir: string): boolean
   isAlive(pid: number): boolean
+  /** The command line of a live process, or undefined where it cannot be read (Windows). */
+  cmdline?(pid: number): string | undefined
   paths: { runs: string; locks: string; worktrees: string }
 }
 
 export const TIME_LIMIT_MS = 60 * 60 * 1000
 
-// 10 Dec: a lock older than this is stale even when its pid is alive (the pid may have been reused).
+// 10 Dec: where a process's command line cannot be read, a lock older than this is stale even when its pid is alive
+// (the pid may have been reused). Where it can, the command line decides instead: the run's own timer does not count
+// while the machine sleeps, so a live run can pass this age.
 export const STALE_LOCK_MS = TIME_LIMIT_MS + 10 * 60 * 1000
+// A run still going after this long is hung: its lock is taken over whatever its command line says.
+export const HUNG_LOCK_MS = 24 * 60 * 60 * 1000
+
+/** Whether a command line is `... schedule run <name>`, the process that holds a schedule's lock. */
+export function isScheduleRun(cmd: string, name: string) {
+  const words = cmd.trim().split(/\s+/)
+  for (let i = 0; i + 2 < words.length; i++)
+    if (words[i] === "schedule" && words[i + 1] === "run" && words[i + 2] === name) return true
+  return false
+}
 
 // Reasons: history keeps up to REASON_MAX characters, the desktop notice up to NOTICE_REASON_MAX.
 export const REASON_MAX = 1000
@@ -274,9 +288,18 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     }
     if (held) {
       const since = typeof held.started === "number" ? held.started : undefined
-      // 10 Dec: an old lock is stale even with a live pid (pids are reused); a live, recent one means a run is going.
-      const stale = since !== undefined && started - since > STALE_LOCK_MS
-      if (!stale && typeof held.pid === "number" && deps.isAlive(held.pid)) {
+      const age = since === undefined ? undefined : started - since
+      let going = false
+      if (typeof held.pid === "number" && deps.isAlive(held.pid)) {
+        // 10 Dec: a live pid is our run only if its command line says so (pids are reused). Without a command line
+        // (Windows) an old lock is stale; a live, recent one means a run is going.
+        const cmd = deps.cmdline?.(held.pid)
+        going =
+          cmd === undefined
+            ? !(age !== undefined && age > STALE_LOCK_MS)
+            : isScheduleRun(cmd, s.name) && !(age !== undefined && age > HUNG_LOCK_MS)
+      }
+      if (going) {
         rec.result = "skipped"
         rec.reason = "previous run still going"
         return finish()
@@ -386,6 +409,14 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
 
     // Keep the work whatever the outcome: failed and timed out runs commit too.
     try {
+      // 10 Dec: the save commit belongs on the run branch only. If the agent switched to another branch (its own, or
+      // one of the person's that is free to check out here), detach first: the uncommitted work stays as it is and
+      // that branch keeps only what the agent itself committed.
+      const on = git(wt, ["symbolic-ref", "-q", "HEAD"])
+      if (on.ok && on.out !== `refs/heads/${runBranch}`) {
+        const off = git(wt, ["checkout", "-q", "--detach"])
+        if (!off.ok) throw new Fail(`${firstLine(off.err)} (the work is left in ${wt})`)
+      }
       // 10 Dec: a failed add (a stale index.lock, an unreadable file) fails the run and leaves the work as it is.
       const add = git(wt, ["add", "-A"])
       if (!add.ok) throw new Fail(`${firstLine(add.err)} (the work is left in ${wt})`)
@@ -439,6 +470,12 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     rec.reason = firstLine(String((err as Error)?.message ?? err))
     return finish()
   } finally {
-    if (tookLock) fs.rmSync(lock, { force: true })
+    // 10 Dec: only our own lock: a run that took the lock over meanwhile keeps its lock.
+    if (tookLock) {
+      try {
+        const held = JSON.parse(fs.readFileSync(lock, "utf8"))
+        if (held?.pid === process.pid && held?.started === started) fs.rmSync(lock, { force: true })
+      } catch {}
+    }
   }
 }
