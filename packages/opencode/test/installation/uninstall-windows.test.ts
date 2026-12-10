@@ -3,7 +3,6 @@ import {
   defaultBinDir,
   expandWindowsVars,
   isDefaultBinDir,
-  parseRegQueryPath,
   pathEntryMatches,
   readUserPathRaw,
   removeFromUserPath,
@@ -84,24 +83,14 @@ describe("printed commands", () => {
   })
 })
 
-describe("reg query output", () => {
-  test("reads the raw value, also with spaces and an empty one", () => {
-    const out = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    C:\\a b;%LOCALAPPDATA%\\Praex\\bin\r\n\r\n"
-    expect(parseRegQueryPath(out)).toBe("C:\\a b;%LOCALAPPDATA%\\Praex\\bin")
-    expect(parseRegQueryPath("    Path    REG_SZ    \r\n")).toBe("")
-    expect(parseRegQueryPath("    Other    REG_SZ    x\r\n")).toBeUndefined()
-    expect(parseRegQueryPath("    Other    REG_SZ    x\r\n", "other")).toBe("x")
-  })
-})
-
 // The real registry, on a throwaway user variable (never Path); removed at the end.
 const NAME = `PRAEX_UNINSTALL_TEST_${process.pid}`
 const winTest = process.platform === "win32" ? test : test.skip
 
-async function psRun(script: string) {
+async function psRun(script: string, extra: Record<string, string> = {}) {
   const out = await Process.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], {
     nothrow: true,
-    env: { TEST_NAME: NAME },
+    env: { TEST_NAME: NAME, ...extra },
   })
   if (out.code !== 0) throw new Error(out.stderr.toString() + out.stdout.toString())
   return out.stdout.toString().trim()
@@ -139,6 +128,23 @@ describe("registry round trip (Windows)", () => {
     // a second run finds nothing to remove and leaves the value alone
     await removeFromUserPath(real, NAME)
     expect(await readUserPathRaw(NAME)).toBe(after)
+  })
+
+  winTest("detects and removes a non-ASCII folder, keeping the other entries unexpanded", async () => {
+    const folder = "C:\\Users\\Jerkovi\u0107\\AppData\\Local\\Praex\\bin"
+    const before = `%LOCALAPPDATA%\\Other\\bin;${folder};C:\\Go\\bin`
+    await psRun(
+      "$k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment');" +
+        "try{$k.SetValue($env:TEST_NAME,$env:TEST_VALUE,[Microsoft.Win32.RegistryValueKind]::ExpandString)}finally{$k.Close()}",
+      { TEST_VALUE: before },
+    )
+
+    const raw = await readUserPathRaw(NAME)
+    expect(raw).toBe(before)
+    expect(userPathHasEntry(raw!, folder)).toBe(true)
+
+    await removeFromUserPath(folder, NAME)
+    expect(await readUserPathRaw(NAME)).toBe("%LOCALAPPDATA%\\Other\\bin;C:\\Go\\bin")
   })
 
   winTest("reports a failure when the folder is missing", async () => {

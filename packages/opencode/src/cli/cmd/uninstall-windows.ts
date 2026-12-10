@@ -58,20 +58,24 @@ export function windowsFinishCommands(exe: string, dir: string, env: Record<stri
   return lines
 }
 
-/** Reads the raw Path value from `reg query HKCU\Environment /v Path` output; REG_EXPAND_SZ values are not expanded there. */
-export function parseRegQueryPath(output: string, valueName: string = REG_VALUE) {
-  for (const line of output.split(/\r?\n/)) {
-    const m = /^\s+(\S+)\s+REG_(?:EXPAND_)?SZ(?:\s+(.*))?$/i.exec(line)
-    if (m && m[1].toLowerCase() === valueName.toLowerCase()) return (m[2] ?? "").trim()
-  }
-  return undefined
-}
+// Reads the raw (unexpanded) value in a powershell.exe child and writes it as UTF-8 without a BOM:
+// reg.exe prints in the console's OEM code page, which mangles a non-ASCII profile folder.
+export const READ_PATH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$name = [string]$env:PRAEX_UNINSTALL_VALUE; if (-not $name) { $name = 'Path' }",
+  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+  "$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')",
+  "try { [Console]::Out.Write([string]$key.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)) } finally { $key.Close() }",
+].join("\n")
 
-/** The user PATH, raw. undefined when there is none or it cannot be read. */
+/** The user PATH, raw. undefined when it cannot be read. */
 export async function readUserPathRaw(valueName: string = REG_VALUE) {
-  const out = await Process.run(["reg.exe", "query", "HKCU\\Environment", "/v", valueName], { nothrow: true })
+  const out = await Process.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", READ_PATH_SCRIPT], {
+    nothrow: true,
+    env: { PRAEX_UNINSTALL_VALUE: valueName },
+  })
   if (out.code !== 0) return undefined
-  return parseRegQueryPath(out.stdout.toString("utf8"), valueName)
+  return out.stdout.toString("utf8").replace(/^\uFEFF/, "")
 }
 
 // Mirrors Add-UserPath in packaging/windows/install.ps1: raw read, ExpandString write, then the
