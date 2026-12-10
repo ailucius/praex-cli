@@ -8,6 +8,12 @@ import path from "path"
 import os from "os"
 import { Filesystem } from "@/util/filesystem"
 import { Process } from "@/util/process"
+import {
+  readUserPathRaw,
+  removeFromUserPath,
+  userPathHasEntry,
+  windowsFinishCommands,
+} from "./uninstall-windows"
 
 interface UninstallArgs {
   keepConfig: boolean
@@ -19,6 +25,7 @@ interface UninstallArgs {
 interface RemovalTargets {
   directories: Array<{ path: string; label: string; keep: boolean }>
   shellConfig: string | null
+  userPathDir: string | null
   binary: string | null
 }
 
@@ -95,10 +102,12 @@ async function collectRemovalTargets(args: UninstallArgs, method: Installation.M
     { path: Global.Path.state, label: "State", keep: false },
   ]
 
-  const shellConfig = method === "curl" ? await getShellConfigFile() : null
+  const win = process.platform === "win32"
+  const shellConfig = method === "curl" && !win ? await getShellConfigFile() : null
   const binary = method === "curl" ? process.execPath : null
+  const userPathDir = method === "curl" && win && binary ? await findUserPathEntry(path.dirname(binary)) : null
 
-  return { directories, shellConfig, binary }
+  return { directories, shellConfig, userPathDir, binary }
 }
 
 async function showRemovalSummary(targets: RemovalTargets, method: Installation.Method) {
@@ -125,6 +134,10 @@ async function showRemovalSummary(targets: RemovalTargets, method: Installation.
 
   if (targets.shellConfig) {
     prompts.log.info(`  ✓ Shell PATH in ${shortenPath(targets.shellConfig)}`)
+  }
+
+  if (targets.userPathDir) {
+    prompts.log.info(`  ✓ User PATH entry ${targets.userPathDir}`)
   }
 
   if (method !== "curl" && method !== "unknown") {
@@ -178,6 +191,20 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
     }
   }
 
+  if (targets.userPathDir) {
+    spinner.start("Removing Praex from the user PATH...")
+    const err = await removeFromUserPath(targets.userPathDir).then(
+      () => undefined,
+      (e) => e as Error,
+    )
+    if (err) {
+      spinner.stop("Failed to update the user PATH", 1)
+      errors.push(`User PATH: ${err.message}`)
+    } else {
+      spinner.stop("Removed Praex from the user PATH")
+    }
+  }
+
   if (method !== "curl" && method !== "unknown") {
     const cmds: Record<string, string[]> = {
       npm: ["npm", "uninstall", "-g", "opencode-ai"],
@@ -212,11 +239,17 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
   if (method === "curl" && targets.binary) {
     UI.empty()
     prompts.log.message("To finish removing the binary, run:")
-    prompts.log.info(`  rm "${targets.binary}"`)
+    if (process.platform === "win32") {
+      for (const line of windowsFinishCommands(targets.binary, path.dirname(targets.binary))) {
+        prompts.log.info(`  ${line}`)
+      }
+    } else {
+      prompts.log.info(`  rm "${targets.binary}"`)
 
-    const binDir = path.dirname(targets.binary)
-    if (binDir.includes(".opencode")) {
-      prompts.log.info(`  rmdir "${binDir}" 2>/dev/null`)
+      const binDir = path.dirname(targets.binary)
+      if (binDir.includes(".opencode")) {
+        prompts.log.info(`  rmdir "${binDir}" 2>/dev/null`)
+      }
     }
   }
 
@@ -230,6 +263,11 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
 
   UI.empty()
   prompts.log.success("Thank you for using Praex.")
+}
+
+async function findUserPathEntry(dir: string): Promise<string | null> {
+  const raw = await readUserPathRaw().catch(() => undefined)
+  return raw !== undefined && userPathHasEntry(raw, dir) ? dir : null
 }
 
 async function getShellConfigFile(): Promise<string | null> {
