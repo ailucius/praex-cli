@@ -10,7 +10,8 @@ export function notify(title: string, body: string, opts: { platform?: NodeJS.Pl
   const exec = opts.exec ?? realExec
   try {
     if (platform === "linux") {
-      exec("notify-send", [title, body])
+      // 10 Dec: "--" so a body that starts with "-" is not read as an option.
+      exec("notify-send", ["--", title, body])
     } else if (platform === "darwin") {
       exec("osascript", ["-e", `display notification "${applescript(body)}" with title "${applescript(title)}"`])
     } else if (platform === "win32") {

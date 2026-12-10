@@ -10,7 +10,10 @@ describe("notify", () => {
   test("linux uses notify-send", () => {
     const r = rec()
     notify("Praex: x", "Done: ok", { platform: "linux", exec: r.exec })
-    expect(r.calls).toEqual([{ cmd: "notify-send", args: ["Praex: x", "Done: ok"] }])
+    expect(r.calls).toEqual([{ cmd: "notify-send", args: ["--", "Praex: x", "Done: ok"] }])
+    const d = rec()
+    notify("Praex: x", "- Fixed X", { platform: "linux", exec: d.exec })
+    expect(d.calls[0].args).toEqual(["--", "Praex: x", "- Fixed X"])
   })
 
   test("darwin uses osascript with AppleScript escaping", () => {

@@ -219,8 +219,20 @@ describe("win32", () => {
     expect(t.calls).toEqual(["schtasks /Delete /F /TN \\Praex\\nightly"])
     const gone = setup(() => ({ code: 1, stderr: "ERROR: The system cannot find the file specified." }))
     expect(() => gone.b.remove("nightly")).not.toThrow()
-    const bad = setup(() => ({ code: 1, stderr: "ERROR: Access is denied." }))
-    expect(() => bad.b.remove("nightly")).toThrow("ERROR: Access is denied.")
+    // localized text: judged by the Query exit code
+    const de = (queryCode: number) =>
+      setup((_c, a) =>
+        a[0] === "/Delete"
+          ? { code: 1, stderr: "FEHLER: Das System kann die angegebene Datei nicht finden.\nmehr" }
+          : a[0] === "/Query"
+            ? { code: queryCode, stderr: "x" }
+            : undefined,
+      )
+    const goneDe = de(1)
+    expect(() => goneDe.b.remove("nightly")).not.toThrow()
+    expect(goneDe.calls).toEqual(["schtasks /Delete /F /TN \\Praex\\nightly", "schtasks /Query /TN \\Praex\\nightly"])
+    const stillThere = de(0)
+    expect(() => stillThere.b.remove("nightly")).toThrow("FEHLER: Das System kann die angegebene Datei nicht finden.")
   })
 })
 

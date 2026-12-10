@@ -115,7 +115,10 @@ function windows(o: Opts): Backend {
     },
     remove(name) {
       const r = o.exec("schtasks", ["/Delete", "/F", "/TN", taskName(name)])
-      if (r.code !== 0 && !missing(r.stderr + r.stdout)) throw new ScheduleError(firstLine(r.stderr) || firstLine(r.stdout))
+      if (r.code === 0 || missing(r.stderr + r.stdout)) return
+      // 10 Dec: the message is localized, so a failed delete is judged by a Query: no task left means success.
+      if (o.exec("schtasks", ["/Query", "/TN", taskName(name)]).code !== 0) return
+      throw new ScheduleError(firstLine(r.stderr) || firstLine(r.stdout))
     },
     exists: (name) => o.exec("schtasks", ["/Query", "/TN", taskName(name)]).code === 0,
     hint: () => undefined,
