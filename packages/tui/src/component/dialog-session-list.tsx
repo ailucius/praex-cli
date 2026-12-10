@@ -4,7 +4,6 @@ import { useRoute } from "../context/route"
 import { useSync } from "../context/sync"
 import { createMemo, createResource, createSignal, onMount } from "solid-js"
 import path from "path"
-import { Locale } from "../util/locale"
 import { useProject } from "../context/project"
 import { useTheme } from "../context/theme"
 import { useSDK } from "../context/sdk"
@@ -17,7 +16,7 @@ import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
 import { DialogSessionDeleteFailed } from "./dialog-session-delete-failed"
 import { useCommandShortcut } from "../keymap"
-import { scheduleLabel, sessionBoard, type BoardRow } from "../util/session-board"
+import { boardFooter, sessionBoard, type BoardRow } from "../util/session-board"
 
 export function DialogSessionList() {
   const dialog = useDialog()
@@ -192,9 +191,8 @@ export function DialogSessionList() {
           ? x.directory.slice(0, -x.path.length).replace(/\/$/, "")
           : undefined
         : x.directory
-      const folder =
-        directory && directory !== project.data.project.mainDir ? Locale.truncate(path.basename(directory), 20) : ""
-      const footer = scheduleLabel(x) ?? folder
+      const folder = directory && directory !== project.data.project.mainDir ? path.basename(directory) : ""
+      const footer = boardFooter(x, folder)
 
       const isDeleting = toDelete() === x.id
       const slot = slotByID.get(x.id)

@@ -6,6 +6,8 @@
 // where you answer it. Live state only exists for sessions this process runs; sessions other
 // terminals run show in their day group.
 
+import { Locale } from "./locale"
+
 export type BoardSession = {
   id: string
   title: string
@@ -57,6 +59,9 @@ export const BOARD_GROUP = {
 export const DONE_WINDOW_MS = 12 * 60 * 60 * 1000
 
 const MAX_ASK = 60
+
+// Same width as the folder name had, so the footer column keeps its size.
+export const FOOTER_WIDTH = 20
 
 const SCHEDULE_PREFIX = "schedule:"
 
@@ -232,4 +237,9 @@ export function pruneSeen(seen: Readonly<Record<string, number>>, limit = 500) {
       .toSorted((a, b) => b[1] - a[1])
       .slice(0, limit),
   )
+}
+
+// 10 Dec: footer text of a row: the schedule label when there is one, else the folder name, both clipped to FOOTER_WIDTH.
+export function boardFooter(s: Pick<BoardSession, "metadata">, folder: string): string {
+  return Locale.truncate(scheduleLabel(s) ?? folder, FOOTER_WIDTH)
 }

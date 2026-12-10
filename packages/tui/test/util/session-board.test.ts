@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   BOARD_GROUP,
+  boardFooter,
   DONE_WINDOW_MS,
   describePermission,
   describeQuestion,
@@ -220,5 +221,18 @@ describe("scheduled sessions", () => {
     expect(scheduleLabel({ metadata: { source: 5 } })).toBeUndefined()
     expect(scheduleLabel({ metadata: { source: "schedule:" } })).toBeUndefined()
     expect(scheduleLabel({})).toBeUndefined()
+  })
+})
+
+describe("board footer", () => {
+  test("clips a long schedule label and a long folder name to 20 characters", () => {
+    const long = { metadata: { source: "schedule:" + "a".repeat(32) } }
+    expect(boardFooter(long, "x").length).toBe(20)
+    expect(boardFooter({}, "b".repeat(40)).length).toBe(20)
+  })
+  test("short label wins over the folder; no label shows the folder as before", () => {
+    expect(boardFooter({ metadata: { source: "schedule:nightly" } }, "repo")).toBe("scheduled \u00b7 nightly")
+    expect(boardFooter({}, "repo")).toBe("repo")
+    expect(boardFooter({}, "")).toBe("")
   })
 })
