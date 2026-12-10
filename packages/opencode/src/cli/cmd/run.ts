@@ -26,6 +26,7 @@ import { INTERACTIVE_INPUT_ERROR, resolveInteractiveStdin } from "./run/runtime.
 import { StartupWatch } from "./run/startup-watch"
 import { isSignedOutMessage } from "@/plugin/praex-cloud"
 import { headlessRules, isPermissionDenial, scheduleSource, scheduledSession } from "@/schedule/rules"
+import { sessionFamily } from "./run/family"
 
 // What the model is told when a call needs approval in a run nobody is watching.
 const HEADLESS_REFUSAL =
@@ -723,9 +724,12 @@ export const RunCommand = effectCmd({
           // BACKGROUND_GRACE_MS (a cancelled subagent sends nothing back), the run exits.
           const pending = new Set<string>()
           let idleAt: number | undefined
+          // 10 Dec: this session and the subagent sessions under it; their asks are answered below too
+          const family = sessionFamily(sessionID)
 
           for await (const event of events.stream) {
             if (idleAt !== undefined && pending.size === 0 && Date.now() - idleAt > BACKGROUND_GRACE_MS) break
+            family.observe(event)
 
             if (event.type === "message.part.updated") {
               const part = event.properties.part
@@ -769,18 +773,21 @@ export const RunCommand = effectCmd({
 
             if (event.type === "message.part.updated") {
               const part = event.properties.part
+              // 10 Dec: a deny rule never asks, so a refused call (an outward command) shows up here, not at
+              // permission.asked. One in a subagent counts too; the rest of a subagent's output is not shown.
+              if (
+                family.has(part.sessionID) &&
+                part.type === "tool" &&
+                part.state.status === "error" &&
+                (part.state.metadata?.denied === true || isPermissionDenial(part.state.error))
+              ) {
+                const input = part.state.input as Record<string, unknown>
+                const target = typeof input.command === "string" ? input.command : typeof input.filePath === "string" ? input.filePath : "*"
+                emit("permission.refused", { permission: part.tool, patterns: [target], kind: "denied" })
+              }
               if (part.sessionID !== sessionID) continue
 
               if (part.type === "tool" && (part.state.status === "completed" || part.state.status === "error")) {
-                if (
-                  part.state.status === "error" &&
-                  (part.state.metadata?.denied === true || isPermissionDenial(part.state.error))
-                ) {
-                  // 10 Dec: a deny rule never asks, so a refused outward call shows up here, not at permission.asked
-                  const input = part.state.input as Record<string, unknown>
-                  const target = typeof input.command === "string" ? input.command : typeof input.filePath === "string" ? input.filePath : "*"
-                  emit("permission.refused", { permission: part.tool, patterns: [target], kind: "denied" })
-                }
                 if (emit("tool_use", { part })) continue
                 if (part.state.status === "completed") {
                   await tool(part)
@@ -880,7 +887,7 @@ export const RunCommand = effectCmd({
 
             if (event.type === "permission.asked") {
               const permission = event.properties
-              if (permission.sessionID !== sessionID) continue
+              if (!family.has(permission.sessionID)) continue
 
               if (args["dangerously-skip-permissions"]) {
                 await client.permission.reply({
