@@ -290,10 +290,12 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       const since = typeof held.started === "number" ? held.started : undefined
       const age = since === undefined ? undefined : started - since
       let going = false
-      if (typeof held.pid === "number" && deps.isAlive(held.pid)) {
+      // Our own pid or our parent's (an npm shim) in the lock is a reused pid: the run that wrote it is gone.
+      const pid = typeof held.pid === "number" && held.pid !== process.pid && held.pid !== process.ppid ? held.pid : undefined
+      if (pid !== undefined && deps.isAlive(pid)) {
         // 10 Dec: a live pid is our run only if its command line says so (pids are reused). Without a command line
         // (Windows) an old lock is stale; a live, recent one means a run is going.
-        const cmd = deps.cmdline?.(held.pid)
+        const cmd = deps.cmdline?.(pid)
         going =
           cmd === undefined
             ? !(age !== undefined && age > STALE_LOCK_MS)
@@ -412,9 +414,11 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       // 10 Dec: the save commit belongs on the run branch only. If the agent switched to another branch (its own, or
       // one of the person's that is free to check out here), detach first: the uncommitted work stays as it is and
       // that branch keeps only what the agent itself committed.
+      // update-ref, not checkout: it detaches with an unmerged index too and runs no checkout hooks. An unborn branch
+      // (orphan) has no commit to detach at: the save commit starts it, and that branch is the agent's own.
       const on = git(wt, ["symbolic-ref", "-q", "HEAD"])
-      if (on.ok && on.out !== `refs/heads/${runBranch}`) {
-        const off = git(wt, ["checkout", "-q", "--detach"])
+      if (on.ok && on.out !== `refs/heads/${runBranch}` && git(wt, ["rev-parse", "-q", "--verify", "HEAD"]).ok) {
+        const off = git(wt, ["update-ref", "--no-deref", "HEAD", "HEAD"])
         if (!off.ok) throw new Fail(`${firstLine(off.err)} (the work is left in ${wt})`)
       }
       // 10 Dec: a failed add (a stale index.lock, an unreadable file) fails the run and leaves the work as it is.
@@ -436,7 +440,7 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
         if (!moved.ok) throw new Fail(firstLine(moved.err))
       }
       // Detached, so the person can switch to the result branch in their own folder (and it can be deleted).
-      const detach = git(wt, ["checkout", "-q", "--detach"])
+      const detach = git(wt, ["update-ref", "--no-deref", "HEAD", "HEAD"])
       if (!detach.ok) throw new Fail(firstLine(detach.err))
       const count = git(wt, ["rev-list", "--count", `${startSha}..${runBranch}`])
       if (!count.ok || !/^\d+$/.test(count.out)) throw new Fail(firstLine(count.err))

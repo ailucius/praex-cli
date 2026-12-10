@@ -2152,6 +2152,8 @@ const GH_WRITES: Record<string, readonly string[]> = {
 // gh options that take the next word as their value
 const GH_VALUES = new Set(["-R", "--repo", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header"])
 const PUBLISHERS = new Set(["npm", "pnpm", "yarn", "bun"])
+// git commands whose own "push" subcommand sends to a remote
+const PUSHING_GROUPS = new Set(["subtree", "lfs"])
 // package runners: what follows their options is a command of its own ("npx npm publish")
 const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "corepack"])
 
@@ -2174,12 +2176,13 @@ function gitPush(args: Command, ctx: GuardContext, depth: number): string | unde
   const alias = aliases.get(sub.text)
   if (alias !== undefined) {
     if (alias.startsWith("!")) return checkShellCommand(alias.slice(1), ctx, depth + 1)
-    return GIT_PUSHES.has(alias.trim().split(/\s+/)[0] ?? "") ? PUSHED : undefined
+    const [first, ...more] = alias.trim().split(/\s+/)
+    return GIT_PUSHES.has(first ?? "") || (PUSHING_GROUPS.has(first ?? "") && more.includes("push")) ? PUSHED : undefined
   }
   const rest = args.slice(i + 1)
-  // "git subtree push", "git lfs push", and what "git submodule foreach" runs in each submodule
-  if ((sub.text === "subtree" || sub.text === "lfs") && rest.find((word) => !word.text.startsWith("-"))?.text === "push")
-    return PUSHED
+  // "git subtree push", "git subtree -P lib push", "git lfs push", and what "git submodule foreach" runs in each
+  // submodule. Any "push" word counts, also one an option takes as its value: over-cautious, never too loose.
+  if (PUSHING_GROUPS.has(sub.text) && rest.some((word) => word.text === "push")) return PUSHED
   if (sub.text === "submodule") {
     const at = rest.findIndex((word) => word.text === "foreach")
     const script = rest.slice(at + 1).filter((word) => word.text !== "--recursive" && word.text !== "-q" && word.text !== "--quiet")
@@ -2231,6 +2234,8 @@ function checkOutward(command: Command, words: Command, head: string, ctx: Guard
   }
   // git's own programs, from its exec path ("/usr/lib/git-core/git-push")
   if (/^git-(push|send-pack|http-push)$/.test(head)) return PUSHED
+  // the standalone git-lfs program ("git-lfs push origin main")
+  if (head === "git-lfs" && args.some((word) => word.text === "push")) return PUSHED
   if (head === "gh") {
     const reason = ghWrite(args)
     if (reason) return reason

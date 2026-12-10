@@ -114,6 +114,9 @@ const MORE_FORMS = [
   "pnpx pnpm@9 publish",
   "git lfs push origin main",
   "git lfs push --all origin",
+  "git-lfs push origin main",
+  "git -c alias.up='lfs push' up origin",
+  "git subtree -P lib push origin main",
 ]
 
 const ALL = [...REVIEW_FORMS, ...PATTERN_FORMS, ...MORE_FORMS]
@@ -137,6 +140,8 @@ const ALLOWED = [
   "npx @scope/tool@1.2.3 publish-docs",
   "git lfs pull",
   "git lfs ls-files",
+  "git-lfs pull",
+  "git subtree -P lib split -b lib-only",
 ]
 
 const build = Permission.merge(

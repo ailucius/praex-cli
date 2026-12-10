@@ -265,7 +265,7 @@ describe("runSchedule", () => {
     const repo = makeRepo()
     const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), { isAlive: () => true })
     fs.mkdirSync(path.join(root, "locks"), { recursive: true })
-    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: process.pid, started: NOW - STALE_LOCK_MS + 1000 }))
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - STALE_LOCK_MS + 1000 }))
     const rec = await runSchedule(sched(repo), deps)
     expect(rec.result).toBe("skipped")
     expect(readRuns({ file: deps.paths.runs })).toHaveLength(1)
@@ -321,6 +321,19 @@ describe("runSchedule", () => {
     fs.mkdirSync(path.join(root, "locks"), { recursive: true })
     fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: 4242, started: NOW - HUNG_LOCK_MS - 1000 }))
     expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+  })
+
+  test("a lock holding our own pid or our parent's is a reused pid: taken over", async () => {
+    for (const pid of [process.pid, process.ppid]) {
+      const repo = makeRepo()
+      const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), {
+        isAlive: () => true,
+        cmdline: () => "praex schedule run nightly",
+      })
+      fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+      fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid, started: NOW - 60_000 }))
+      expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+    }
   })
 
   test("a run removes only its own lock: a lock another run took over meanwhile stays", async () => {
@@ -605,6 +618,36 @@ describe("runSchedule save step and branches", () => {
     expect(rec.result).toBe("ok")
     expect(git(repo, "rev-parse", "agent-topic")).toBe(start)
     expect(git(repo, "show", `${rec.branch}:t.txt`)).toBe("left over")
+  })
+
+  test("agent leaves a conflicted merge on its own branch: the work is still saved, on the run branch only", async () => {
+    const repo = makeRepo()
+    const { deps } = setup(async (o) => {
+      const run = git(o.cwd, "branch", "--show-current")
+      fs.writeFileSync(path.join(o.cwd, "a.txt"), "run side\n")
+      git(o.cwd, "commit", "-qam", "run side")
+      git(o.cwd, "switch", "-q", "-c", "topic", "HEAD~1")
+      fs.writeFileSync(path.join(o.cwd, "a.txt"), "topic side\n")
+      git(o.cwd, "commit", "-qam", "topic side")
+      expect(Bun.spawnSync(["git", "merge", run], { cwd: o.cwd }).exitCode).not.toBe(0)
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect([rec.result, rec.reason]).toEqual(["ok", undefined])
+    expect(git(repo, "log", "-1", "--format=%s", "topic")).toBe("topic side")
+    expect(git(repo, "show", `${rec.branch}:a.txt`)).toContain("<<<<<<<")
+  })
+
+  test("agent leaves an orphan branch with work: saved, not a failed run", async () => {
+    const repo = makeRepo()
+    const { deps } = setup(async (o) => {
+      git(o.cwd, "switch", "-q", "--orphan", "fresh")
+      fs.writeFileSync(path.join(o.cwd, "o.txt"), "orphan\n")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect([rec.result, rec.reason]).toEqual(["ok", undefined])
+    expect(git(repo, "show", `${rec.branch}:o.txt`)).toBe("orphan")
   })
 
   test("the worktree is detached after the run: the result branch can be checked out in the person's folder", async () => {

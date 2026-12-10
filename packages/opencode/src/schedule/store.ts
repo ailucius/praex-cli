@@ -107,6 +107,14 @@ export function loadSchedules(
   return valid
 }
 
+/** Removes the entries named `name` and keeps every other entry as written, also one with an invalid name. */
+export function dropSchedule(name: string, file: string = SchedulePaths.schedules()): void {
+  const data = JSON.parse(fs.readFileSync(file, "utf8")) as { schedules?: unknown }
+  const list = Array.isArray(data?.schedules) ? data.schedules : []
+  const kept = list.filter((entry) => !(entry && typeof entry === "object" && (entry as { name?: unknown }).name === name))
+  writeAtomic(file, JSON.stringify({ version: 1, schedules: kept }, null, 2) + "\n")
+}
+
 export function saveSchedules(list: Schedule[], file: string = SchedulePaths.schedules()): void {
   writeAtomic(file, JSON.stringify({ version: 1, schedules: list }, null, 2) + "\n")
 }

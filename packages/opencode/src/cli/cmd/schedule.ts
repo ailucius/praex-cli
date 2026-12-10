@@ -6,6 +6,7 @@ import type { Argv } from "yargs"
 import { cmd } from "./cmd"
 import { describeWhen, nextRun, parseWhen, ScheduleError } from "../../schedule/grammar"
 import {
+  dropSchedule,
   loadSchedules,
   NAME_RE,
   readRuns,
@@ -187,7 +188,8 @@ export function removeSchedule(
   }
   fs.rmSync(path.join(paths.locks, `${name}.lock`), { force: true })
 
-  saveSchedules(list.filter((s) => s.name !== name), deps.file)
+  // 10 Dec: only this entry goes; an entry uninstall skipped for its invalid name stays in the file as written.
+  dropSchedule(name, deps.file)
   lines.unshift(`Removed schedule ${name}.`)
   lines.push("Result branches and run history are kept.")
   return lines

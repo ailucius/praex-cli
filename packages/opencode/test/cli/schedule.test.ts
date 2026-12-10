@@ -14,6 +14,7 @@ import {
   runsLines,
 } from "../../src/cli/cmd/schedule"
 import { ScheduleError } from "../../src/schedule/grammar"
+import { isScheduleRun } from "../../src/schedule/runner"
 import { loadSchedules, saveSchedules, type RunRecord, type Schedule } from "../../src/schedule/store"
 import type { Backend } from "../../src/schedule/backend"
 
@@ -322,10 +323,21 @@ describe("pickBin", () => {
 })
 
 describe("cmdline", () => {
-  test("reads a live process's command line on Linux and macOS, nothing on Windows", () => {
-    const own = cmdline(process.pid)
-    if (process.platform === "linux" || process.platform === "darwin") expect(own).toContain(path.basename(process.execPath))
-    else expect(own).toBeUndefined()
+  test.skipIf(process.platform === "win32")("a live `schedule run <name>` process is recognized from its real command line", async () => {
+    const child = Bun.spawn([process.execPath, "-e", "await Bun.sleep(5000)", "schedule", "run", "probe"], { stdout: "ignore", stderr: "ignore" })
+    try {
+      let line: string | undefined
+      for (let i = 0; i < 50 && !line?.includes("probe"); i++) {
+        await Bun.sleep(100)
+        line = cmdline(child.pid)
+      }
+      expect(isScheduleRun(line ?? "", "probe")).toBe(true)
+      expect(isScheduleRun(line ?? "", "other")).toBe(false)
+    } finally {
+      child.kill()
+    }
+  })
+  test("Windows gives no command line (the runner keeps the age rule there)", () => {
     expect(cmdline(process.pid, "win32")).toBeUndefined()
   })
   test.skipIf(process.platform === "win32")("a process that is gone gives no command line", () => {
@@ -378,7 +390,8 @@ describe("removeAllSchedules (uninstall)", () => {
     expect(calls.remove).toEqual(["good"])
     expect(out).toHaveLength(1)
     expect(out[0]).toContain('invalid name ("Bad Name")')
-    expect(loadSchedules(file, { onInvalid: () => {} }).map((s) => s.name)).toEqual([])
+    // the bad entry stays in the file as written: nothing was removed for it
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).schedules.map((s: { name: string }) => s.name)).toEqual(["Bad Name"])
   })
 })
 
