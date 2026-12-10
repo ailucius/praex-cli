@@ -291,6 +291,36 @@ describe("runSchedule", () => {
     expect(seen!.args.slice(0, 3)).toEqual(["run", "--dir", seen!.cwd])
   })
 
+  test("a throwing dependency still leaves a history line and a notice", async () => {
+    const repo = makeRepo()
+    const { deps, notices, root } = setup(async () => ({ code: 0, timedOut: false }), {
+      trusted: () => {
+        throw new Error("trust store broke\nsecond line")
+      },
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("failed")
+    expect(rec.reason).toBe("trust store broke")
+    expect(readRuns({ file: deps.paths.runs })[0].reason).toBe("trust store broke")
+    expect(notices[0].body).toBe("Failed: trust store broke")
+    expect(fs.existsSync(path.join(root, "locks", "nightly.lock"))).toBe(false)
+  })
+
+  test("a failing pre-commit hook does not drop the work", async () => {
+    const repo = makeRepo()
+    const hook = path.join(repo, ".git", "hooks", "pre-commit")
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    fs.writeFileSync(path.join(repo, ".git", "hooks", "commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    const { deps } = setup(async (o) => {
+      fs.writeFileSync(path.join(o.cwd, "c.txt"), "c\n")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(rec.branch).not.toBeNull()
+    expect(git(repo, "show", `${rec.branch}:c.txt`)).toBe("c")
+  })
+
   test("no git identity falls back to Praex", async () => {
     const repo = makeRepo()
     git(repo, "config", "--unset", "user.name")
@@ -320,24 +350,33 @@ describe("runSchedule", () => {
 })
 
 describe("realSpawnRun", () => {
-  test.skipIf(process.platform === "win32")("kills the whole process group on timeout", async () => {
+  test.skipIf(process.platform === "win32")("kills detached grandchildren (own session) on timeout", async () => {
     const dir = tmp()
     const pidFile = path.join(dir, "pid")
+    const script = path.join(dir, "child.js")
+    // Models praex: a child that starts a shell command detached, in its own session.
+    fs.writeFileSync(
+      script,
+      `const cp = require("node:child_process"), fs = require("node:fs");
+const g = cp.spawn("sh", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
+console.log("hello");
+setInterval(() => {}, 1000);`,
+    )
     const lines: string[] = []
-    const t0 = Date.now()
     const res = await realSpawnRun({
-      bin: "sh",
-      args: ["-c", `sleep 30 & echo $! > ${pidFile}; echo hello; wait`],
+      bin: process.execPath,
+      args: [script],
       cwd: dir,
       env: { PATH: process.env.PATH ?? "" },
-      timeoutMs: 500,
+      timeoutMs: 1000,
       onLine: (l) => lines.push(l),
     })
     expect(res.timedOut).toBe(true)
-    expect(Date.now() - t0).toBeLessThan(5000)
     expect(lines).toContain("hello")
     const pid = Number(fs.readFileSync(pidFile, "utf8").trim())
     expect(pid).toBeGreaterThan(0)
+    // Resolved only after the kill: the grandchild's group is already gone (or a zombie being reaped).
     let alive = true
     for (let i = 0; i < 20 && alive; i++) {
       try {
@@ -348,7 +387,7 @@ describe("realSpawnRun", () => {
       }
     }
     expect(alive).toBe(false)
-  })
+  }, 20000)
 
   test("normal exit returns the code and lines", async () => {
     const dir = tmp()

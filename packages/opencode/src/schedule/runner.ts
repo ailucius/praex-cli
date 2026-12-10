@@ -61,13 +61,51 @@ export function noticeText(rec: RunRecord): { title: string; body: string } {
   return { title: `Praex: ${rec.name}`, body }
 }
 
-function killGroup(pid: number, sig: NodeJS.Signals) {
+function killGroup(pgid: number, sig: NodeJS.Signals) {
   try {
-    process.kill(-pid, sig)
+    process.kill(-pgid, sig)
   } catch {}
 }
 
-// 10 Dec: the child leads its own process group so a timeout can take its shells and servers with it.
+function groupAlive(pgid: number) {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+// 10 Dec: praex starts shell commands detached (own session), so a group kill of praex misses them.
+// Snapshot praex's descendants and return every distinct process group among them, never ours.
+function treeGroups(root: number): number[] | undefined {
+  const r = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,pgid="], { env: process.env as Record<string, string> })
+  if (r.exitCode !== 0) return undefined
+  const rows = r.stdout
+    .toString()
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/).map(Number))
+    .filter((c) => c.length === 3 && c.every(Number.isFinite))
+  const mine = rows.find((c) => c[0] === process.pid)?.[2]
+  const seen = new Set<number>([root])
+  const groups = new Set<number>()
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const [pid, ppid, pgid] of rows) {
+      if (seen.has(pid) || !seen.has(ppid)) continue
+      seen.add(pid)
+      groups.add(pgid)
+      grew = true
+    }
+  }
+  const own = rows.find((c) => c[0] === root)?.[2]
+  if (own !== undefined) groups.add(own)
+  if (mine !== undefined) groups.delete(mine)
+  return [...groups]
+}
+
+// 10 Dec: the child leads its own process group; on timeout every group in its tree is stopped.
 export const realSpawnRun: SpawnRun = (opts) =>
   new Promise((resolve) => {
     const win = process.platform === "win32"
@@ -78,37 +116,60 @@ export const realSpawnRun: SpawnRun = (opts) =>
       stdio: ["ignore", "pipe", "pipe"],
     })
     let timedOut = false
-    let settled = false
+    let exited = false
+    let exitCode: number | null = null
     const rl = createInterface({ input: child.stdout! })
     rl.on("line", opts.onLine)
     child.stderr!.on("data", (d) => process.stderr.write(d))
     const rlClosed = new Promise<void>((r) => rl.once("close", () => r()))
+    const exitP = new Promise<void>((r) => {
+      child.once("error", () => {
+        exited = true
+        r()
+      })
+      child.once("exit", (code) => {
+        exited = true
+        exitCode = code
+        r()
+      })
+    })
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-    const timer = setTimeout(() => {
-      timedOut = true
+    const stop = async () => {
       const pid = child.pid
       if (pid === undefined) return
       if (win) {
         spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" }).on("error", () => {})
+        await exitP
         return
       }
-      killGroup(pid, "SIGTERM")
-      // 5 s later, anything still alive in the group gets SIGKILL (ESRCH is ignored).
-      setTimeout(() => killGroup(pid, "SIGKILL"), 5000).unref()
+      const groups = (!exited ? treeGroups(pid) : undefined) ?? [pid]
+      for (const g of groups) killGroup(g, "SIGTERM")
+      // Wait for praex to exit, then up to 5 s in all for the groups to empty; then SIGKILL what is left.
+      const deadline = Date.now() + 5000
+      await Promise.race([exitP, sleep(5000)])
+      while (Date.now() < deadline && groups.some(groupAlive)) await sleep(100)
+      for (const g of groups) killGroup(g, "SIGKILL")
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      void stop().then(finish)
     }, opts.timeoutMs)
 
-    const done = (code: number | null) => {
-      if (settled) return
-      settled = true
+    let finished = false
+    const finish = async () => {
+      if (finished) return
+      finished = true
       clearTimeout(timer)
       // Wait briefly for buffered output; a leftover grandchild may hold the pipe open.
-      void Promise.race([rlClosed, new Promise((r) => setTimeout(r, 1000))]).then(() => {
-        rl.close()
-        resolve({ code: timedOut ? null : code, timedOut })
-      })
+      await Promise.race([rlClosed, sleep(1000)])
+      rl.close()
+      resolve({ code: timedOut ? null : exitCode, timedOut })
     }
-    child.once("error", () => done(null))
-    child.once("exit", (code) => done(code))
+    void exitP.then(() => {
+      if (!timedOut) void finish()
+    })
   })
 
 function git(cwd: string, args: string[], pre: string[] = []) {
@@ -157,20 +218,25 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
   }
 
   const lock = path.join(deps.paths.locks, `${s.name}.lock`)
-  fs.mkdirSync(deps.paths.locks, { recursive: true })
+  let tookLock = false
+  // 10 Dec: any error ends as a failed run with a history line and a notice, never silently.
   try {
-    const held = JSON.parse(fs.readFileSync(lock, "utf8")) as { pid?: number }
-    if (typeof held.pid === "number" && deps.isAlive(held.pid)) {
+    fs.mkdirSync(deps.paths.locks, { recursive: true })
+    let live = false
+    try {
+      const held = JSON.parse(fs.readFileSync(lock, "utf8")) as { pid?: number }
+      live = typeof held.pid === "number" && deps.isAlive(held.pid)
+    } catch {
+      // missing or unreadable lock: take it
+    }
+    if (live) {
       rec.result = "skipped"
       rec.reason = "previous run still going"
       return finish()
     }
-  } catch {
-    // missing or unreadable lock: take it
-  }
-  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started }))
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started }))
+    tookLock = true
 
-  try {
     const wt = path.join(deps.paths.worktrees, s.name)
     let runBranch = ""
     try {
@@ -238,13 +304,13 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (!git(wt, ["diff", "--cached", "--quiet"]).ok) {
         const subject = (s.prompt.split("\n")[0] ?? "").trim().slice(0, 72)
         const has = git(wt, ["config", "user.email"]).out !== ""
-        const c = git(wt, ["commit", "-q", "-m", `praex schedule ${s.name}: ${subject}`], has ? [] : FALLBACK_AUTHOR)
+        const c = git(wt, ["commit", "-q", "--no-verify", "-m", `praex schedule ${s.name}: ${subject}`], has ? [] : FALLBACK_AUTHOR)
         if (!c.ok) throw new Fail(firstLine(c.err))
       }
       const diff = git(wt, ["diff", "--name-only", `${s.branch}...HEAD`])
       rec.filesChanged = diff.out ? diff.out.split("\n").filter(Boolean).length : 0
       const commits = git(wt, ["rev-list", "--count", `${s.branch}..HEAD`]).out
-      if (rec.filesChanged === 0 && commits === "0") {
+      if (commits === "0") {
         // A checked out branch cannot be deleted: detach first.
         git(wt, ["checkout", "--detach"])
         git(wt, ["branch", "-D", runBranch])
@@ -255,7 +321,6 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (!(err instanceof Fail)) throw err
       rec.result = "failed"
       rec.reason = err.message
-      rec.branch = runBranch
       return finish()
     }
 
@@ -265,7 +330,11 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       rec.reason ??= `praex exited with code ${outcome.code}`
     } else rec.result = rec.branch ? "ok" : "no-changes"
     return finish()
+  } catch (err) {
+    rec.result = "failed"
+    rec.reason = firstLine(String((err as Error)?.message ?? err))
+    return finish()
   } finally {
-    fs.rmSync(lock, { force: true })
+    if (tookLock) fs.rmSync(lock, { force: true })
   }
 }
