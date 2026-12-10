@@ -2,7 +2,18 @@ import { afterEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { noticeText, procList, realSpawnRun, runArgs, runSchedule, TIME_LIMIT_MS, type RunDeps, type SpawnRun } from "../../src/schedule/runner"
+import {
+  noticeText,
+  procList,
+  realSpawnRun,
+  REASON_MAX,
+  runArgs,
+  runSchedule,
+  STALE_LOCK_MS,
+  TIME_LIMIT_MS,
+  type RunDeps,
+  type SpawnRun,
+} from "../../src/schedule/runner"
 import { readRuns, type RunRecord, type Schedule } from "../../src/schedule/store"
 
 const roots: string[] = []
@@ -199,7 +210,7 @@ describe("runSchedule", () => {
     }, { isAlive: () => true })
     fs.mkdirSync(path.join(root, "locks"), { recursive: true })
     const lock = path.join(root, "locks", "nightly.lock")
-    fs.writeFileSync(lock, JSON.stringify({ pid: 99999, started: 1 }))
+    fs.writeFileSync(lock, JSON.stringify({ pid: 99999, started: NOW - 60_000 }))
     const rec = await runSchedule(sched(repo), deps)
     expect(rec.result).toBe("skipped")
     expect(rec.reason).toBe("previous run still going")
@@ -213,6 +224,40 @@ describe("runSchedule", () => {
     expect(rec2.result).toBe("no-changes")
     expect(spawned).toBe(1)
     expect(fs.existsSync(lock)).toBe(false)
+    // the dead lock's run never finished: it gets a failed "interrupted" line at its own start
+    const runs = readRuns({ file: deps.paths.runs })
+    expect(runs.map((r) => r.result)).toEqual(["no-changes", "failed", "skipped"])
+    expect(runs[1]).toMatchObject({ started: NOW - 60_000, result: "failed", reason: "interrupted" })
+  })
+
+  test("an old lock with a live pid is stale: taken over, interrupted line written", async () => {
+    const repo = makeRepo()
+    let spawned = 0
+    const { deps, root } = setup(async () => {
+      spawned++
+      return { code: 0, timedOut: false }
+    }, { isAlive: () => true })
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    const lock = path.join(root, "locks", "nightly.lock")
+    const old = NOW - STALE_LOCK_MS - 1000
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started: old }))
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("no-changes")
+    expect(spawned).toBe(1)
+    expect(fs.existsSync(lock)).toBe(false)
+    const runs = readRuns({ file: deps.paths.runs })
+    expect(runs).toHaveLength(2)
+    expect(runs[1]).toMatchObject({ name: "nightly", started: old, result: "failed", reason: "interrupted" })
+  })
+
+  test("a lock just under the stale age with a live pid still skips", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async () => ({ code: 0, timedOut: false }), { isAlive: () => true })
+    fs.mkdirSync(path.join(root, "locks"), { recursive: true })
+    fs.writeFileSync(path.join(root, "locks", "nightly.lock"), JSON.stringify({ pid: process.pid, started: NOW - STALE_LOCK_MS + 1000 }))
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("skipped")
+    expect(readRuns({ file: deps.paths.runs })).toHaveLength(1)
   })
 
   test("quiet skips the notice", async () => {
@@ -349,6 +394,219 @@ describe("runSchedule", () => {
   })
 })
 
+describe("runSchedule save step and branches", () => {
+  const wtGitDir = (wt: string) => path.resolve(wt, git(wt, "rev-parse", "--git-dir"))
+
+  test("a leftover index.lock in the worktree's git dir does not block the next run", async () => {
+    const repo = makeRepo()
+    let n = 0
+    const { deps, root } = setup(async (o) => {
+      n++
+      if (n === 2) fs.writeFileSync(path.join(o.cwd, "w.txt"), "work")
+      return { code: 0, timedOut: false }
+    })
+    expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+    const wt = path.join(root, "worktrees", "nightly")
+    fs.writeFileSync(path.join(wtGitDir(wt), "index.lock"), "")
+    deps.now = () => NOW + 120000
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(git(repo, "show", `${rec.branch}:w.txt`)).toBe("work")
+  })
+
+  test("a failing git add fails the run with git's error and leaves the work in place", async () => {
+    const repo = makeRepo()
+    const { deps, notices, root } = setup(async (o) => {
+      fs.writeFileSync(path.join(o.cwd, "a.txt"), "changed\n")
+      // a git killed mid-run (the timeout kill) leaves this behind
+      fs.writeFileSync(path.join(wtGitDir(o.cwd), "index.lock"), "")
+      return { code: null, timedOut: true }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    const wt = path.join(root, "worktrees", "nightly")
+    expect(rec.result).toBe("failed")
+    expect(rec.reason).toContain("index.lock")
+    expect(rec.reason).toContain(`(the work is left in ${wt})`)
+    expect(rec.branch).toBeNull()
+    expect(fs.readFileSync(path.join(wt, "a.txt"), "utf8")).toBe("changed\n")
+    expect(notices[0].body.startsWith("Failed: ")).toBe(true)
+    expect(notices[0].body).toContain("index.lock")
+  })
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file fails git add: failed, not no-changes", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async (o) => {
+      fs.writeFileSync(path.join(o.cwd, "b.txt"), "kept\n")
+      fs.writeFileSync(path.join(o.cwd, "secret.txt"), "x", { mode: 0o000 })
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    const wt = path.join(root, "worktrees", "nightly")
+    try {
+      expect(rec.result).toBe("failed")
+      expect(rec.reason).toContain("the work is left in")
+      expect(fs.readFileSync(path.join(wt, "b.txt"), "utf8")).toBe("kept\n")
+    } finally {
+      fs.chmodSync(path.join(wt, "secret.txt"), 0o600)
+    }
+  })
+
+  test("commit.gpgsign=true with no signer does not fail the save commit", async () => {
+    const repo = makeRepo()
+    git(repo, "config", "commit.gpgsign", "true")
+    git(repo, "config", "gpg.program", path.join(tmp(), "no-such-gpg"))
+    const { deps } = setup(async (o) => {
+      fs.writeFileSync(path.join(o.cwd, "s.txt"), "signed?\n")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(git(repo, "show", `${rec.branch}:s.txt`)).toBe("signed?")
+  })
+
+  test("agent switches to its own branch and commits: the run branch holds the work", async () => {
+    const repo = makeRepo()
+    const { deps, notices } = setup(async (o) => {
+      git(o.cwd, "switch", "-q", "-c", "chore/deps")
+      fs.writeFileSync(path.join(o.cwd, "a.txt"), "two\n")
+      git(o.cwd, "-c", "user.name=A", "-c", "user.email=a@x.y", "commit", "-qam", "agent work")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(rec.branch).toBe("praex/schedule/nightly/20261210-0905")
+    expect(rec.filesChanged).toBe(1)
+    expect(git(repo, "rev-parse", rec.branch!)).toBe(git(repo, "rev-parse", "chore/deps"))
+    expect(git(repo, "rev-parse", rec.branch!)).not.toBe(git(repo, "rev-parse", "main"))
+    expect(git(repo, "log", "-1", "--format=%s", rec.branch!)).toBe("agent work")
+    expect(notices[0].body).toBe("Done: 1 file changed on praex/schedule/nightly/20261210-0905")
+  })
+
+  test("agent commits on the start branch: counted against the start commit, not reported as no changes", async () => {
+    const repo = makeRepo()
+    // the person's folder is on another branch, so the start branch is free to check out in the worktree
+    git(repo, "switch", "-q", "-c", "side")
+    const start = git(repo, "rev-parse", "main")
+    const { deps } = setup(async (o) => {
+      git(o.cwd, "switch", "-q", "main")
+      fs.writeFileSync(path.join(o.cwd, "m.txt"), "on main\n")
+      git(o.cwd, "add", "-A")
+      git(o.cwd, "-c", "user.name=A", "-c", "user.email=a@x.y", "commit", "-qm", "on the start branch")
+      return { code: 0, timedOut: false }
+    }, )
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("ok")
+    expect(rec.branch).not.toBeNull()
+    expect(rec.filesChanged).toBe(1)
+    expect(git(repo, "rev-list", "--count", `${start}..${rec.branch}`)).toBe("1")
+    expect(git(repo, "show", `${rec.branch}:m.txt`)).toBe("on main")
+  })
+
+  test("the worktree is detached after the run: the result branch can be checked out in the person's folder", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async (o) => {
+      fs.writeFileSync(path.join(o.cwd, "w.txt"), "work")
+      return { code: 0, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    const wt = path.join(root, "worktrees", "nightly")
+    expect(Bun.spawnSync(["git", "symbolic-ref", "-q", "HEAD"], { cwd: wt }).exitCode).not.toBe(0)
+    git(repo, "switch", "-q", rec.branch!)
+    expect(fs.readFileSync(path.join(repo, "w.txt"), "utf8")).toBe("work")
+  })
+
+  test("two runs in the same minute: the second branch gets -2, the first keeps its work", async () => {
+    const repo = makeRepo()
+    let n = 0
+    const { deps } = setup(async (o) => {
+      n++
+      fs.writeFileSync(path.join(o.cwd, "a.txt"), n === 1 ? "first\n" : "second\n")
+      return { code: 0, timedOut: false }
+    })
+    const r1 = await runSchedule(sched(repo), deps)
+    deps.now = () => NOW + 30_000
+    const r2 = await runSchedule(sched(repo), deps)
+    const r3 = await runSchedule(sched(repo), deps)
+    expect(r1.branch).toBe("praex/schedule/nightly/20261210-0905")
+    expect(r2.branch).toBe("praex/schedule/nightly/20261210-0905-2")
+    expect(r3.branch).toBe("praex/schedule/nightly/20261210-0905-3")
+    expect(git(repo, "show", `${r1.branch}:a.txt`)).toBe("first")
+    expect(git(repo, "show", `${r2.branch}:a.txt`)).toBe("second")
+  })
+})
+
+describe("runSchedule failure reasons", () => {
+  const errorEvent = (error: unknown) => JSON.stringify({ type: "error", timestamp: 1, sessionID: "ses_1", error })
+
+  test("the child's error event is the reason, in history and notice", async () => {
+    const repo = makeRepo()
+    const msg = "Sign in to Praex to use this model for free, or pick another model."
+    const { deps, notices } = setup(async (o) => {
+      o.onLine(errorEvent({ name: "APIError", data: { message: msg, statusCode: 401 } }))
+      return { code: 1, timedOut: false, stderrLine: "some stderr" }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.result).toBe("failed")
+    expect(rec.reason).toBe(msg)
+    expect(readRuns({ file: deps.paths.runs })[0].reason).toBe(msg)
+    expect(notices[0].body).toBe(`Failed: ${msg}`)
+  })
+
+  test("error event shapes: data.message, then message, then name", async () => {
+    const repo = makeRepo()
+    for (const [error, want] of [
+      [{ name: "N", message: "plain message" }, "plain message"],
+      [{ name: "UnknownError", data: {} }, "UnknownError"],
+    ] as const) {
+      const { deps } = setup(async (o) => {
+        o.onLine(errorEvent(error))
+        return { code: 1, timedOut: false }
+      })
+      expect((await runSchedule(sched(repo), deps)).reason).toBe(want)
+    }
+  })
+
+  test("no error event: the last stderr line, then how the child ended", async () => {
+    const repo = makeRepo()
+    const cases: [Awaited<ReturnType<SpawnRun>>, string][] = [
+      [{ code: 1, timedOut: false, stderrLine: "Error: unknown option --x" }, "Error: unknown option --x"],
+      [{ code: 2, timedOut: false }, "praex exited with code 2"],
+      [{ code: null, timedOut: false, signal: "SIGKILL" }, "praex stopped by signal SIGKILL"],
+      [{ code: null, timedOut: false, error: "spawn /gone/praex ENOENT" }, "could not start praex: spawn /gone/praex ENOENT"],
+    ]
+    for (const [outcome, want] of cases) {
+      const { deps, notices } = setup(async () => outcome)
+      const rec = await runSchedule(sched(repo), deps)
+      expect(rec.result).toBe("failed")
+      expect(rec.reason).toBe(want)
+      expect(notices[0].body).toBe(`Failed: ${want}`)
+    }
+  })
+
+  test("a long reason is capped in history and clipped in the notice", async () => {
+    const repo = makeRepo()
+    const long = "word ".repeat(600).trim()
+    const { deps, notices } = setup(async (o) => {
+      o.onLine(errorEvent({ name: "E", data: { message: long } }))
+      return { code: 1, timedOut: false }
+    })
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.reason!.length).toBeLessThanOrEqual(REASON_MAX)
+    expect(rec.reason!.startsWith("word word")).toBe(true)
+    expect(notices[0].body.length).toBeLessThanOrEqual("Failed: ".length + 200)
+    expect(notices[0].body.endsWith("...")).toBe(true)
+  })
+
+  test("a multi-line error message is kept on one line", async () => {
+    const repo = makeRepo()
+    const { deps } = setup(async (o) => {
+      o.onLine(errorEvent({ name: "E", data: { message: "first line\nsecond line" } }))
+      return { code: 1, timedOut: false }
+    })
+    expect((await runSchedule(sched(repo), deps)).reason).toBe("first line second line")
+  })
+})
+
 describe("realSpawnRun", () => {
   test.skipIf(process.platform === "win32")("kills detached grandchildren (own session) on timeout", async () => {
     const dir = tmp()
@@ -421,5 +679,28 @@ setInterval(() => {}, 1000);`,
     const res = await realSpawnRun({ bin: process.execPath, args: ["-e", "console.log('a'); console.log('b'); process.exit(3)"], cwd: dir, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 20000, onLine: (l) => lines.push(l) })
     expect(res).toEqual({ code: 3, timedOut: false })
     expect(lines).toEqual(["a", "b"])
+  })
+
+  test("reports the last stderr line and a signal death", async () => {
+    const dir = tmp()
+    const res = await realSpawnRun({
+      bin: process.execPath,
+      args: ["-e", "process.stderr.write('first\\nError: boom\\n'); process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000)"],
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "" },
+      timeoutMs: 20000,
+      onLine: () => {},
+    })
+    expect(res.code).toBeNull()
+    expect(res.timedOut).toBe(false)
+    expect(res.signal).toBe("SIGTERM")
+    expect(res.stderrLine).toBe("Error: boom")
+  })
+
+  test("a missing binary resolves with the spawn error", async () => {
+    const dir = tmp()
+    const res = await realSpawnRun({ bin: path.join(dir, "no-such-praex"), args: [], cwd: dir, env: { PATH: "" }, timeoutMs: 20000, onLine: () => {} })
+    expect(res.code).toBeNull()
+    expect(res.error).toContain("ENOENT")
   })
 })

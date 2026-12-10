@@ -4,6 +4,10 @@ import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { appendRun, type RunRecord, type Schedule } from "./store"
 
+// 10 Dec: signal, error (the child could not start) and stderrLine (its last non-empty stderr line) are optional, set
+// only when there is something to report.
+export type SpawnResult = { code: number | null; timedOut: boolean; signal?: string; error?: string; stderrLine?: string }
+
 export type SpawnRun = (opts: {
   bin: string
   args: string[]
@@ -11,7 +15,7 @@ export type SpawnRun = (opts: {
   env: Record<string, string>
   timeoutMs: number
   onLine: (line: string) => void
-}) => Promise<{ code: number | null; timedOut: boolean }>
+}) => Promise<SpawnResult>
 
 export type RunDeps = {
   now(): number
@@ -23,6 +27,16 @@ export type RunDeps = {
 }
 
 export const TIME_LIMIT_MS = 60 * 60 * 1000
+
+// 10 Dec: a lock older than this is stale even when its pid is alive (the pid may have been reused).
+export const STALE_LOCK_MS = TIME_LIMIT_MS + 10 * 60 * 1000
+
+// Reasons: history keeps up to REASON_MAX characters, the desktop notice up to NOTICE_REASON_MAX.
+export const REASON_MAX = 1000
+const NOTICE_REASON_MAX = 200
+
+const clip = (s: string, max: number) => (s.length > max ? s.slice(0, max - 3).trimEnd() + "..." : s)
+const oneLine = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ").trim()
 
 const FALLBACK_AUTHOR = ["-c", "user.name=Praex", "-c", "user.email=noreply@praex.ai"]
 
@@ -49,7 +63,7 @@ export function noticeText(rec: RunRecord): { title: string; body: string } {
       body = "No changes"
       break
     case "failed":
-      body = `Failed: ${rec.reason ?? "unknown error"}`
+      body = `Failed: ${clip(rec.reason ?? "unknown error", NOTICE_REASON_MAX)}`
       break
     case "timeout":
       body = "Timed out after 60 min"
@@ -126,18 +140,30 @@ export const realSpawnRun: SpawnRun = (opts) =>
     let timedOut = false
     let exited = false
     let exitCode: number | null = null
+    let exitSignal: string | null = null
+    let spawnError: string | undefined
     const rl = createInterface({ input: child.stdout! })
     rl.on("line", opts.onLine)
-    child.stderr!.on("data", (d) => process.stderr.write(d))
+    // 10 Dec: stderr still goes to ours; its last non-empty line is kept as the reason for a startup failure.
+    let errTail = ""
+    let lastErr = ""
+    child.stderr!.on("data", (d: Buffer) => {
+      process.stderr.write(d)
+      const lines = (errTail + d.toString()).split(/\r?\n/)
+      errTail = (lines.pop() ?? "").slice(-4096)
+      for (const l of lines) if (oneLine(l)) lastErr = oneLine(l)
+    })
     const rlClosed = new Promise<void>((r) => rl.once("close", () => r()))
     const exitP = new Promise<void>((r) => {
-      child.once("error", () => {
+      child.once("error", (err) => {
         exited = true
+        spawnError = err.message
         r()
       })
-      child.once("exit", (code) => {
+      child.once("exit", (code, signal) => {
         exited = true
         exitCode = code
+        exitSignal = signal
         r()
       })
     })
@@ -175,7 +201,12 @@ export const realSpawnRun: SpawnRun = (opts) =>
       // Wait briefly for buffered output; a leftover grandchild may hold the pipe open.
       await Promise.race([rlClosed, sleep(1000)])
       rl.close()
-      resolve({ code: timedOut ? null : exitCode, timedOut })
+      if (oneLine(errTail)) lastErr = oneLine(errTail)
+      const res: SpawnResult = { code: timedOut ? null : exitCode, timedOut }
+      if (!timedOut && exitSignal) res.signal = exitSignal
+      if (spawnError) res.error = spawnError
+      if (lastErr) res.stderrLine = lastErr
+      resolve(res)
     }
     void exitP.then(() => {
       if (!timedOut) void finish()
@@ -215,6 +246,7 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
   }
   const finish = () => {
     rec.ended = deps.now()
+    if (rec.reason !== undefined) rec.reason = clip(rec.reason, REASON_MAX)
     try {
       appendRun(rec, deps.paths.runs)
     } catch {}
@@ -232,23 +264,49 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
   // 10 Dec: any error ends as a failed run with a history line and a notice, never silently.
   try {
     fs.mkdirSync(deps.paths.locks, { recursive: true })
-    let live = false
+    let held: { pid?: unknown; started?: unknown } | undefined
     try {
-      const held = JSON.parse(fs.readFileSync(lock, "utf8")) as { pid?: number }
-      live = typeof held.pid === "number" && deps.isAlive(held.pid)
-    } catch {
-      // missing or unreadable lock: take it
+      const data = JSON.parse(fs.readFileSync(lock, "utf8"))
+      held = data && typeof data === "object" ? data : {}
+    } catch (err) {
+      // missing: no earlier run; unreadable: an earlier run left it, take it over
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") held = {}
     }
-    if (live) {
-      rec.result = "skipped"
-      rec.reason = "previous run still going"
-      return finish()
+    if (held) {
+      const since = typeof held.started === "number" ? held.started : undefined
+      // 10 Dec: an old lock is stale even with a live pid (pids are reused); a live, recent one means a run is going.
+      const stale = since !== undefined && started - since > STALE_LOCK_MS
+      if (!stale && typeof held.pid === "number" && deps.isAlive(held.pid)) {
+        rec.result = "skipped"
+        rec.reason = "previous run still going"
+        return finish()
+      }
+      // The run that held it never finished: give it its history line.
+      try {
+        appendRun(
+          {
+            name: s.name,
+            started: since ?? started,
+            ended: since ?? started,
+            result: "failed",
+            exitCode: null,
+            sessionID: null,
+            branch: null,
+            filesChanged: 0,
+            refused: 0,
+            summary: "",
+            reason: "interrupted",
+          },
+          deps.paths.runs,
+        )
+      } catch {}
     }
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started }))
     tookLock = true
 
     const wt = path.join(deps.paths.worktrees, s.name)
     let runBranch = ""
+    let startSha = ""
     try {
       if (!fs.existsSync(s.dir)) throw new Fail(`folder not found: ${s.dir}`)
       if (!git(s.dir, ["rev-parse", "--git-dir"]).ok) throw new Fail(`not a git repository: ${s.dir}`)
@@ -259,12 +317,23 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
         const add = git(s.dir, ["worktree", "add", "--detach", wt, s.branch])
         if (!add.ok) throw new Fail(firstLine(add.err))
       }
+      // 10 Dec: a git killed in an earlier run (the timeout kill) can leave index.lock behind, which blocks every git
+      // step below. Safe to remove: the schedule lock is held, so no other run of ours uses this worktree.
+      const gitDir = git(wt, ["rev-parse", "--git-dir"])
+      if (gitDir.ok && gitDir.out) fs.rmSync(path.join(path.resolve(wt, gitDir.out), "index.lock"), { force: true })
       // Never -x: ignored files (node_modules and so on) survive between runs.
       const clean = git(wt, ["clean", "-fd"])
       if (!clean.ok) throw new Fail(firstLine(clean.err))
-      runBranch = `praex/schedule/${s.name}/${stamp(started)}`
+      // 10 Dec: two runs in the same minute get -2, -3, ... rather than reset the earlier result branch.
+      const base = `praex/schedule/${s.name}/${stamp(started)}`
+      runBranch = base
+      for (let n = 2; git(wt, ["rev-parse", "--verify", "--quiet", `refs/heads/${runBranch}`]).ok; n++) runBranch = `${base}-${n}`
       const co = git(wt, ["checkout", "-f", "-B", runBranch, s.branch])
       if (!co.ok) throw new Fail(firstLine(co.err))
+      // Changes are counted against this commit, whatever the agent does to branches.
+      const head = git(wt, ["rev-parse", "HEAD"])
+      if (!head.ok || !head.out) throw new Fail(firstLine(head.err))
+      startSha = head.out
     } catch (err) {
       if (!(err instanceof Fail)) throw err
       rec.result = "failed"
@@ -278,6 +347,7 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     env.PRAEX_SESSION_SOURCE = `schedule:${s.name}`
 
     let lastText = ""
+    let lastError: string | undefined
     const onLine = (line: string) => {
       let ev: any
       try {
@@ -289,9 +359,15 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (rec.sessionID === null && typeof ev.sessionID === "string") rec.sessionID = ev.sessionID
       if (ev.type === "text" && typeof ev.part?.text === "string") lastText = ev.part.text
       if (ev.type === "permission.refused") rec.refused++
+      // 10 Dec: the child's own error event (run.ts emits the session or prompt error) is why a run failed.
+      if (ev.type === "error") {
+        const e = ev.error
+        const msg = [e?.data?.message, e?.message, e?.name].find((m) => typeof m === "string" && oneLine(m))
+        if (msg) lastError = oneLine(msg)
+      }
     }
 
-    let outcome: { code: number | null; timedOut: boolean }
+    let outcome: SpawnResult
     try {
       outcome = await deps.spawnRun({
         bin: s.bin,
@@ -310,22 +386,35 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
 
     // Keep the work whatever the outcome: failed and timed out runs commit too.
     try {
-      git(wt, ["add", "-A"])
+      // 10 Dec: a failed add (a stale index.lock, an unreadable file) fails the run and leaves the work as it is.
+      const add = git(wt, ["add", "-A"])
+      if (!add.ok) throw new Fail(`${firstLine(add.err)} (the work is left in ${wt})`)
       if (!git(wt, ["diff", "--cached", "--quiet"]).ok) {
         const subject = (s.prompt.split("\n")[0] ?? "").trim().slice(0, 72)
         const has = git(wt, ["config", "user.email"]).out !== ""
-        const c = git(wt, ["commit", "-q", "--no-verify", "-m", `praex schedule ${s.name}: ${subject}`], has ? [] : FALLBACK_AUTHOR)
+        // --no-verify and no signing: a mechanical commit on a private run branch, reviewed before any merge.
+        const pre = ["-c", "commit.gpgsign=false", ...(has ? [] : FALLBACK_AUTHOR)]
+        const c = git(wt, ["commit", "-q", "--no-verify", "-m", `praex schedule ${s.name}: ${subject}`], pre)
         if (!c.ok) throw new Fail(firstLine(c.err))
       }
-      const diff = git(wt, ["diff", "--name-only", `${s.branch}...HEAD`])
-      rec.filesChanged = diff.out ? diff.out.split("\n").filter(Boolean).length : 0
-      const commits = git(wt, ["rev-list", "--count", `${s.branch}..HEAD`]).out
-      if (commits === "0") {
-        // A checked out branch cannot be deleted: detach first.
-        git(wt, ["checkout", "--detach"])
+      // 10 Dec: the agent may have left the run branch (its own branch, a detached HEAD, the start branch). The result
+      // is where HEAD is, so the run branch is moved there.
+      const ref = git(wt, ["symbolic-ref", "-q", "HEAD"])
+      if (!ref.ok || ref.out !== `refs/heads/${runBranch}`) {
+        const moved = git(wt, ["branch", "-f", runBranch, "HEAD"])
+        if (!moved.ok) throw new Fail(firstLine(moved.err))
+      }
+      // Detached, so the person can switch to the result branch in their own folder (and it can be deleted).
+      const detach = git(wt, ["checkout", "-q", "--detach"])
+      if (!detach.ok) throw new Fail(firstLine(detach.err))
+      const count = git(wt, ["rev-list", "--count", `${startSha}..${runBranch}`])
+      if (!count.ok || !/^\d+$/.test(count.out)) throw new Fail(firstLine(count.err))
+      if (count.out === "0") {
         git(wt, ["branch", "-D", runBranch])
       } else {
         rec.branch = runBranch
+        const diff = git(wt, ["diff", "--name-only", startSha, runBranch])
+        rec.filesChanged = diff.out ? diff.out.split("\n").filter(Boolean).length : 0
       }
     } catch (err) {
       if (!(err instanceof Fail)) throw err
@@ -337,7 +426,12 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     if (outcome.timedOut) rec.result = "timeout"
     else if (outcome.code !== 0) {
       rec.result = "failed"
-      rec.reason ??= `praex exited with code ${outcome.code}`
+      // 10 Dec: the child's error message, else its last stderr line, else how it ended.
+      rec.reason ??=
+        lastError ??
+        (outcome.error ? `could not start praex: ${outcome.error}` : undefined) ??
+        outcome.stderrLine ??
+        (outcome.code === null && outcome.signal ? `praex stopped by signal ${outcome.signal}` : `praex exited with code ${outcome.code}`)
     } else rec.result = rec.branch ? "ok" : "no-changes"
     return finish()
   } catch (err) {
