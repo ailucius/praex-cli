@@ -63,6 +63,9 @@ const MAX_ASK = 60
 // Same width as the folder name had, so the footer column keeps its size.
 export const FOOTER_WIDTH = 20
 
+// 10 Dec: how long a scheduled run can go on: the runner's 60 minute limit plus 10 minutes (its stale lock age).
+export const SCHEDULED_RUN_MS = 70 * 60 * 1000
+
 const SCHEDULE_PREFIX = "schedule:"
 
 function scheduleName(s: Pick<BoardSession, "metadata">) {
@@ -184,6 +187,11 @@ export function sessionBoard(input: BoardInput): BoardRow[] {
     const item = live.get(id)
     if (item?.asks.length) return "needs"
     if (item?.busy) return "working"
+    // 10 Dec: a scheduled run goes on in another process, so it has no live status here. Its session gets
+    // metadata.ended when the run is over (run.ts); until then, within the run's time limit, it is still working.
+    const session = byID.get(id)!
+    if (scheduleName(session) && typeof session.metadata?.ended !== "number" && input.now - updated(id) < SCHEDULED_RUN_MS)
+      return "working"
     const seen = input.seen[id]
     if (seen !== undefined && updated(id) > seen && input.now - updated(id) < DONE_WINDOW_MS) return "done"
     // 10 Dec: a scheduled run always runs in another process, so it has no live status here; until you open it,

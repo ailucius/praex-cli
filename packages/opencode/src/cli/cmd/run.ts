@@ -929,10 +929,19 @@ export const RunCommand = effectCmd({
             UI.error(FormatError(e) ?? (e instanceof Error && e.message ? e.message : formatRunError(e)))
             process.exitCode = 1
           })
+          // 10 Dec: a scheduled run's session says when the run ended, so the session list (another process) can tell a
+          // finished run from one still going.
+          async function ended() {
+            if (!scheduled.metadata) return
+            await client.session
+              .update({ sessionID, metadata: { ...scheduled.metadata, ended: Date.now() } })
+              .catch(() => undefined)
+          }
           async function finish() {
             if (args.attach) return
             const error = await completed
             if (error) process.exitCode = 1
+            await ended()
             await share(client, sessionID)
           }
 
@@ -948,6 +957,7 @@ export const RunCommand = effectCmd({
             if (result.error) {
               if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
               process.exitCode = 1
+              await ended()
               return
             }
             await finish()
@@ -965,6 +975,7 @@ export const RunCommand = effectCmd({
           if (result.error) {
             if (!emit("error", { error: result.error })) UI.error(formatRunError(result.error))
             process.exitCode = 1
+            await ended()
             return
           }
           await finish()

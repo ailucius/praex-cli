@@ -6,6 +6,7 @@ import {
   describePermission,
   describeQuestion,
   pruneSeen,
+  SCHEDULED_RUN_MS,
   scheduleLabel,
   sessionBoard,
   sessionsNeedingYou,
@@ -182,9 +183,26 @@ describe("seen map on disk", () => {
 })
 
 describe("scheduled sessions", () => {
+  // a finished run: run.ts stamps metadata.ended when it is over
   const sched = (id: string, minutesAgo: number): BoardSession => ({
     ...s(id, minutesAgo),
+    metadata: { source: "schedule:nightly", ended: NOW - minutesAgo * MIN },
+  })
+  // a run still going in its own process: no ended yet
+  const running = (id: string, minutesAgo: number): BoardSession => ({
+    ...s(id, minutesAgo),
     metadata: { source: "schedule:nightly" },
+  })
+
+  test("a scheduled run still in progress is Working, not Done, seen or not", () => {
+    expect(board({ sessions: [running("a", 5)] })).toEqual([["a", BOARD_GROUP.working]])
+    expect(board({ sessions: [running("a", 5)], seen: { a: NOW - 10 * MIN } })).toEqual([["a", BOARD_GROUP.working]])
+    expect(board({ sessions: [running("a", 5)], seen: { a: NOW - MIN } })).toEqual([["a", BOARD_GROUP.working]])
+  })
+
+  test("with no ended mark past the run's time limit it is over (stopped, or an older version): Done", () => {
+    expect(SCHEDULED_RUN_MS).toBe(70 * MIN)
+    expect(board({ sessions: [running("a", 71)] })).toEqual([["a", BOARD_GROUP.done]])
   })
 
   test("a scheduled run with no live status, updated 1 h ago and never seen, is Done", () => {
