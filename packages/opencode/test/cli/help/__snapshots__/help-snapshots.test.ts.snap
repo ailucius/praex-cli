@@ -345,6 +345,7 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
+  praex schedule            run prompts on a schedule, started by the OS scheduler
   praex login               sign in to Praex · Velox III free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
@@ -671,6 +672,7 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
+  praex schedule            run prompts on a schedule, started by the OS scheduler
   praex login               sign in to Praex · Velox III free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
@@ -731,6 +733,7 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
+  praex schedule            run prompts on a schedule, started by the OS scheduler
   praex login               sign in to Praex · Velox III free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
