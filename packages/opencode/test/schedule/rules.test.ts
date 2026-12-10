@@ -57,3 +57,27 @@ describe("isPermissionDenial", () => {
     expect(isPermissionDenial(undefined)).toBe(false)
   })
 })
+
+describe("scheduledSession", () => {
+  const build = Permission.merge(Permission.fromConfig({ "*": "allow" }), Permission.fromConfig({ question: "allow", plan_enter: "allow" }))
+  test("unset source passes the headless rules through with no metadata", async () => {
+    const { scheduledSession, headlessRules } = await import("@/schedule/rules")
+    const out = scheduledSession(headlessRules(), undefined)
+    expect(out).toEqual({ permission: headlessRules() })
+    expect("metadata" in out).toBe(false)
+  })
+  test("set source keeps question and plan disabled and the outward denies", async () => {
+    const { scheduledSession, headlessRules } = await import("@/schedule/rules")
+    const out = scheduledSession(headlessRules(), "schedule:nightly")
+    expect(out.metadata).toEqual({ source: "schedule:nightly" })
+    const merged = Permission.withSession(build, out.permission)
+    expect([...Permission.disabled(["question", "plan_enter", "plan_exit"], merged)].sort()).toEqual([
+      "plan_enter",
+      "plan_exit",
+      "question",
+    ])
+    expect(Permission.evaluate("bash", "git push origin main", merged).action).toBe("deny")
+    expect(Permission.evaluate("bash", "git status", merged).action).toBe("allow")
+    expect(Permission.evaluate("destructive", "*", merged).action).toBe("ask")
+  })
+})

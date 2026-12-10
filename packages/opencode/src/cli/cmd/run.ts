@@ -25,7 +25,7 @@ import { FormatError, FormatUnknownError } from "../error"
 import { INTERACTIVE_INPUT_ERROR, resolveInteractiveStdin } from "./run/runtime.stdin"
 import { StartupWatch } from "./run/startup-watch"
 import { isSignedOutMessage } from "@/plugin/praex-cloud"
-import { isPermissionDenial, scheduleSource, scheduledRules } from "@/schedule/rules"
+import { headlessRules, isPermissionDenial, scheduleSource, scheduledSession } from "@/schedule/rules"
 
 // What the model is told when a call needs approval in a run nobody is watching.
 const HEADLESS_REFUSAL =
@@ -445,31 +445,12 @@ export const RunCommand = effectCmd({
         process.exit(1)
       }
 
-      const rules: PermissionV1.Ruleset = args.interactive
-        ? []
-        : [
-            {
-              permission: "question",
-              action: "deny",
-              pattern: "*",
-            },
-            {
-              permission: "plan_enter",
-              action: "deny",
-              pattern: "*",
-            },
-            {
-              permission: "plan_exit",
-              action: "deny",
-              pattern: "*",
-            },
-          ]
+      const rules: PermissionV1.Ruleset = args.interactive ? [] : headlessRules()
 
       // 10 Dec: a scheduled run (started by the OS scheduler, env PRAEX_SESSION_SOURCE=schedule:<name>) is local and
-      // headless: its session is tagged with the source and carries the scheduled rules after the headless denies,
-      // so the outward denies win over the auto allow (last wins). Without the env var nothing here changes.
-      const source = !args.interactive && !args.attach ? scheduleSource() : undefined
-      const sessionRules: PermissionV1.Ruleset = source ? [...rules, ...scheduledRules()] : rules
+      // headless: its session is tagged with the source and the scheduled rules come first, so the headless denies
+      // (question, plan) still win over the auto allow. Without the env var nothing here changes.
+      const scheduled = scheduledSession(rules, !args.interactive && !args.attach ? scheduleSource() : undefined)
 
       function title() {
         if (args.title === undefined) return
@@ -542,8 +523,8 @@ export const RunCommand = effectCmd({
         const name = title()
         const result = await sdk.session.create({
           title: name,
-          permission: [...sessionRules],
-          ...(source ? { metadata: { source } } : {}),
+          permission: [...scheduled.permission],
+          ...(scheduled.metadata ? { metadata: scheduled.metadata } : {}),
         })
         const id = result.data?.id
         if (!id) {
@@ -791,7 +772,10 @@ export const RunCommand = effectCmd({
               if (part.sessionID !== sessionID) continue
 
               if (part.type === "tool" && (part.state.status === "completed" || part.state.status === "error")) {
-                if (part.state.status === "error" && isPermissionDenial(part.state.error)) {
+                if (
+                  part.state.status === "error" &&
+                  (part.state.metadata?.denied === true || isPermissionDenial(part.state.error))
+                ) {
                   // 10 Dec: a deny rule never asks, so a refused outward call shows up here, not at permission.asked
                   const input = part.state.input as Record<string, unknown>
                   const target = typeof input.command === "string" ? input.command : typeof input.filePath === "string" ? input.filePath : "*"

@@ -41,3 +41,21 @@ const DENIAL = "The user has specified a rule which prevents you from using this
 export function isPermissionDenial(error: string | undefined): boolean {
   return error !== undefined && error.startsWith(DENIAL)
 }
+
+/** The denies a non-interactive `praex run` puts on its session: nobody can answer a question or approve a plan. */
+export function headlessRules(): PermissionV1.Ruleset {
+  return ["question", "plan_enter", "plan_exit"].map((permission) => ({ permission, pattern: "*", action: "deny" as const }))
+}
+
+/**
+ * 10 Dec: the session permission and metadata of a run. Scheduled rules go FIRST (rules are last-wins), so the
+ * headless denies still beat the auto "*" allow and the outward denies, which follow it inside scheduledRules(),
+ * still beat it too. Without a source the headless rules pass through unchanged and there is no metadata.
+ */
+export function scheduledSession(
+  headless: PermissionV1.Ruleset,
+  source: string | undefined,
+): { permission: PermissionV1.Ruleset; metadata?: { source: string } } {
+  if (!source) return { permission: headless }
+  return { permission: [...scheduledRules(), ...headless], metadata: { source } }
+}
