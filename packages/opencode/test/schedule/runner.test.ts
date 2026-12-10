@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { noticeText, realSpawnRun, runArgs, runSchedule, TIME_LIMIT_MS, type RunDeps, type SpawnRun } from "../../src/schedule/runner"
+import { noticeText, procList, realSpawnRun, runArgs, runSchedule, TIME_LIMIT_MS, type RunDeps, type SpawnRun } from "../../src/schedule/runner"
 import { readRuns, type RunRecord, type Schedule } from "../../src/schedule/store"
 
 const roots: string[] = []
@@ -377,6 +377,32 @@ setInterval(() => {}, 1000);`,
     const pid = Number(fs.readFileSync(pidFile, "utf8").trim())
     expect(pid).toBeGreaterThan(0)
     // Resolved only after the kill: the grandchild's group is already gone (or a zombie being reaped).
+    let alive = true
+    for (let i = 0; i < 20 && alive; i++) {
+      try {
+        process.kill(pid, 0)
+        await Bun.sleep(100)
+      } catch {
+        alive = false
+      }
+    }
+    expect(alive).toBe(false)
+  }, 20000)
+
+  test.skipIf(process.platform === "win32")("timeout still resolves and kills when ps is unavailable", async () => {
+    const dir = tmp()
+    const pidFile = path.join(dir, "pid")
+    const script = path.join(dir, "child.js")
+    fs.writeFileSync(script, `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`)
+    const saved = procList.cmd
+    procList.cmd = "definitely-not-a-real-ps"
+    try {
+      const res = await realSpawnRun({ bin: process.execPath, args: [script], cwd: dir, env: { PATH: process.env.PATH ?? "" }, timeoutMs: 800, onLine: () => {} })
+      expect(res).toEqual({ code: null, timedOut: true })
+    } finally {
+      procList.cmd = saved
+    }
+    const pid = Number(fs.readFileSync(pidFile, "utf8").trim())
     let alive = true
     for (let i = 0; i < 20 && alive; i++) {
       try {

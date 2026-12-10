@@ -78,10 +78,18 @@ function groupAlive(pgid: number) {
 
 // 10 Dec: praex starts shell commands detached (own session), so a group kill of praex misses them.
 // Snapshot praex's descendants and return every distinct process group among them, never ours.
+// Test seam: the command used to list processes.
+export const procList = { cmd: "ps" }
+
 function treeGroups(root: number): number[] | undefined {
-  const r = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,pgid="], { env: process.env as Record<string, string> })
+  let r: ReturnType<typeof Bun.spawnSync>
+  try {
+    r = Bun.spawnSync([procList.cmd, "-A", "-o", "pid=,ppid=,pgid="], { env: process.env as Record<string, string> })
+  } catch {
+    return undefined
+  }
   if (r.exitCode !== 0) return undefined
-  const rows = r.stdout
+  const rows = r.stdout!
     .toString()
     .split("\n")
     .map((l) => l.trim().split(/\s+/).map(Number))
@@ -102,7 +110,7 @@ function treeGroups(root: number): number[] | undefined {
   const own = rows.find((c) => c[0] === root)?.[2]
   if (own !== undefined) groups.add(own)
   if (mine !== undefined) groups.delete(mine)
-  return [...groups]
+  return [...groups].filter((g) => g > 1)
 }
 
 // 10 Dec: the child leads its own process group; on timeout every group in its tree is stopped.
@@ -147,14 +155,16 @@ export const realSpawnRun: SpawnRun = (opts) =>
       for (const g of groups) killGroup(g, "SIGTERM")
       // Wait for praex to exit, then up to 5 s in all for the groups to empty; then SIGKILL what is left.
       const deadline = Date.now() + 5000
-      await Promise.race([exitP, sleep(5000)])
+      let grace: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([exitP, new Promise((r) => (grace = setTimeout(r, 5000)))])
+      clearTimeout(grace)
       while (Date.now() < deadline && groups.some(groupAlive)) await sleep(100)
       for (const g of groups) killGroup(g, "SIGKILL")
     }
 
     const timer = setTimeout(() => {
       timedOut = true
-      void stop().then(finish)
+      stop().catch(() => {}).then(finish)
     }, opts.timeoutMs)
 
     let finished = false
