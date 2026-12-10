@@ -81,6 +81,29 @@ describe("schedules file", () => {
     expect(() => loadSchedules(file)).toThrow(file)
   })
 
+  test("an entry with a bad name is refused before any path is built from it", () => {
+    const dir = tmp()
+    const file = path.join(dir, "schedules.json")
+    for (const bad of [{ ...sched("ok"), name: "../x" }, { ...sched("ok"), name: "Bad Name" }, null, { prompt: "no name" }]) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, schedules: [sched("fine"), bad] }))
+      expect(() => loadSchedules(file)).toThrow(ScheduleError)
+    }
+    fs.writeFileSync(file, JSON.stringify({ version: 1, schedules: [{ ...sched("ok"), name: "../x" }] }))
+    expect(() => loadSchedules(file)).toThrow('invalid name ("../x")')
+  })
+
+  test("an older record without xdg still loads; xdg round-trips", () => {
+    const dir = tmp()
+    const file = path.join(dir, "schedules.json")
+    const old = sched("old")
+    const pinned = { ...sched("new"), xdg: { XDG_CONFIG_HOME: "/c" } }
+    saveSchedules([old, pinned], file)
+    const back = loadSchedules(file)
+    expect(back[0]).toEqual(old)
+    expect("xdg" in back[0]).toBe(false)
+    expect(back[1].xdg).toEqual({ XDG_CONFIG_HOME: "/c" })
+  })
+
   test("a file with the wrong shape throws ScheduleError", () => {
     const file = path.join(tmp(), "schedules.json")
     fs.writeFileSync(file, JSON.stringify({ version: 1, schedules: "x" }))

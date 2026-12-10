@@ -1,5 +1,5 @@
 import { parseWhen, type When } from "../grammar"
-import type { Schedule } from "../store"
+import { XDG_NAMES, type Schedule } from "../store"
 
 // 10 Dec: the unit only ever runs `<bin> schedule run <name>`; the prompt never goes into a unit file.
 export const unitName = (name: string) => `praex-schedule-${name}`
@@ -19,6 +19,9 @@ export function onCalendar(w: When): string[] {
 
 // systemd: quote with ", escape \ and ", and double % (specifier char).
 const quote = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`
+// 10 Dec: ExecStart also expands $NAME, so a literal $ is $$. Environment= does not expand $ (systemd.exec(5)): there
+// it stays single.
+const execQuote = (s: string) => quote(s).replace(/\$/g, () => "$$")
 
 export function renderUnits(s: Schedule): { service: string; timer: string } {
   const service = [
@@ -27,8 +30,9 @@ export function renderUnits(s: Schedule): { service: string; timer: string } {
     "",
     "[Service]",
     "Type=oneshot",
-    `ExecStart=${quote(s.bin)} schedule run ${s.name}`,
+    `ExecStart=${execQuote(s.bin)} schedule run ${s.name}`,
     `Environment=${quote(`PATH=${s.path}`)}`,
+    ...XDG_NAMES.flatMap((k) => (s.xdg?.[k] ? [`Environment=${quote(`${k}=${s.xdg[k]}`)}`] : [])),
     "",
   ].join("\n")
   const timer = [

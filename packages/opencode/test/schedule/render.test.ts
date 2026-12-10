@@ -40,6 +40,29 @@ describe("systemd", () => {
     expect(timer).toContain("OnCalendar=Mon,Tue,Wed,Thu,Fri *-*-* 09:00:00")
     expect(timer).toContain("WantedBy=timers.target")
   })
+
+  test("a $ in the binary path is doubled in ExecStart only; Environment keeps it single", () => {
+    const { service } = renderUnits(sched("daily 09:00", { bin: "/opt/my$dir/praex", path: "/a$b/bin" }))
+    expect(service).toContain('ExecStart="/opt/my$$dir/praex" schedule run nightly')
+    expect(service).toContain('Environment="PATH=/a$b/bin"')
+  })
+
+  test("pinned XDG folders become Environment lines next to PATH, in a fixed order", () => {
+    const { service } = renderUnits(
+      sched("daily 09:00", { xdg: { XDG_STATE_HOME: "/s t/state", XDG_CONFIG_HOME: '/c"fg/100%' } }),
+    )
+    const env = service.split("\n").filter((l) => l.startsWith("Environment="))
+    expect(env).toEqual([
+      'Environment="PATH=/usr/bin:/opt/100%%/bin"',
+      'Environment="XDG_CONFIG_HOME=/c\\"fg/100%%"',
+      'Environment="XDG_STATE_HOME=/s t/state"',
+    ])
+  })
+
+  test("an older record without xdg renders only PATH", () => {
+    const { service } = renderUnits(sched("daily 09:00"))
+    expect(service.split("\n").filter((l) => l.startsWith("Environment="))).toEqual(['Environment="PATH=/usr/bin:/opt/100%%/bin"'])
+  })
 })
 
 describe("launchd", () => {
@@ -70,6 +93,21 @@ describe("launchd", () => {
     expect(p).toContain("<key>StandardOutPath</key>\n  <string>/logs/a&amp;b.log</string>")
     expect(p).toContain("<key>StandardErrorPath</key>\n  <string>/logs/a&amp;b.log</string>")
     expect(p).not.toContain("do the thing")
+  })
+
+  test("pinned XDG folders go into EnvironmentVariables after PATH", () => {
+    const p = renderPlist(sched("daily 09:00", { path: "/usr/bin", xdg: { XDG_DATA_HOME: "/d&x", XDG_CACHE_HOME: "/c" } }), "/l.log")
+    const env = p.match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/)![1]
+    expect([...env.matchAll(/<(key|string)>(.*?)<\/\1>/g)].map((m) => m[2])).toEqual([
+      "PATH",
+      "/usr/bin",
+      "XDG_DATA_HOME",
+      "/d&amp;x",
+      "XDG_CACHE_HOME",
+      "/c",
+    ])
+    const old = renderPlist(sched("daily 09:00", { path: "/usr/bin" }), "/l.log")
+    expect(old).not.toContain("XDG_")
   })
 })
 

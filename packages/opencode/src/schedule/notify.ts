@@ -4,6 +4,9 @@ const applescript = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`
 const xmlText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
+// 10 Dec: Windows drops a toast from an app id it does not know. This is the id Windows registers for PowerShell itself.
+export const TOAST_APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
+
 // 10 Dec: best effort desktop notice; any failure is swallowed so a run never fails on it.
 export function notify(title: string, body: string, opts: { platform?: NodeJS.Platform; exec?: Exec } = {}): void {
   const platform = opts.platform ?? process.platform
@@ -21,7 +24,7 @@ export function notify(title: string, body: string, opts: { platform?: NodeJS.Pl
         "$x = New-Object Windows.Data.Xml.Dom.XmlDocument",
         `$x.LoadXml(${psQuote(toast)})`,
         "$t = [Windows.UI.Notifications.ToastNotification]::new($x)",
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Praex').Show($t)",
+        `[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier(${psQuote(TOAST_APP_ID)}).Show($t)`,
       ].join("; ")
       exec("powershell", ["-NoProfile", "-Command", script])
     }

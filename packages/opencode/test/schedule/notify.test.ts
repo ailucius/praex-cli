@@ -34,6 +34,16 @@ describe("notify", () => {
     expect(r.calls[0].args[2]).toContain("it''s done")
   })
 
+  // Unit test of the generated script only: no Windows machine runs it here.
+  test("win32 toast uses the PowerShell app id, which Windows shows", () => {
+    const r = rec()
+    notify("Praex: x", "done", { platform: "win32", exec: r.exec })
+    expect(r.calls[0].args[2]).toContain(
+      "CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($t)",
+    )
+    expect(r.calls[0].args[2]).not.toContain("CreateToastNotifier('Praex')")
+  })
+
   test("an exec that throws is swallowed", () => {
     expect(() =>
       notify("a", "b", { platform: "linux", exec: () => { throw new Error("boom") } }),

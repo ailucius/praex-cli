@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import {
   addSchedule,
   listLines,
+  pickBin,
   realGit,
   removeAllSchedules,
   removeSchedule,
@@ -165,6 +166,41 @@ describe("addSchedule", () => {
     })
   })
 
+  test("pins the absolute XDG folders that are set, and nothing else", () => {
+    const repo = makeRepo()
+    const file = path.join(tmp, "s.json")
+    const { backend } = fakeBackend()
+    const env = {
+      XDG_CONFIG_HOME: "/x/config",
+      XDG_DATA_HOME: "relative/data",
+      XDG_STATE_HOME: "",
+      XDG_CACHE_HOME: "/x/cache",
+      XDG_RUNTIME_DIR: "/run/user/1",
+      HOME: "/home/u",
+      OPENAI_API_KEY: "sk-secret",
+    }
+    const { schedule } = addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, name: "a" }, deps(backend, file, { env }))
+    expect(schedule.xdg).toEqual({ XDG_CONFIG_HOME: "/x/config", XDG_CACHE_HOME: "/x/cache" })
+    expect(loadSchedules(file)[0].xdg).toEqual({ XDG_CONFIG_HOME: "/x/config", XDG_CACHE_HOME: "/x/cache" })
+    const plain = addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, name: "b" }, deps(backend, file, { env: { HOME: "/h" } }))
+    expect("xdg" in plain.schedule).toBe(false)
+  })
+
+  test("names shell API keys the scheduler will not see, never their values", () => {
+    const repo = makeRepo()
+    const { backend } = fakeBackend()
+    const env = { OPENAI_API_KEY: "sk-secret-1", ANTHROPIC_API_KEY: "sk-secret-2", EMPTY_API_KEY: "", API_KEY_FILE: "/k" }
+    const { lines } = addSchedule({ prompt: "p", at: "daily 10:00", dir: repo }, deps(backend, path.join(tmp, "s.json"), { env }))
+    const text = lines.join("\n")
+    expect(lines.at(-1)).toBe(
+      "Scheduled runs do not see keys exported in this shell (ANTHROPIC_API_KEY, OPENAI_API_KEY). Sign in with praex login or store keys with praex auth login.",
+    )
+    expect(text).not.toContain("sk-secret")
+    expect(text).not.toContain("EMPTY_API_KEY")
+    const none = addSchedule({ prompt: "q", at: "daily 10:00", dir: repo }, deps(backend, path.join(tmp, "s.json"), { env: {} }))
+    expect(none.lines.join("\n")).not.toContain("API_KEY")
+  })
+
   test("a stale OS entry is installed over", () => {
     const repo = makeRepo()
     const file = path.join(tmp, "s.json")
@@ -237,6 +273,53 @@ describe("removeSchedule", () => {
   })
 })
 
+describe("a hand-edited bad name never reaches a path", () => {
+  test("remove and uninstall refuse a store holding ../x and delete nothing outside", () => {
+    const file = path.join(tmp, "s.json")
+    const paths = { worktrees: path.join(tmp, "wt"), locks: path.join(tmp, "locks") }
+    // path.join(worktrees, "../x") is this folder: it must survive
+    const victim = path.join(tmp, "x")
+    fs.mkdirSync(victim, { recursive: true })
+    fs.writeFileSync(path.join(victim, "keep"), "1")
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ version: 1, schedules: [{ name: "../x", prompt: "p", at: "daily 10:00", dir: tmp, branch: "main", quiet: false, bin: "/b", path: "", created: 1 }] }),
+    )
+    const { backend, calls } = fakeBackend()
+    expect(() => removeSchedule("../x", { backend, file, git: realGit, paths })).toThrow(ScheduleError)
+    const out: string[] = []
+    removeAllSchedules((l) => out.push(l), { backend: () => backend, git: realGit, file, paths })
+    expect(out).toHaveLength(1)
+    expect(out[0]).toContain('invalid name ("../x")')
+    expect(calls.remove).toEqual([])
+    expect(fs.existsSync(path.join(victim, "keep"))).toBe(true)
+  })
+})
+
+describe("pickBin", () => {
+  test("keeps a PATH link that leads to this binary (brew, nvm, volta, pnpm)", () => {
+    const real = (p: string) => (p === "/opt/homebrew/bin/praex" ? "/opt/homebrew/Cellar/praex/1.2.3/bin/praex" : p)
+    expect(pickBin("/opt/homebrew/Cellar/praex/1.2.3/bin/praex", "/opt/homebrew/bin/praex", real)).toBe("/opt/homebrew/bin/praex")
+  })
+  test("keeps the running binary when PATH has another praex, none, or a broken link", () => {
+    expect(pickBin("/a/praex", "/b/praex", (p) => p)).toBe("/a/praex")
+    expect(pickBin("/a/praex", null, (p) => p)).toBe("/a/praex")
+    expect(
+      pickBin("/a/praex", "/b/praex", () => {
+        throw new Error("ENOENT")
+      }),
+    ).toBe("/a/praex")
+  })
+  test("real links on disk", () => {
+    const dir = fs.mkdtempSync(path.join(tmp, "bin-"))
+    const target = path.join(dir, "Cellar-praex")
+    fs.writeFileSync(target, "")
+    const link = path.join(dir, "praex")
+    fs.symlinkSync(target, link)
+    expect(pickBin(target, link)).toBe(link)
+  })
+})
+
 describe("removeAllSchedules (uninstall)", () => {
   test("goes on after a failure and prints a line for it", () => {
     const file = path.join(tmp, "s.json")
@@ -284,15 +367,21 @@ describe("listLines and runsLines", () => {
     ])
   })
   test("shows name, when, folder, branch, next run, last result", () => {
-    const text = listLines([sched()], [rec()], () => true, now).join("\n")
+    const text = listLines([sched()], [rec()], () => true, now, () => true).join("\n")
     for (const part of ["nightly", "daily at 09:00", "/home/u/proj", "main", "today at 09:00", "ok"])
       expect(text).toContain(part)
     expect(text).not.toContain("timer missing")
   })
   test("no runs yet and a missing timer", () => {
-    const text = listLines([sched()], [], () => false, now).join("\n")
+    const text = listLines([sched()], [], () => false, now, () => true).join("\n")
     expect(text).toContain("no runs yet")
-    expect(text).toContain("timer missing: run praex schedule add again or remove")
+    expect(text).toContain("timer missing: remove it and add it again")
+    expect(text).not.toContain("binary not found")
+  })
+  test("a missing praex binary is flagged", () => {
+    const text = listLines([sched({ bin: "/gone/praex" })], [], () => true, now, (f) => f !== "/gone/praex").join("\n")
+    expect(text).toContain("  praex binary not found at /gone/praex: remove it and add it again")
+    expect(listLines([sched()], [], () => true, now, () => true).join("\n")).not.toContain("binary not found")
   })
   test("runs", () => {
     const text = runsLines([rec(), rec({ branch: null, result: "no-changes", sessionID: "ses_2", refused: 0 })]).join("\n")

@@ -12,6 +12,7 @@ import {
   saveSchedules,
   SchedulePaths,
   slugName,
+  XDG_NAMES,
   type RunRecord,
   type Schedule,
 } from "../../schedule/store"
@@ -57,9 +58,41 @@ function duration(ms: number) {
   return `${Math.floor(m / 60)}h${pad(m % 60)}m`
 }
 
+/**
+ * 10 Dec: the binary a scheduler entry runs. A package manager's link on PATH (Homebrew, nvm, volta, pnpm) survives
+ * upgrades while the versioned file it points to does not, so the link is kept when it leads to this very binary.
+ */
+export function pickBin(execPath: string, which: string | null | undefined, realpath: (p: string) => string = fs.realpathSync): string {
+  if (!which) return execPath
+  try {
+    return realpath(which) === realpath(execPath) ? which : execPath
+  } catch {
+    return execPath
+  }
+}
+
+/** The XDG folders to pin in the OS entry: the four store-related ones that are set to an absolute path. */
+export function pinnedXdg(env: Record<string, string | undefined>): Schedule["xdg"] {
+  const out: NonNullable<Schedule["xdg"]> = {}
+  for (const k of XDG_NAMES) {
+    const v = env[k]
+    if (v && path.isAbsolute(v) && !/[\x00-\x1f]/.test(v)) out[k] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
 export function addSchedule(
   input: { prompt: string; at: string; dir: string; name?: string; model?: string; quiet?: boolean },
-  deps: { backend: Backend; file?: string; git: Git; bin: string | undefined; path: string; now(): number; slug?: typeof slugName },
+  deps: {
+    backend: Backend
+    file?: string
+    git: Git
+    bin: string | undefined
+    path: string
+    now(): number
+    slug?: typeof slugName
+    env?: Record<string, string | undefined>
+  },
 ): { schedule: Schedule; lines: string[] } {
   if (!deps.bin) throw new ScheduleError("praex schedule needs the installed praex binary. Install praex, then run this again.")
   const prompt = input.prompt.trim()
@@ -72,6 +105,8 @@ export function addSchedule(
   if (!NAME_RE.test(name))
     throw new ScheduleError("A schedule name uses 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter or digit.")
   if (existing.some((s) => s.name === name)) throw new ScheduleError(`A schedule named ${name} already exists. Pick another name or remove it first.`)
+  const env = deps.env ?? {}
+  const xdg = pinnedXdg(env)
 
   const top = deps.git(input.dir, ["rev-parse", "--show-toplevel"])
   if (top.code !== 0 || !top.stdout.trim())
@@ -94,6 +129,7 @@ export function addSchedule(
     bin: deps.bin,
     path: deps.path,
     created: deps.now(),
+    ...(xdg ? { xdg } : {}),
   }
   // 10 Dec: install first. A stale OS entry for this name (schedule gone, entry left) is overwritten by install.
   deps.backend.install(schedule)
@@ -108,6 +144,14 @@ export function addSchedule(
   ]
   const hint = deps.backend.hint()
   if (hint) lines.push(hint)
+  // 10 Dec: the OS scheduler does not load the shell profile. Names only, never values.
+  const keys = Object.keys(env)
+    .filter((k) => k.endsWith("_API_KEY") && env[k])
+    .sort()
+  if (keys.length)
+    lines.push(
+      `Scheduled runs do not see keys exported in this shell (${keys.join(", ")}). Sign in with praex login or store keys with praex auth login.`,
+    )
   return { schedule, lines }
 }
 
@@ -147,6 +191,7 @@ export function listLines(
   runs: RunRecord[],
   exists: (name: string) => boolean,
   now: Date,
+  binExists: (file: string) => boolean = fs.existsSync,
 ): string[] {
   if (list.length === 0) return ['No schedules. Add one with praex schedule add "<prompt>" --at "weekdays 09:00".']
   const lines: string[] = []
@@ -166,7 +211,8 @@ export function listLines(
       `  next run: ${next}`,
       `  last result: ${last ? `${last.result} (${stamp(last.started)})` : "no runs yet"}`,
     )
-    if (!exists(s.name)) lines.push("  timer missing: run praex schedule add again or remove")
+    if (!exists(s.name)) lines.push("  timer missing: remove it and add it again")
+    if (!binExists(s.bin)) lines.push(`  praex binary not found at ${s.bin}: remove it and add it again`)
   }
   return lines
 }
@@ -274,9 +320,10 @@ const AddCommand = cmd({
         {
           backend: realBackend(),
           git: realGit,
-          bin: isCompiled() ? process.execPath : undefined,
+          bin: isCompiled() ? pickBin(process.execPath, Bun.which("praex")) : undefined,
           path: process.env.PATH ?? "",
           now: Date.now,
+          env: process.env,
         },
       )
       for (const line of lines) console.log(line)

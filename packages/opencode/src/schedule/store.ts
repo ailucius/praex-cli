@@ -14,7 +14,13 @@ export type Schedule = {
   bin: string
   path: string
   created: number
+  // 10 Dec: the XDG folders set when the schedule was added, pinned in the OS entry so the timer reads the same store.
+  // Older records have none.
+  xdg?: Partial<Record<XdgName, string>>
 }
+
+export const XDG_NAMES = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] as const
+export type XdgName = (typeof XDG_NAMES)[number]
 
 export type RunResult = "ok" | "no-changes" | "failed" | "timeout" | "skipped"
 
@@ -75,6 +81,16 @@ export function loadSchedules(file: string = SchedulePaths.schedules()): Schedul
   }
   const list = (data as { schedules?: unknown } | null)?.schedules
   if (!Array.isArray(list)) throw new ScheduleError(`The schedules file ${file} has an unexpected shape. Fix or delete it.`)
+  // 10 Dec: names become file and unit names (worktree, lock, OS entry): a bad one is refused before any path is built.
+  for (const entry of list) {
+    const name = entry && typeof entry === "object" ? (entry as { name?: unknown }).name : undefined
+    if (typeof name !== "string" || !NAME_RE.test(name)) {
+      const shown = typeof name === "string" ? JSON.stringify(name.slice(0, 40)) : "missing"
+      throw new ScheduleError(
+        `The schedules file ${file} has an entry with an invalid name (${shown}). Names use 1 to 32 characters: lowercase letters, digits and hyphens. Fix or remove that entry.`,
+      )
+    }
+  }
   return list as Schedule[]
 }
 

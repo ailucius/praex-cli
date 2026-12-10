@@ -1,5 +1,5 @@
 import { parseWhen, type When } from "../grammar"
-import type { Schedule } from "../store"
+import { XDG_NAMES, type Schedule } from "../store"
 import { xml } from "./xml"
 
 export const label = (name: string) => `ai.praex.schedule.${name}`
@@ -43,6 +43,7 @@ export function renderPlist(s: Schedule, log: string): string {
     `  <dict>`,
     `    <key>PATH</key>`,
     `    ${str(s.path)}`,
+    ...XDG_NAMES.flatMap((k) => (s.xdg?.[k] ? [`    <key>${k}</key>`, `    ${str(s.xdg[k])}`] : [])),
     `  </dict>`,
     `  <key>StartCalendarInterval</key>`,
     `  <array>`,
