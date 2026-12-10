@@ -3,6 +3,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { deflateRawSync } from "node:zlib"
+import { Effect } from "effect"
+import { UpgradeFailedError } from "../../src/installation"
+import { errorMessage } from "../../src/util/error"
 import {
   assetFor,
   binaryName,
@@ -12,6 +15,7 @@ import {
   manifestKey,
   parseManifest,
   replaceRunning,
+  strandedToast,
   swapInto,
   unpack,
   type SwapFs,
@@ -352,6 +356,46 @@ describe("praex self-update on Windows: replacing the running exe", () => {
     expect(io.files.get(`${BIN}/${old[0]}`)).toEqual({ data: "v1", locked: true })
     expect(io.calls.filter((c) => c === `rename ${old[0]} -> praex.exe`).length).toBe(10)
     expect(io.files.has(EXE_PATH)).toBe(false)
+  })
+
+  test("a background update that left no praex.exe in place shows an error toast naming the .old file; other failures stay quiet", async () => {
+    const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
+    io.failRenameTo = EXE_PATH
+    io.faults.push({ match: (from, to) => from.endsWith(".old") && to === EXE_PATH, code: "EACCES", times: Infinity })
+    const stranded = await swapInto(NEW, EXE_PATH, { platform: "win32", fs: io, retryDelayMs: 0 }).then(
+      () => undefined,
+      (e: Error) => e,
+    )
+    const old = io.names(BIN).find((n) => n.endsWith(".old"))!
+    // as the background update gets it: wrapped by Installation.upgrade, then rejected by the runtime
+    const wrapped = await Effect.runPromise(
+      Effect.tryPromise({
+        try: () => Promise.reject(stranded),
+        catch: (e) => new UpgradeFailedError({ stderr: errorMessage(e) }),
+      }),
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    for (const err of [stranded, wrapped]) {
+      const toast = strandedToast(err)
+      expect(toast).toMatchObject({ title: "Update could not finish", variant: "error", duration: 120_000 })
+      expect(toast?.message).toStartWith("The new praex.exe could not be moved in (EACCES")
+      expect(toast?.message).toEndWith(`It is at ${BIN}/${old}: rename it to praex.exe.`)
+    }
+
+    // the new exe could not be moved in but the old one went back: praex still starts, so no toast
+    const io2 = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
+    io2.failRenameTo = EXE_PATH
+    const undone = await swapInto(NEW, EXE_PATH, { platform: "win32", fs: io2, retryDelayMs: 0 }).then(
+      () => undefined,
+      (e: Error) => e,
+    )
+    expect(undone).toBeInstanceOf(Error)
+    expect(io2.files.get(EXE_PATH)).toEqual({ data: "v1", locked: true })
+    expect(strandedToast(undone)).toBeUndefined()
+    expect(strandedToast(new UpgradeFailedError({ stderr: "download failed (HTTP 503)" }))).toBeUndefined()
+    expect(strandedToast(undefined)).toBeUndefined()
   })
 
   test("a missing file is not retried", async () => {

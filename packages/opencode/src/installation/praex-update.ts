@@ -229,6 +229,26 @@ async function moveWithRetry(io: SwapFs, from: string, to: string, delayMs: numb
   }
 }
 
+/** Words only the error of a swap that could neither finish nor undo carries (replaceRunning). */
+const STRANDED = "could not be moved back"
+
+/**
+ * For an update that failed in the background: the error toast when it left no praex.exe in place (a Windows swap that
+ * could neither finish nor undo), so that a new terminal could not start praex and the user must rename the `.old` file.
+ * The error may arrive wrapped (an UpgradeFailedError keeps its message). Undefined for every other failure: those stay
+ * quiet, and the next start tries again.
+ */
+export function strandedToast(err: unknown) {
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : ""
+  if (!message.includes(STRANDED)) return undefined
+  return {
+    title: "Update could not finish",
+    message: message.charAt(0).toUpperCase() + message.slice(1),
+    variant: "error" as const,
+    duration: 120_000,
+  }
+}
+
 /**
  * Windows: a running exe cannot be overwritten or deleted, but it can be renamed. Move the current
  * one aside under a unique `.old` name, then move the new one in; each move is retried for about a
@@ -257,7 +277,7 @@ export async function replaceRunning(staged: string, dest: string, io: SwapFs = 
       if (!restored) {
         const reason = err instanceof Error ? err.message : String(err)
         throw new Error(
-          `the new ${path.basename(dest)} could not be moved in (${reason}), and the previous one could not be moved back. ` +
+          `the new ${path.basename(dest)} could not be moved in (${reason}), and the previous one ${STRANDED}. ` +
             `It is at ${old}: rename it to ${path.basename(dest)}.`,
         )
       }

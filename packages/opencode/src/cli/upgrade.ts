@@ -5,6 +5,7 @@ import { Installation } from "@/installation"
 import * as PraexUpdate from "@/installation/praex-update"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { GlobalBus } from "@/bus/global"
+import { TuiEvent } from "@/server/tui-event"
 import semver from "semver"
 
 // Background update check against the praex release channel. Patch releases
@@ -42,5 +43,14 @@ export async function upgrade() {
         },
       }),
     )
-    .catch(() => {})
+    .catch((err) => {
+      // Any other failure stays quiet: the next start tries again. This one left no praex.exe in place, so a new
+      // terminal could not start praex: the toast says which file to rename.
+      const toast = PraexUpdate.strandedToast(err)
+      if (!toast) return
+      GlobalBus.emit("event", {
+        directory: "global",
+        payload: { type: TuiEvent.ToastShow.type, properties: toast },
+      })
+    })
 }
