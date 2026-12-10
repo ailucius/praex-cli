@@ -53,6 +53,9 @@ export type GuardContext = {
   // Internal: made by checkShellCommand for one top-level input and shared with the inputs nested in it; readHome
   // marks it when it reads a word as the home folder. Callers leave it unset.
   homeRead?: { hit: boolean }
+  // 10 Dec: judge only whether the input reaches outside the machine (see outward), not whether it is destructive.
+  // Set by outward; the parsing, wrappers and nested inputs are the same.
+  outward?: boolean
 }
 
 type Folders = Pick<GuardContext, "roots" | "home" | "scratch" | "config" | "plans">
@@ -1561,12 +1564,20 @@ function checkRm(args: Command, ctx: GuardContext) {
 
 // find ... -delete, find ... -exec rm ...: the starting folders are what can be deleted. A filter
 // (-name, -type, -mtime ...) inside the project keeps it ordinary cleanup.
-function checkFind(args: Command, ctx: GuardContext, depth: number) {
-  let deletes = args.some((word) => word.text === "-delete")
+// the commands find runs: -exec, -execdir, -ok and -okdir
+function findExecs(args: Command): Command[] {
+  const out: Command[] = []
   for (let i = 0; i < args.length; i++) {
     if (!["-exec", "-execdir", "-ok", "-okdir"].includes(args[i]!.text)) continue
     const end = args.findIndex((word, j) => j > i && (word.text === ";" || word.text === "+"))
-    const exec = args.slice(i + 1, end === -1 ? undefined : end)
+    out.push(args.slice(i + 1, end === -1 ? undefined : end))
+  }
+  return out
+}
+
+function checkFind(args: Command, ctx: GuardContext, depth: number) {
+  let deletes = args.some((word) => word.text === "-delete")
+  for (const exec of findExecs(args)) {
     if (name(unwrap(exec).words[0]) === "rm") deletes = true
     else {
       const reason = checkCommand(exec, ctx, depth)
@@ -1599,14 +1610,19 @@ function checkFind(args: Command, ctx: GuardContext, depth: number) {
   return
 }
 
-// xargs runs a command on words read from its input, so its targets are unknown here.
-function checkXargs(args: Command, ctx: GuardContext, depth: number) {
+// the command xargs runs, after its options
+function xargsCommand(args: Command): Command {
   let i = 0
   while (i < args.length && args[i]!.text.startsWith("-")) {
     const option = args[i]!.text
     i += ["-I", "-i", "-n", "-P", "-L", "-d", "-E", "-s", "-a"].includes(option) ? 2 : 1
   }
-  const rest = args.slice(i)
+  return args.slice(i)
+}
+
+// xargs runs a command on words read from its input, so its targets are unknown here.
+function checkXargs(args: Command, ctx: GuardContext, depth: number) {
+  const rest = xargsCommand(args)
   if (name(unwrap(rest).words[0]) === "rm") {
     const { short, long } = flags(rest.slice(1))
     if (short.has("r") || short.has("R") || long.has("--recursive")) return "Deletes folders read from input (xargs rm -r)"
@@ -1721,28 +1737,9 @@ function checkInstall(words: Command, ctx: GuardContext): string | undefined {
 }
 
 // `output`: what the command prints runs as commands ("echo "$(...)" | bash").
-function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = false): string | undefined {
-  if (depth > MAX_DEPTH) return TOO_DEEP
-  const { words, sudo } = unwrap(command)
-  const head = name(words[0])
-  // What runs inside $(...), `...` and <(...) runs too, in redirect targets as well. What it prints runs as commands
-  // only where the word is the command itself, or goes to a command that runs what it is given (a shell, eval,
-  // source, ".", xargs, an interpreter's -c or -e script); elsewhere ("git commit -m "$(cat <<'EOF' ...)"") a quoted
-  // heredoc in it stays text.
-  const flag = words.findIndex((word, index) => index > 0 && /^(-[A-Za-z]*[ceE]|--eval)$/.test(word.text))
-  const script = INTERPRETERS.test(head) && flag !== -1 ? words[flag + 1] : undefined
-  for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
-    for (const sub of word.subs ?? []) {
-      const runs = output || word === words[0] || word === script || RUNNERS.has(head)
-      const reason = checkShellCommand(sub, ctx, depth + 1, runs)
-      if (reason) return reason
-    }
-  if (sudo) return "Runs a command as root (sudo)"
-  const args = words.slice(1)
-  if (ROOT_RUNNERS[head]) return ROOT_RUNNERS[head]
-  const written =
-    checkCodeWrites(command.writes ?? [], ctx) ?? checkCodeWrites(writtenFiles(words), ctx, opensFiles(words))
-  if (written) return written
+// The inputs a command runs as commands of their own: bash -c "...", eval "...", a trap's action, env -S "...". Both
+// the destructive check and the outward check judge them.
+function checkNested(command: Command, words: Command, head: string, args: Command, ctx: GuardContext, depth: number) {
   // a command given as a string: bash -c "...", eval "...", env -S "..."
   if (SHELLS.has(head)) {
     const flag = args.findIndex((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word.text))
@@ -1785,6 +1782,34 @@ function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = f
     const reason = checkShellCommand(bare[split + 1]!.text, ctx, depth + 1)
     if (reason) return reason
   }
+  return
+}
+
+function checkCommand(command: Command, ctx: GuardContext, depth = 0, output = false): string | undefined {
+  if (depth > MAX_DEPTH) return TOO_DEEP
+  const { words, sudo } = unwrap(command)
+  const head = name(words[0])
+  // What runs inside $(...), `...` and <(...) runs too, in redirect targets as well. What it prints runs as commands
+  // only where the word is the command itself, or goes to a command that runs what it is given (a shell, eval,
+  // source, ".", xargs, an interpreter's -c or -e script); elsewhere ("git commit -m "$(cat <<'EOF' ...)"") a quoted
+  // heredoc in it stays text.
+  const flag = words.findIndex((word, index) => index > 0 && /^(-[A-Za-z]*[ceE]|--eval)$/.test(word.text))
+  const script = INTERPRETERS.test(head) && flag !== -1 ? words[flag + 1] : undefined
+  for (const word of [...command, ...(command.writes ?? []), ...(command.reads ?? [])])
+    for (const sub of word.subs ?? []) {
+      const runs = output || word === words[0] || word === script || RUNNERS.has(head)
+      const reason = checkShellCommand(sub, ctx, depth + 1, runs)
+      if (reason) return reason
+    }
+  if (ctx.outward) return checkOutward(command, words, head, ctx, depth)
+  if (sudo) return "Runs a command as root (sudo)"
+  const args = words.slice(1)
+  if (ROOT_RUNNERS[head]) return ROOT_RUNNERS[head]
+  const written =
+    checkCodeWrites(command.writes ?? [], ctx) ?? checkCodeWrites(writtenFiles(words), ctx, opensFiles(words))
+  if (written) return written
+  const nested = checkNested(command, words, head, args, ctx, depth)
+  if (nested) return nested
   if (head === "rm") return checkRm(args, ctx)
   if (head === "find") return checkFind(args, ctx, depth + 1)
   if (head === "xargs") return checkXargs(args, ctx, depth + 1)
@@ -2105,6 +2130,137 @@ function symlinks(args: Command, ctx: GuardContext): GuardContext {
   return { ...ctx, links }
 }
 
+// 10 Dec: what a scheduled run may not do because it reaches outside the machine (see ../schedule/rules): a git push,
+// a GitHub write through gh, a package publish. Matched after the parse, so global options, a path to the program, env
+// assignments, wrappers, "sh -c", eval, pipes into a shell, xargs and find -exec do not hide it. Best effort: a
+// script file or an interpreter's own code that pushes is not read.
+const GIT_PUSHES = new Set(["push", "send-pack", "http-push"])
+const PUSHED = "Pushes to a git remote (git push)"
+// gh: the subcommands that write to GitHub, by command group
+const GH_WRITES: Record<string, readonly string[]> = {
+  pr: ["create", "new", "merge", "comment", "review", "edit", "close", "reopen", "ready", "lock", "unlock", "update-branch"],
+  issue: ["create", "new", "comment", "edit", "close", "reopen", "delete", "lock", "unlock", "transfer", "pin", "unpin", "develop"],
+  release: ["create", "new", "upload", "edit", "delete", "delete-asset"],
+  repo: ["create", "new", "delete", "edit", "fork", "rename", "archive", "unarchive", "sync"],
+  gist: ["create", "new", "edit", "delete", "rename"],
+  workflow: ["run", "enable", "disable"],
+  run: ["rerun", "cancel", "delete"],
+  secret: ["set", "delete", "remove"],
+  variable: ["set", "delete", "remove"],
+  label: ["create", "edit", "delete", "clone"],
+}
+// gh options that take the next word as their value
+const GH_VALUES = new Set(["-R", "--repo", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header"])
+const PUBLISHERS = new Set(["npm", "pnpm", "yarn", "bun"])
+// package runners: what follows their options is a command of its own ("npx npm publish")
+const PACKAGE_RUNNERS = new Set(["npx", "bunx", "pnpx", "corepack"])
+
+function gitPush(args: Command, ctx: GuardContext, depth: number): string | undefined {
+  // global options: "-C dir", "-c key=value", "--git-dir .git"; "-c alias.NAME=VALUE" makes NAME a subcommand
+  const aliases = new Map<string, string>()
+  let i = 0
+  while (i < args.length && args[i]!.text.startsWith("-")) {
+    const option = args[i]!.text
+    const value = args[i + 1]
+    if (option === "-c" && value) {
+      const alias = value.text.match(/^alias\.([^=]+)=([\s\S]*)$/)
+      if (alias) aliases.set(alias[1]!, alias[2]!)
+    }
+    i += GIT_VALUES.has(option) ? 2 : 1
+  }
+  const sub = args[i]
+  if (!sub) return
+  if (sub.dynamic && !sub.subs) return "Runs a git command built from a variable"
+  const alias = aliases.get(sub.text)
+  if (alias !== undefined) {
+    if (alias.startsWith("!")) return checkShellCommand(alias.slice(1), ctx, depth + 1)
+    return GIT_PUSHES.has(alias.trim().split(/\s+/)[0] ?? "") ? PUSHED : undefined
+  }
+  const rest = args.slice(i + 1)
+  // "git subtree push", and what "git submodule foreach" runs in each submodule
+  if (sub.text === "subtree" && rest.find((word) => !word.text.startsWith("-"))?.text === "push") return PUSHED
+  if (sub.text === "submodule") {
+    const at = rest.findIndex((word) => word.text === "foreach")
+    const script = rest.slice(at + 1).filter((word) => word.text !== "--recursive" && word.text !== "-q" && word.text !== "--quiet")
+    if (at !== -1 && script.length) return checkShellCommand(script.map((word) => word.text).join(" "), ctx, depth + 1)
+  }
+  return GIT_PUSHES.has(sub.text) ? PUSHED : undefined
+}
+
+function ghWrite(args: Command): string | undefined {
+  const operands: Word[] = []
+  for (let i = 0; i < args.length && operands.length < 2; i++) {
+    const text = args[i]!.text
+    if (text.startsWith("-")) {
+      if (GH_VALUES.has(text)) i++
+      continue
+    }
+    operands.push(args[i]!)
+  }
+  const [group, verb] = operands
+  if (!group) return
+  if (group.dynamic && !group.subs) return "Runs a gh command built from a variable"
+  if (group.text === "api") {
+    // a write: any method but GET, or fields or an input body (gh then sends a POST)
+    for (let i = 0; i < args.length; i++) {
+      const word = args[i]!
+      const text = word.text
+      let method: Word | undefined
+      if (text === "-X" || text === "--method") method = args[i + 1]
+      else if (text.startsWith("--method=")) method = { ...word, text: text.slice("--method=".length) }
+      else if (/^-X./.test(text)) method = { ...word, text: text.slice(2) }
+      if (method && (method.dynamic || method.text.toUpperCase() !== "GET")) return "Writes through the GitHub API (gh api)"
+      if (/^(-[fF]|--field|--raw-field|--input)(=|$)/.test(text) || /^-[fF]./.test(text))
+        return "Writes through the GitHub API (gh api)"
+    }
+    return
+  }
+  const writes = GH_WRITES[group.text]
+  if (!writes || !verb) return
+  if (verb.dynamic && !verb.subs) return "Runs a gh command built from a variable"
+  return writes.includes(verb.text) ? `Writes to GitHub (gh ${group.text} ${verb.text})` : undefined
+}
+
+// The outward check of one command: the command itself, then what it runs (see checkNested, find -exec, xargs, npx).
+function checkOutward(command: Command, words: Command, head: string, ctx: GuardContext, depth: number): string | undefined {
+  const args = words.slice(1)
+  if (head === "git") {
+    const reason = gitPush(args, ctx, depth)
+    if (reason) return reason
+  }
+  // git's own programs, from its exec path ("/usr/lib/git-core/git-push")
+  if (/^git-(push|send-pack|http-push)$/.test(head)) return PUSHED
+  if (head === "gh") {
+    const reason = ghWrite(args)
+    if (reason) return reason
+  }
+  // "npm publish", "pnpm -r publish", "yarn npm publish", "bun publish", "npm exec -- npm publish"
+  if (PUBLISHERS.has(head) && args.some((word) => word.text === "publish")) return `Publishes a package (${head} publish)`
+  const nested = checkNested(command, words, head, args, ctx, depth)
+  if (nested) return nested
+  const inner: Command[] = []
+  if (head === "find") inner.push(...findExecs(args))
+  if (head === "xargs") inner.push(xargsCommand(args))
+  if (PACKAGE_RUNNERS.has(head)) {
+    let i = 0
+    while (i < args.length && args[i]!.text.startsWith("-")) {
+      const option = args[i]!.text
+      if ((option === "-c" || option === "--call") && args[i + 1]) {
+        const reason = checkShellCommand(args[i + 1]!.text, ctx, depth + 1)
+        if (reason) return reason
+      }
+      i += ["-p", "--package", "-c", "--call"].includes(option) ? 2 : 1
+    }
+    inner.push(args.slice(i))
+  }
+  for (const command of inner) {
+    if (!command.length) continue
+    const reason = checkCommand(command, ctx, depth + 1)
+    if (reason) return reason
+  }
+  return
+}
+
 // Returns a one-line reason when a shell command is destructive or hard to undo. `output`: what the input prints runs
 // as commands, as the inside of a substitution given to a shell does ("bash -c "$(cat <<EOF ...)"").
 export function checkShellCommand(input: string, context: GuardContext, depth = 0, output = false): string | undefined {
@@ -2252,6 +2408,25 @@ export function check(
     return typeof risk === "string" && risk ? { pattern: request.patterns[0] ?? "*", reason: risk } : undefined
   }
   return
+}
+
+// 10 Dec: the rule that turns the outward check on. Only a scheduled run's session carries it (see
+// ../schedule/rules scheduledRules); as a deny it reaches subagents through deriveSubagentSessionPermission.
+export const OUTWARD_ID = "outward"
+
+// The outward check of a permission request: a one-line reason when the session's rules hold an "outward" deny and the
+// request is a shell command that reaches outside the machine (see checkOutward). Without that rule it is off, so other
+// sessions and plain `praex run` behave as before.
+export function outward(
+  request: { permission: string; patterns: readonly string[]; metadata?: Record<string, unknown> },
+  ...rulesets: PermissionV1.Ruleset[]
+): string | undefined {
+  if (!rulesets.flat().some((rule) => rule.permission === OUTWARD_ID && rule.action === "deny")) return
+  if (request.permission !== "bash") return
+  const metadata = request.metadata ?? {}
+  const command = typeof metadata.command === "string" ? metadata.command : request.patterns.join("\n")
+  const cwd = typeof metadata.cwd === "string" ? metadata.cwd : process.cwd()
+  return checkShellCommand(command, { cwd, roots: [], home: os.homedir(), outward: true })
 }
 
 // Praex's own user config locations, for GuardContext.config: the global config folder, the folder OPENCODE_CONFIG_DIR

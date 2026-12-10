@@ -128,6 +128,12 @@ export const layer = Layer.effect(
         needsAsk = true
       }
 
+      // 10 Dec: a scheduled run's session (an "outward" deny, see ./guard outward) is refused commands that reach
+      // outside the machine in any wrapped form, whatever allows them above.
+      if (Guard.outward(request, ruleset)) {
+        return yield* new PermissionV1.DeniedError({ ruleset: ruleset.filter((rule) => rule.permission === Guard.OUTWARD_ID) })
+      }
+
       // Read-only shell commands (see ./readonly) run without asking when a "readonly" allow rule is set
       // (the TUI's manual mode). The guard below still has the last word.
       if (needsAsk && (yield* ReadOnly.evaluate(request, ruleset, approved))) needsAsk = false

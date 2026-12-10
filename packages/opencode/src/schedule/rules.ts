@@ -32,6 +32,9 @@ export function scheduledRules(): PermissionV1.Ruleset {
   return [
     ...PERMISSION_MODE_RULES.auto,
     ...OUTWARD.map((pattern) => ({ permission: "bash", pattern, action: "deny" as const })),
+    // 10 Dec: turns on the guard's outward check (src/permission/guard.ts outward), which also catches the wrapped
+    // forms the patterns miss ("git -C . push", "FOO=1 git push", "sh -c 'git push'"). A deny, so subagents inherit it.
+    { permission: "outward", pattern: "*", action: "deny" as const },
   ]
 }
 

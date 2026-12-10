@@ -23,14 +23,15 @@ describe("schedule rules", () => {
     ])
   })
 
-  test("scheduledRules is the auto rules then 12 bash denies", () => {
+  test("scheduledRules is the auto rules, 12 bash denies, then the outward deny", () => {
     const rules = scheduledRules()
     expect(rules.slice(0, 2)).toEqual([...PERMISSION_MODE_RULES.auto])
     expect(rules[0]).toMatchObject({ permission: "*", action: "allow" })
     expect(rules[1]).toMatchObject({ permission: "destructive", action: "ask" })
     const tail = rules.slice(2)
-    expect(tail).toHaveLength(12)
-    expect(tail).toEqual(OUTWARD.map((pattern) => ({ permission: "bash", pattern, action: "deny" })))
+    expect(tail).toHaveLength(13)
+    expect(tail.slice(0, 12)).toEqual(OUTWARD.map((pattern) => ({ permission: "bash", pattern, action: "deny" })))
+    expect(tail[12]).toEqual({ permission: "outward", pattern: "*", action: "deny" })
   })
 
   test("outward commands are denied, the rest allowed, destructive asks", () => {
