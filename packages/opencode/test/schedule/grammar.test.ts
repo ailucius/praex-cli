@@ -6,7 +6,7 @@ import { describeWhen, nextRun, parseWhen, ScheduleError } from "../../src/sched
 let previousTZ: string | undefined
 beforeAll(() => {
   previousTZ = process.env.TZ
-  process.env.TZ = "Europe/Sarajevo"
+  process.env.TZ = "Europe/Berlin"
 })
 afterAll(() => {
   if (previousTZ === undefined) delete process.env.TZ
@@ -66,7 +66,7 @@ describe("schedule grammar", () => {
   })
 
   test("nextRun across DST", () => {
-    // 29 Mar 2026: 02:00 -> 03:00 in Europe/Sarajevo; 02:30 does not exist that day
+    // 29 Mar 2026: 02:00 -> 03:00 in Europe/Berlin; 02:30 does not exist that day
     expect(nextRun(parseWhen("daily 02:30"), new Date("2026-03-28T03:00:00"))).toEqual(new Date("2026-03-30T02:30:00"))
     // 25 Oct 2026: 03:00 -> 02:00; daily 09:00 still lands at 09:00 local
     expect(nextRun(parseWhen("daily 09:00"), new Date("2026-10-24T10:00:00"))).toEqual(new Date("2026-10-25T09:00:00"))

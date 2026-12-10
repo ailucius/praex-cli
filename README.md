@@ -106,10 +106,15 @@ praex schedule remove <name>
 
 - **`--at` forms**: `weekdays 09:00`, `daily 07:30`, `mon,wed,fri 18:00`, `hourly`, `hourly :30`, `every 6h`. Times are local.
 - **Where results go**: each run works in its own copy of the folder and leaves its changes on a local branch named `praex/schedule/<name>/<date-time>`. Nothing is pushed, and your own checkout is never touched. A run that changes nothing leaves no branch.
-- **Outward actions are denied**: a scheduled run cannot push, create, edit, comment on, review, merge or close pull requests, open or comment on issues, create releases, run `npm publish`, or call `gh api`. It has a 60 minute limit.
+- **Outward actions are refused**: scheduled runs are refused `git push`, GitHub writes through `gh` (pull requests, issues, releases, repositories, gists, workflows and runs, secrets, variables and labels, and `gh api`), and package publishing with npm, pnpm, yarn or bun, including common wrapped forms such as `git -C . push`, `env git push`, `/usr/bin/git push` or `sh -c 'git push'`. This is best effort against a determined prompt: a script file or a program's own code that pushes is not read. A run has a 60 minute limit.
+- **Permissions**: scheduled runs use auto mode, so they can read outside the project and fetch web pages. Do not schedule prompts that act on untrusted text (issues, web pages, mail) you would not let run unattended.
+- **Config rules**: ask rules in your config are treated as in auto mode (the run goes ahead); deny rules still hold. A destructive action the guard would ask about is refused.
+- **Environment**: runs start from the OS scheduler, not your shell, so provider keys and proxy settings exported only in your shell profile are not available to them. Sign in with `praex login` or store keys with `praex auth login`. `praex schedule add` names any `*_API_KEY` variables it sees in your shell (never their values). On Linux and macOS the `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` values set when you add a schedule are kept for its runs.
 - **Linux**: runs start only while you are logged in, unless you run `loginctl enable-linger $USER` once.
 - **macOS**: a run due while the Mac sleeps starts when it wakes. A run due while it is shut down is skipped.
+- **Windows**: a console window may appear when a run starts. The XDG values above are not kept, so add schedules from a shell whose `XDG_*` settings match what the Task Scheduler sees (usually none).
 - **Remove**: `praex schedule remove <name>` deletes the timer and the working copy but keeps result branches and run history. `praex uninstall` removes every schedule.
+- **Upgrades**: a schedule runs the `praex` found on your PATH when you added it (a Homebrew or other package manager link survives upgrades). `praex schedule list` flags a binary that is gone: remove the schedule and add it again.
 
 Scheduling needs the installed `praex` binary and a git repository on a branch with at least one commit.
 
