@@ -1,7 +1,18 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { describeWhen, nextRun, parseWhen, ScheduleError } from "../../src/schedule/grammar"
 
-// Run with TZ=Europe/Sarajevo so the DST days below are real.
+// The tests set their own zone so the DST days are real on any runner. Dates are only
+// built inside tests, after beforeAll. bun runs all files in one process, so restore after.
+let previousTZ: string | undefined
+beforeAll(() => {
+  previousTZ = process.env.TZ
+  process.env.TZ = "Europe/Sarajevo"
+})
+afterAll(() => {
+  if (previousTZ === undefined) delete process.env.TZ
+  else process.env.TZ = previousTZ
+})
+
 describe("schedule grammar", () => {
   test("daily and weekdays", () => {
     expect(parseWhen("daily 09:00")).toEqual({ kind: "weekly", days: [0, 1, 2, 3, 4, 5, 6], hour: 9, minute: 0 })
@@ -56,8 +67,8 @@ describe("schedule grammar", () => {
 
   test("nextRun across DST", () => {
     // 29 Mar 2026: 02:00 -> 03:00 in Europe/Sarajevo; 02:30 does not exist that day
-    expect(nextRun(parseWhen("daily 02:30"), new Date("2026-03-28T03:00:00")).getDate()).toBe(30)
+    expect(nextRun(parseWhen("daily 02:30"), new Date("2026-03-28T03:00:00"))).toEqual(new Date("2026-03-30T02:30:00"))
     // 25 Oct 2026: 03:00 -> 02:00; daily 09:00 still lands at 09:00 local
-    expect(nextRun(parseWhen("daily 09:00"), new Date("2026-10-24T10:00:00")).getHours()).toBe(9)
+    expect(nextRun(parseWhen("daily 09:00"), new Date("2026-10-24T10:00:00"))).toEqual(new Date("2026-10-25T09:00:00"))
   })
 })
