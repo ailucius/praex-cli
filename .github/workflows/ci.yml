@@ -181,6 +181,14 @@ jobs:
           ./dist/praex.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # A real scheduled run: praex schedule add, Task Scheduler starts it, the run leaves its result branch, then
+      # praex schedule remove deletes the task. The model is a stand-in served by the script.
+      - name: Scheduled run through Task Scheduler
+        if: ${{ !cancelled() }}
+        working-directory: packages/opencode
+        timeout-minutes: 8
+        run: bun test/schedule/os-smoke.ts --bin dist/praex.exe
+
       - name: Self-update tests (zip, Windows swap, cleanup) on Windows
         if: ${{ !cancelled() }}
         working-directory: packages/opencode
@@ -212,6 +220,33 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'praex-builds'
           bun test/installation/windows-live.ts --old (Join-Path $out 'old.exe') --new (Join-Path $out 'new.exe') --installer ../../packaging/windows/install.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # The macOS side of scheduled runs: a launchd job in the runner's own login session, started with launchctl
+  # kickstart, with the schedule's runs, tests and result branch as on Windows.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Schedule tests
+        working-directory: packages/opencode
+        run: bun test --timeout 30000 test/schedule test/cli/schedule.test.ts
+
+      - name: Build the macOS binary
+        working-directory: packages/opencode
+        run: bun run script/build.ts --single --skip-embed-web-ui
+
+      - name: Scheduled run through launchd
+        working-directory: packages/opencode
+        timeout-minutes: 8
+        run: bun test/schedule/os-smoke.ts --bin dist/opencode-darwin-arm64/bin/opencode
 
   build:
     runs-on: ubuntu-24.04 # 10-27: ubuntu-latest moved to 26.04, which has no node-gyp for the tree-sitter-powershell install script
