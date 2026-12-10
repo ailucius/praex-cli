@@ -141,6 +141,9 @@ describe("addSchedule", () => {
     test("detached HEAD", () => expect(refuse({}, {}, { detach: true })).toContain("Check out a branch"))
     test("bad --at", () => void refuse({ at: "whenever" }))
     test("bad --name", () => void refuse({ name: "Bad Name" }))
+    test("a default name that fails NAME_RE", () => {
+      refuse({}, { slug: () => "Bad Name" })
+    })
     test("ship prompt", () =>
       expect(refuse({ prompt: "/ship now" })).toBe(
         "Scheduled runs stay local for now, so /ship cannot run on a schedule yet.",
@@ -295,6 +298,10 @@ describe("listLines and runsLines", () => {
     const text = runsLines([rec(), rec({ branch: null, result: "no-changes", sessionID: "ses_2", refused: 0 })]).join("\n")
     for (const part of ["2026-12-09 09:00", "nightly", "ok", "3m", "praex/schedule/nightly/20261209-0900", "refused 1", "ses_1", "no changes", "ses_2"])
       expect(text).toContain(part)
+    const failed = runsLines([rec({ branch: null, result: "failed", reason: "branch not found" })])[0]
+    expect(failed).toContain("no branch")
+    expect(failed).not.toContain("no changes")
+    expect(failed).toContain("branch not found")
     expect(runsLines([])).toEqual(["No runs yet."])
   })
 })

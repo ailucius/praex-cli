@@ -59,7 +59,7 @@ function duration(ms: number) {
 
 export function addSchedule(
   input: { prompt: string; at: string; dir: string; name?: string; model?: string; quiet?: boolean },
-  deps: { backend: Backend; file?: string; git: Git; bin: string | undefined; path: string; now(): number },
+  deps: { backend: Backend; file?: string; git: Git; bin: string | undefined; path: string; now(): number; slug?: typeof slugName },
 ): { schedule: Schedule; lines: string[] } {
   if (!deps.bin) throw new ScheduleError("praex schedule needs the installed praex binary. Install praex, then run this again.")
   const prompt = input.prompt.trim()
@@ -68,14 +68,10 @@ export function addSchedule(
     throw new ScheduleError("Scheduled runs stay local for now, so /ship cannot run on a schedule yet.")
   const when = parseWhen(input.at)
   const existing = loadSchedules(deps.file)
-  let name = input.name
-  if (name !== undefined) {
-    if (!NAME_RE.test(name))
-      throw new ScheduleError("A schedule name uses 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter or digit.")
-    if (existing.some((s) => s.name === name)) throw new ScheduleError(`A schedule named ${name} already exists. Pick another name or remove it first.`)
-  } else {
-    name = slugName(prompt, existing.map((s) => s.name))
-  }
+  const name = input.name ?? (deps.slug ?? slugName)(prompt, existing.map((s) => s.name))
+  if (!NAME_RE.test(name))
+    throw new ScheduleError("A schedule name uses 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter or digit.")
+  if (existing.some((s) => s.name === name)) throw new ScheduleError(`A schedule named ${name} already exists. Pick another name or remove it first.`)
 
   const top = deps.git(input.dir, ["rev-parse", "--show-toplevel"])
   if (top.code !== 0 || !top.stdout.trim())
@@ -183,9 +179,10 @@ export function runsLines(runs: RunRecord[]): string[] {
       r.name,
       r.result,
       duration(r.ended - r.started),
-      r.branch ?? "no changes",
+      r.branch ?? (r.result === "no-changes" ? "no changes" : "no branch"),
       `refused ${r.refused}`,
       r.sessionID ?? "no session",
+      ...(r.reason ? [r.reason] : []),
     ].join("  "),
   )
 }

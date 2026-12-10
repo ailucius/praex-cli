@@ -106,7 +106,7 @@ praex schedule remove <name>
 
 - **`--at` forms**: `weekdays 09:00`, `daily 07:30`, `mon,wed,fri 18:00`, `hourly`, `hourly :30`, `every 6h`. Times are local.
 - **Where results go**: each run works in its own copy of the folder and leaves its changes on a local branch named `praex/schedule/<name>/<date-time>`. Nothing is pushed, and your own checkout is never touched. A run that changes nothing leaves no branch.
-- **Outward actions are denied**: a scheduled run cannot push, open or edit pull requests or issues, publish a release or package, or call `gh api`. It has a 60 minute limit.
+- **Outward actions are denied**: a scheduled run cannot push, create, edit, comment on, review, merge or close pull requests, open or comment on issues, create releases, run `npm publish`, or call `gh api`. It has a 60 minute limit.
 - **Linux**: runs start only while you are logged in, unless you run `loginctl enable-linger $USER` once.
 - **macOS**: a run due while the Mac sleeps starts when it wakes. A run due while it is shut down is skipped.
 - **Remove**: `praex schedule remove <name>` deletes the timer and the working copy but keeps result branches and run history. `praex uninstall` removes every schedule.
