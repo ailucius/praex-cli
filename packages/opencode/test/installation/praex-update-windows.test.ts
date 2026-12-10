@@ -3,8 +3,11 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { deflateRawSync } from "node:zlib"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
+import { GlobalBus } from "../../src/bus/global"
+import { reportFailure } from "../../src/cli/upgrade"
 import { UpgradeFailedError } from "../../src/installation"
+import { TuiEvent } from "../../src/server/tui-event"
 import { errorMessage } from "../../src/util/error"
 import {
   assetFor,
@@ -358,7 +361,7 @@ describe("praex self-update on Windows: replacing the running exe", () => {
     expect(io.files.has(EXE_PATH)).toBe(false)
   })
 
-  test("a background update that left no praex.exe in place shows an error toast naming the .old file; other failures stay quiet", async () => {
+  test("strandedToast: a swap that left no praex.exe in place gives an error toast naming the .old file, also once wrapped; other failures give none", async () => {
     const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
     io.failRenameTo = EXE_PATH
     io.faults.push({ match: (from, to) => from.endsWith(".old") && to === EXE_PATH, code: "EACCES", times: Infinity })
@@ -396,6 +399,36 @@ describe("praex self-update on Windows: replacing the running exe", () => {
     expect(strandedToast(undone)).toBeUndefined()
     expect(strandedToast(new UpgradeFailedError({ stderr: "download failed (HTTP 503)" }))).toBeUndefined()
     expect(strandedToast(undefined)).toBeUndefined()
+  })
+
+  test("a background update that left no praex.exe in place sends that toast to the terminal UI; other failures send nothing", async () => {
+    const io = new WindowsFs({ [EXE_PATH]: "v1", [NEW]: "v2" }, [EXE_PATH])
+    io.failRenameTo = EXE_PATH
+    io.faults.push({ match: (from, to) => from.endsWith(".old") && to === EXE_PATH, code: "EACCES", times: Infinity })
+    const stranded = await swapInto(NEW, EXE_PATH, { platform: "win32", fs: io, retryDelayMs: 0 }).then(
+      () => undefined,
+      (e: Error) => e,
+    )
+    const old = io.names(BIN).find((n) => n.endsWith(".old"))!
+    const sent: { directory?: string; payload: { type: string; properties: unknown } }[] = []
+    const listen = (event: (typeof sent)[number]) => sent.push(event)
+    GlobalBus.on("event", listen)
+    try {
+      reportFailure(new UpgradeFailedError({ stderr: "download failed (HTTP 503)" }))
+      reportFailure(new Error("checksum mismatch"))
+      expect(sent).toEqual([])
+
+      reportFailure(new UpgradeFailedError({ stderr: errorMessage(stranded) }))
+      expect(sent).toHaveLength(1)
+      expect(sent[0].directory).toBe("global")
+      expect(sent[0].payload.type).toBe("tui.toast.show")
+      // what the terminal UI decodes it with
+      const props = Schema.decodeUnknownSync(TuiEvent.ToastShow.data)(sent[0].payload.properties)
+      expect(props).toMatchObject({ title: "Update could not finish", variant: "error", duration: 120_000 })
+      expect(props.message).toEndWith(`It is at ${BIN}/${old}: rename it to praex.exe.`)
+    } finally {
+      GlobalBus.off("event", listen)
+    }
   })
 
   test("a missing file is not retried", async () => {

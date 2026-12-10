@@ -43,14 +43,18 @@ export async function upgrade() {
         },
       }),
     )
-    .catch((err) => {
-      // Any other failure stays quiet: the next start tries again. This one left no praex.exe in place, so a new
-      // terminal could not start praex: the toast says which file to rename.
-      const toast = PraexUpdate.strandedToast(err)
-      if (!toast) return
-      GlobalBus.emit("event", {
-        directory: "global",
-        payload: { type: TuiEvent.ToastShow.type, properties: toast },
-      })
-    })
+    .catch(reportFailure)
+}
+
+/**
+ * A background update that failed. Any failure stays quiet (the next start tries again), except one that left no
+ * praex.exe in place: a new terminal could not start praex, so a toast says which file to rename.
+ */
+export function reportFailure(err: unknown) {
+  const toast = PraexUpdate.strandedToast(err)
+  if (!toast) return
+  GlobalBus.emit("event", {
+    directory: "global",
+    payload: { type: TuiEvent.ToastShow.type, properties: toast },
+  })
 }
