@@ -1,6 +1,7 @@
 import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
 import { RunCommand } from "./cmd/run"
+import { ScheduleCommand } from "./cmd/schedule"
 import { GenerateCommand } from "./cmd/generate"
 import { ProvidersCommand, LoginCommand, LogoutCommand } from "./cmd/providers"
 import { AgentCommand } from "./cmd/agent"
@@ -103,6 +104,7 @@ const cli = yargs(args)
   // Everyday commands first in --help; server, protocol and maintenance commands after.
   .command(TuiThreadCommand)
   .command(RunCommand)
+  .command(ScheduleCommand)
   .command(LoginCommand)
   .command(LogoutCommand)
   .command(ModelsCommand)

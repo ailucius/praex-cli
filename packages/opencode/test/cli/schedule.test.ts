@@ -1,0 +1,300 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { spawnSync } from "node:child_process"
+import {
+  addSchedule,
+  listLines,
+  realGit,
+  removeAllSchedules,
+  removeSchedule,
+  runsLines,
+} from "../../src/cli/cmd/schedule"
+import { ScheduleError } from "../../src/schedule/grammar"
+import { loadSchedules, saveSchedules, type RunRecord, type Schedule } from "../../src/schedule/store"
+import type { Backend } from "../../src/schedule/backend"
+
+let tmp: string
+beforeEach(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "praex-sched-cli-"))
+})
+afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+function fakeBackend(opts: { hint?: string; present?: Set<string>; failRemove?: boolean } = {}) {
+  const calls = { install: [] as string[], remove: [] as string[] }
+  const present = opts.present ?? new Set<string>()
+  const backend: Backend = {
+    install: (s) => {
+      calls.install.push(s.name)
+      present.add(s.name)
+    },
+    remove: (n) => {
+      calls.remove.push(n)
+      if (opts.failRemove) throw new ScheduleError("boom")
+      present.delete(n)
+    },
+    exists: (n) => present.has(n),
+    hint: () => opts.hint,
+  }
+  return { backend, calls, present }
+}
+
+function git(dir: string, ...args: string[]) {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" })
+  if (r.status !== 0) throw new Error(r.stderr)
+  return r.stdout
+}
+
+function makeRepo(opts: { commit?: boolean; detach?: boolean } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmp, "repo-"))
+  git(dir, "init", "-q", "-b", "main")
+  git(dir, "config", "user.name", "Test")
+  git(dir, "config", "user.email", "t@example.com")
+  if (opts.commit !== false) {
+    fs.writeFileSync(path.join(dir, "a.txt"), "a")
+    git(dir, "add", "a.txt")
+    git(dir, "commit", "-q", "-m", "init")
+    if (opts.detach) git(dir, "checkout", "-q", "--detach")
+  }
+  return fs.realpathSync(dir)
+}
+
+const NOW = new Date(2026, 11, 10, 8, 0).getTime()
+
+function deps(b: Backend, file: string, over: Record<string, unknown> = {}) {
+  return { backend: b, file, git: realGit, bin: "/opt/praex/praex", path: "/usr/bin", now: () => NOW, ...over }
+}
+
+describe("addSchedule", () => {
+  test("stores the schedule and describes it", () => {
+    const repo = makeRepo()
+    const sub = path.join(repo, "sub")
+    fs.mkdirSync(sub)
+    const file = path.join(tmp, "schedules.json")
+    const { backend, calls } = fakeBackend()
+    const { schedule, lines } = addSchedule(
+      { prompt: "Run the tests", at: "weekdays 09:00", dir: sub, model: "m1" },
+      deps(backend, file),
+    )
+    expect(schedule.name).toBe("run-the-tests")
+    expect(schedule.dir).toBe(repo)
+    expect(schedule.branch).toBe("main")
+    expect(schedule.model).toBe("m1")
+    expect(schedule.quiet).toBe(false)
+    expect(loadSchedules(file)).toEqual([schedule])
+    expect(calls.install).toEqual(["run-the-tests"])
+    const text = lines.join("\n")
+    expect(text).toContain("run-the-tests")
+    expect(text).toContain("weekdays at 09:00")
+    expect(text).toContain("today at 09:00")
+    expect(text).toContain("praex/schedule/run-the-tests/")
+    expect(text).toContain("Nothing is pushed")
+    expect(text).toContain("praex schedule remove run-the-tests")
+  })
+
+  test("appends the backend hint", () => {
+    const repo = makeRepo()
+    const { backend } = fakeBackend({ hint: "Run loginctl enable-linger to keep runs going." })
+    const { lines } = addSchedule(
+      { prompt: "x", at: "daily 10:00", dir: repo },
+      deps(backend, path.join(tmp, "s.json")),
+    )
+    expect(lines.at(-1)).toBe("Run loginctl enable-linger to keep runs going.")
+  })
+
+  test("a taken default name gets a suffix", () => {
+    const repo = makeRepo()
+    const file = path.join(tmp, "s.json")
+    const { backend } = fakeBackend()
+    addSchedule({ prompt: "tests", at: "daily 10:00", dir: repo }, deps(backend, file))
+    const second = addSchedule({ prompt: "tests", at: "daily 11:00", dir: repo }, deps(backend, file))
+    expect(second.schedule.name).toBe("tests-2")
+  })
+
+  describe("refusals", () => {
+    function refuse(input: Partial<Parameters<typeof addSchedule>[0]>, over: Record<string, unknown> = {}, repoOpts = {}) {
+      const repo = makeRepo(repoOpts)
+      const file = path.join(tmp, "s.json")
+      const { backend, calls } = fakeBackend()
+      let error: unknown
+      try {
+        addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, ...input }, deps(backend, file, over))
+      } catch (e) {
+        error = e
+      }
+      expect(error).toBeInstanceOf(ScheduleError)
+      expect(fs.existsSync(file)).toBe(false)
+      expect(calls.install).toEqual([])
+      return (error as Error).message
+    }
+
+    test("not a git repo", () => {
+      const dir = fs.mkdtempSync(path.join(tmp, "plain-"))
+      const { backend, calls } = fakeBackend()
+      expect(() => addSchedule({ prompt: "p", at: "daily 10:00", dir }, deps(backend, path.join(tmp, "s.json")))).toThrow(
+        ScheduleError,
+      )
+      expect(calls.install).toEqual([])
+    })
+    test("no commits", () => expect(refuse({}, {}, { commit: false })).toContain("no commits"))
+    test("detached HEAD", () => expect(refuse({}, {}, { detach: true })).toContain("Check out a branch"))
+    test("bad --at", () => void refuse({ at: "whenever" }))
+    test("bad --name", () => void refuse({ name: "Bad Name" }))
+    test("ship prompt", () =>
+      expect(refuse({ prompt: "/ship now" })).toBe(
+        "Scheduled runs stay local for now, so /ship cannot run on a schedule yet.",
+      ))
+    test("not the installed binary", () =>
+      expect(refuse({}, { bin: undefined })).toBe(
+        "praex schedule needs the installed praex binary. Install praex, then run this again.",
+      ))
+    test("taken --name", () => {
+      const repo = makeRepo()
+      const file = path.join(tmp, "s.json")
+      const { backend, calls } = fakeBackend()
+      addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, name: "nightly" }, deps(backend, file))
+      expect(() => addSchedule({ prompt: "q", at: "daily 11:00", dir: repo, name: "nightly" }, deps(backend, file))).toThrow(
+        ScheduleError,
+      )
+      expect(calls.install).toEqual(["nightly"])
+      expect(loadSchedules(file).length).toBe(1)
+    })
+  })
+
+  test("a stale OS entry is installed over", () => {
+    const repo = makeRepo()
+    const file = path.join(tmp, "s.json")
+    const { backend, calls } = fakeBackend({ present: new Set(["nightly"]) })
+    addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, name: "nightly" }, deps(backend, file))
+    expect(calls.install).toEqual(["nightly"])
+    expect(loadSchedules(file).map((s) => s.name)).toEqual(["nightly"])
+  })
+})
+
+describe("removeSchedule", () => {
+  function setup() {
+    const repo = makeRepo()
+    const file = path.join(tmp, "s.json")
+    const paths = { worktrees: path.join(tmp, "wt"), locks: path.join(tmp, "locks") }
+    const { backend, calls } = fakeBackend()
+    addSchedule({ prompt: "p", at: "daily 10:00", dir: repo, name: "nightly" }, deps(backend, file))
+    return { repo, file, paths, backend, calls }
+  }
+
+  test("removes timer, worktree, lock and the entry; keeps branches and history", () => {
+    const { repo, file, paths, backend, calls } = setup()
+    const wt = path.join(paths.worktrees, "nightly")
+    fs.mkdirSync(paths.worktrees, { recursive: true })
+    git(repo, "worktree", "add", "-q", "-b", "praex/schedule/nightly/x", wt)
+    fs.mkdirSync(paths.locks, { recursive: true })
+    fs.writeFileSync(path.join(paths.locks, "nightly.lock"), "1")
+    const runs = path.join(tmp, "runs.jsonl")
+    fs.writeFileSync(runs, "{}\n")
+    const lines = removeSchedule("nightly", { backend, file, git: realGit, paths })
+    expect(calls.remove).toEqual(["nightly"])
+    expect(fs.existsSync(wt)).toBe(false)
+    expect(fs.existsSync(path.join(paths.locks, "nightly.lock"))).toBe(false)
+    expect(loadSchedules(file)).toEqual([])
+    expect(git(repo, "branch", "--list", "praex/schedule/nightly/x")).toContain("praex/schedule/nightly/x")
+    expect(fs.existsSync(runs)).toBe(true)
+    expect(lines.join("\n")).toContain("Result branches and run history are kept.")
+  })
+
+  test("a failing git is reported, the folder is still deleted, the entry is dropped", () => {
+    const { file, paths, backend } = setup()
+    const wt = path.join(paths.worktrees, "nightly")
+    fs.mkdirSync(wt, { recursive: true })
+    fs.writeFileSync(path.join(wt, "f"), "x")
+    const lines = removeSchedule("nightly", { backend, file, git: () => ({ code: 128, stdout: "" }), paths })
+    expect(fs.existsSync(wt)).toBe(false)
+    expect(lines.join("\n")).toContain("Could not remove the working copy with git")
+    expect(loadSchedules(file)).toEqual([])
+  })
+
+  test("unknown name throws", () => {
+    const { file, paths, backend } = setup()
+    expect(() => removeSchedule("nope", { backend, file, git: realGit, paths })).toThrow(ScheduleError)
+  })
+
+  test("an OS entry already gone still drops the schedule", () => {
+    const { file, paths, backend, calls } = setup()
+    removeSchedule("nightly", { backend, file, git: realGit, paths })
+    saveSchedules([{ ...({} as Schedule), name: "nightly", dir: tmp }] as Schedule[], file)
+    removeSchedule("nightly", { backend, file, git: realGit, paths })
+    expect(calls.remove).toEqual(["nightly", "nightly"])
+    expect(loadSchedules(file)).toEqual([])
+  })
+
+  test("a failing OS removal keeps the schedule", () => {
+    const { file, paths } = setup()
+    const { backend } = fakeBackend({ failRemove: true })
+    expect(() => removeSchedule("nightly", { backend, file, git: realGit, paths })).toThrow("boom")
+    expect(loadSchedules(file).length).toBe(1)
+  })
+})
+
+describe("removeAllSchedules (uninstall)", () => {
+  test("goes on after a failure and prints a line for it", () => {
+    const file = path.join(tmp, "s.json")
+    const mk = (name: string): Schedule => ({
+      name, prompt: "p", at: "daily 10:00", dir: tmp, branch: "main", quiet: false, bin: "/b", path: "", created: 1,
+    })
+    saveSchedules([mk("a"), mk("b")], file)
+    const removed: string[] = []
+    const backend: Backend = {
+      install: () => {},
+      remove: (n) => {
+        if (n === "a") throw new ScheduleError("denied")
+        removed.push(n)
+      },
+      exists: () => true,
+      hint: () => undefined,
+    }
+    const out: string[] = []
+    removeAllSchedules((l) => out.push(l), {
+      backend: () => backend,
+      git: () => ({ code: 0, stdout: "" }),
+      file,
+      paths: { worktrees: path.join(tmp, "wt"), locks: path.join(tmp, "locks") },
+    })
+    expect(removed).toEqual(["b"])
+    expect(out).toEqual(["Could not remove the schedule a: denied"])
+  })
+})
+
+const sched = (over: Partial<Schedule> = {}): Schedule => ({
+  name: "nightly", prompt: "p", at: "daily 09:00", dir: "/home/u/proj", branch: "main",
+  quiet: false, bin: "/b", path: "", created: 1, ...over,
+})
+const rec = (over: Partial<RunRecord> = {}): RunRecord => ({
+  name: "nightly", started: new Date(2026, 11, 9, 9, 0).getTime(), ended: new Date(2026, 11, 9, 9, 3).getTime(),
+  result: "ok", exitCode: 0, sessionID: "ses_1", branch: "praex/schedule/nightly/20261209-0900",
+  filesChanged: 2, refused: 1, summary: "", ...over,
+})
+
+describe("listLines and runsLines", () => {
+  const now = new Date(2026, 11, 10, 8, 0)
+  test("empty list", () => {
+    expect(listLines([], [], () => true, now)).toEqual([
+      'No schedules. Add one with praex schedule add "<prompt>" --at "weekdays 09:00".',
+    ])
+  })
+  test("shows name, when, folder, branch, next run, last result", () => {
+    const text = listLines([sched()], [rec()], () => true, now).join("\n")
+    for (const part of ["nightly", "daily at 09:00", "/home/u/proj", "main", "today at 09:00", "ok"])
+      expect(text).toContain(part)
+    expect(text).not.toContain("timer missing")
+  })
+  test("no runs yet and a missing timer", () => {
+    const text = listLines([sched()], [], () => false, now).join("\n")
+    expect(text).toContain("no runs yet")
+    expect(text).toContain("timer missing: run praex schedule add again or remove")
+  })
+  test("runs", () => {
+    const text = runsLines([rec(), rec({ branch: null, result: "no-changes", sessionID: "ses_2", refused: 0 })]).join("\n")
+    for (const part of ["2026-12-09 09:00", "nightly", "ok", "3m", "praex/schedule/nightly/20261209-0900", "refused 1", "ses_1", "no changes", "ses_2"])
+      expect(text).toContain(part)
+    expect(runsLines([])).toEqual(["No runs yet."])
+  })
+})

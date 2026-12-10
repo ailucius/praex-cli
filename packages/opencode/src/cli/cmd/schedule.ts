@@ -1,0 +1,369 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { spawnSync } from "node:child_process"
+import type { Argv } from "yargs"
+import { cmd } from "./cmd"
+import { describeWhen, nextRun, parseWhen, ScheduleError } from "../../schedule/grammar"
+import {
+  loadSchedules,
+  NAME_RE,
+  readRuns,
+  saveSchedules,
+  SchedulePaths,
+  slugName,
+  type RunRecord,
+  type Schedule,
+} from "../../schedule/store"
+import { backendFor, realExec, type Backend } from "../../schedule/backend"
+
+// 10 Dec: same compiled-binary check as hands.ts. A scheduler entry must point at a binary that stays put.
+const isCompiled = () => Bun.main.startsWith("/$bunfs/") || Bun.main.startsWith("B:/~BUN")
+
+export type Git = (dir: string, args: string[]) => { code: number; stdout: string }
+
+export const realGit: Git = (dir, args) => {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" })
+  return { code: r.status ?? 1, stdout: r.stdout ?? "" }
+}
+
+const pad = (n: number) => String(n).padStart(2, "0")
+const DAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+function clock(d: Date) {
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function stamp(ms: number) {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock(d)}`
+}
+
+/** Local time in plain words: "today at 09:00", "tomorrow at 09:00", "Monday 14 Dec at 09:00". */
+function plainTime(d: Date, now: Date) {
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(d) - day(now)) / 86_400_000)
+  if (diff === 0) return `today at ${clock(d)}`
+  if (diff === 1) return `tomorrow at ${clock(d)}`
+  return `${DAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]} at ${clock(d)}`
+}
+
+function duration(ms: number) {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m`
+  return `${Math.floor(m / 60)}h${pad(m % 60)}m`
+}
+
+export function addSchedule(
+  input: { prompt: string; at: string; dir: string; name?: string; model?: string; quiet?: boolean },
+  deps: { backend: Backend; file?: string; git: Git; bin: string | undefined; path: string; now(): number },
+): { schedule: Schedule; lines: string[] } {
+  if (!deps.bin) throw new ScheduleError("praex schedule needs the installed praex binary. Install praex, then run this again.")
+  const prompt = input.prompt.trim()
+  if (!prompt) throw new ScheduleError("Give the prompt to run, for example praex schedule add \"run the tests\" --at \"weekdays 09:00\".")
+  if (/^\/ship(\s|$)/.test(prompt))
+    throw new ScheduleError("Scheduled runs stay local for now, so /ship cannot run on a schedule yet.")
+  const when = parseWhen(input.at)
+  const existing = loadSchedules(deps.file)
+  let name = input.name
+  if (name !== undefined) {
+    if (!NAME_RE.test(name))
+      throw new ScheduleError("A schedule name uses 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter or digit.")
+    if (existing.some((s) => s.name === name)) throw new ScheduleError(`A schedule named ${name} already exists. Pick another name or remove it first.`)
+  } else {
+    name = slugName(prompt, existing.map((s) => s.name))
+  }
+
+  const top = deps.git(input.dir, ["rev-parse", "--show-toplevel"])
+  if (top.code !== 0 || !top.stdout.trim())
+    throw new ScheduleError("Scheduled runs need a git repository. Run this inside one.")
+  if (deps.git(input.dir, ["rev-parse", "--verify", "HEAD"]).code !== 0)
+    throw new ScheduleError("This repository has no commits yet. Make a commit first, then add the schedule.")
+  const head = deps.git(input.dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+  const branch = head.stdout.trim()
+  if (head.code !== 0 || !branch || branch === "HEAD")
+    throw new ScheduleError("Check out a branch first. Scheduled runs start from a branch, not a detached commit.")
+
+  const schedule: Schedule = {
+    name,
+    prompt,
+    at: input.at,
+    dir: top.stdout.trim(),
+    branch,
+    ...(input.model ? { model: input.model } : {}),
+    quiet: !!input.quiet,
+    bin: deps.bin,
+    path: deps.path,
+    created: deps.now(),
+  }
+  // 10 Dec: install first. A stale OS entry for this name (schedule gone, entry left) is overwritten by install.
+  deps.backend.install(schedule)
+  saveSchedules([...existing, schedule], deps.file)
+
+  const now = new Date(deps.now())
+  const lines = [
+    `Scheduled ${name}: ${describeWhen(when)}.`,
+    `Next run: ${plainTime(nextRun(when, now), now)}.`,
+    `Each run works in its own copy of the folder. Results go to local branches named praex/schedule/${name}/<date-time>. Nothing is pushed.`,
+    `Remove it with: praex schedule remove ${name}`,
+  ]
+  const hint = deps.backend.hint()
+  if (hint) lines.push(hint)
+  return { schedule, lines }
+}
+
+export function removeSchedule(
+  name: string,
+  deps: { backend: Backend; file?: string; git: Git; paths?: { worktrees: string; locks: string } },
+): string[] {
+  const list = loadSchedules(deps.file)
+  const found = list.find((s) => s.name === name)
+  if (!found) throw new ScheduleError(`No schedule named ${name}.`)
+  const paths = deps.paths ?? { worktrees: SchedulePaths.worktrees(), locks: SchedulePaths.locks() }
+  const lines: string[] = []
+
+  // A failing OS removal throws: the schedule stays so the person can try again.
+  deps.backend.remove(name)
+
+  const worktree = path.join(paths.worktrees, name)
+  if (fs.existsSync(worktree)) {
+    const r = deps.git(found.dir, ["worktree", "remove", "--force", worktree])
+    if (r.code !== 0) lines.push(`Could not remove the working copy with git (${worktree}). Removing the folder instead.`)
+    try {
+      if (fs.existsSync(worktree)) fs.rmSync(worktree, { recursive: true, force: true })
+    } catch (err) {
+      lines.push(`Could not delete the working copy ${worktree}: ${(err as Error).message}`)
+    }
+  }
+  fs.rmSync(path.join(paths.locks, `${name}.lock`), { force: true })
+
+  saveSchedules(list.filter((s) => s.name !== name), deps.file)
+  lines.unshift(`Removed schedule ${name}.`)
+  lines.push("Result branches and run history are kept.")
+  return lines
+}
+
+export function listLines(
+  list: Schedule[],
+  runs: RunRecord[],
+  exists: (name: string) => boolean,
+  now: Date,
+): string[] {
+  if (list.length === 0) return ['No schedules. Add one with praex schedule add "<prompt>" --at "weekdays 09:00".']
+  const lines: string[] = []
+  for (const s of list) {
+    let next = "unknown"
+    let when = s.at
+    try {
+      const w = parseWhen(s.at)
+      when = describeWhen(w)
+      next = plainTime(nextRun(w, now), now)
+    } catch {}
+    const last = runs.find((r) => r.name === s.name)
+    lines.push(
+      `${s.name}: ${when}`,
+      `  folder: ${s.dir}`,
+      `  branch: ${s.branch}`,
+      `  next run: ${next}`,
+      `  last result: ${last ? `${last.result} (${stamp(last.started)})` : "no runs yet"}`,
+    )
+    if (!exists(s.name)) lines.push("  timer missing: run praex schedule add again or remove")
+  }
+  return lines
+}
+
+export function runsLines(runs: RunRecord[]): string[] {
+  if (runs.length === 0) return ["No runs yet."]
+  return runs.map((r) =>
+    [
+      stamp(r.started),
+      r.name,
+      r.result,
+      duration(r.ended - r.started),
+      r.branch ?? "no changes",
+      `refused ${r.refused}`,
+      r.sessionID ?? "no session",
+    ].join("  "),
+  )
+}
+
+function realBackend() {
+  return backendFor({
+    platform: process.platform,
+    home: os.homedir(),
+    exec: realExec,
+    uid: process.getuid?.(),
+    logs: SchedulePaths.logs(),
+    tmp: os.tmpdir(),
+  })
+}
+
+/** Uninstall: remove every stored schedule's OS entry and working copy. One line per failure, never stops. */
+export function removeAllSchedules(
+  print: (line: string) => void,
+  deps: { backend?: () => Backend; git?: Git; file?: string; paths?: { worktrees: string; locks: string } } = {},
+) {
+  let list: Schedule[]
+  try {
+    list = loadSchedules(deps.file)
+  } catch (err) {
+    print(`Could not read the schedules: ${(err as Error).message}`)
+    return
+  }
+  if (list.length === 0) return
+  let backend: Backend
+  try {
+    backend = (deps.backend ?? realBackend)()
+  } catch (err) {
+    print(`Could not remove the scheduled runs: ${(err as Error).message}`)
+    return
+  }
+  for (const s of list) {
+    try {
+      for (const line of removeSchedule(s.name, { backend, git: deps.git ?? realGit, file: deps.file, paths: deps.paths }))
+        if (!line.startsWith("Removed schedule") && !line.startsWith("Result branches")) print(line)
+    } catch (err) {
+      print(`Could not remove the schedule ${s.name}: ${(err as Error).message}`)
+    }
+  }
+}
+
+function isAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
+
+/** One line, exit 1 for a ScheduleError; anything else is a real bug and propagates. */
+async function guard(fn: () => void | Promise<void>) {
+  try {
+    await fn()
+  } catch (err) {
+    if (err instanceof ScheduleError) {
+      console.error(err.message)
+      process.exit(1)
+    }
+    throw err
+  }
+}
+
+const AddCommand = cmd({
+  command: "add <prompt>",
+  describe: "run a prompt on a schedule",
+  builder: (yargs: Argv) =>
+    yargs
+      .positional("prompt", { type: "string", describe: "what the agent should do", demandOption: true })
+      .option("at", { type: "string", describe: 'when to run, for example "weekdays 09:00" or "every 6h"', demandOption: true })
+      .option("name", { type: "string", describe: "name for the schedule (made from the prompt by default)" })
+      .option("model", { type: "string", describe: "model to use for the runs" })
+      .option("quiet", { type: "boolean", default: false, describe: "no desktop notice when a run ends" }),
+  handler: async (args) => {
+    await guard(() => {
+      const { lines } = addSchedule(
+        {
+          prompt: String(args.prompt),
+          at: String(args.at),
+          dir: process.cwd(),
+          name: args.name as string | undefined,
+          model: args.model as string | undefined,
+          quiet: !!args.quiet,
+        },
+        {
+          backend: realBackend(),
+          git: realGit,
+          bin: isCompiled() ? process.execPath : undefined,
+          path: process.env.PATH ?? "",
+          now: Date.now,
+        },
+      )
+      for (const line of lines) console.log(line)
+    })
+  },
+})
+
+const ListCommand = cmd({
+  command: "list",
+  describe: "show schedules and their next runs",
+  handler: async () => {
+    await guard(() => {
+      const list = loadSchedules()
+      const backend = list.length ? realBackend() : undefined
+      const runs = readRuns({ limit: 1000 })
+      for (const line of listLines(list, runs, (n) => backend!.exists(n), new Date())) console.log(line)
+    })
+  },
+})
+
+const RunsCommand = cmd({
+  command: "runs [name]",
+  describe: "show recent scheduled runs",
+  builder: (yargs: Argv) =>
+    yargs
+      .positional("name", { type: "string", describe: "only this schedule" })
+      .option("limit", { type: "number", default: 20, describe: "how many runs to show" }),
+  handler: async (args) => {
+    await guard(() => {
+      for (const line of runsLines(readRuns({ name: args.name as string | undefined, limit: Number(args.limit) || 20 })))
+        console.log(line)
+    })
+  },
+})
+
+const RunCommand = cmd({
+  command: "run <name>",
+  describe: "run a schedule now",
+  builder: (yargs: Argv) => yargs.positional("name", { type: "string", describe: "schedule name", demandOption: true }),
+  handler: async (args) => {
+    let code = 0
+    await guard(async () => {
+      const name = String(args.name)
+      const s = loadSchedules().find((x) => x.name === name)
+      if (!s) throw new ScheduleError(`No schedule named ${name}.`)
+      const { runSchedule, realSpawnRun } = await import("../../schedule/runner")
+      const { notify } = await import("../../schedule/notify")
+      const { trusted } = await import("../../config/trust")
+      const rec = await runSchedule(s, {
+        now: Date.now,
+        spawnRun: realSpawnRun,
+        notify,
+        trusted,
+        isAlive,
+        paths: { runs: SchedulePaths.runs(), locks: SchedulePaths.locks(), worktrees: SchedulePaths.worktrees() },
+      })
+      for (const line of runsLines([rec])) console.log(line)
+      if (rec.result === "failed" || rec.result === "timeout") code = 1
+    })
+    process.exit(code)
+  },
+})
+
+const RemoveCommand = cmd({
+  command: "remove <name>",
+  describe: "remove a schedule and its timer",
+  builder: (yargs: Argv) => yargs.positional("name", { type: "string", describe: "schedule name", demandOption: true }),
+  handler: async (args) => {
+    await guard(() => {
+      for (const line of removeSchedule(String(args.name), { backend: realBackend(), git: realGit })) console.log(line)
+    })
+  },
+})
+
+export const ScheduleCommand = cmd({
+  command: "schedule",
+  describe: "run prompts on a schedule, started by the OS scheduler",
+  builder: (yargs: Argv) =>
+    yargs
+      .command(AddCommand)
+      .command(ListCommand)
+      .command(RunsCommand)
+      .command(RunCommand)
+      .command(RemoveCommand)
+      .demandCommand(1, "Run praex schedule add, list, runs, run or remove."),
+  handler: () => {},
+})

@@ -8,6 +8,7 @@ import path from "path"
 import os from "os"
 import { Filesystem } from "@/util/filesystem"
 import { Process } from "@/util/process"
+import { removeAllSchedules } from "./schedule"
 import {
   readUserPathRaw,
   removeFromUserPath,
@@ -157,6 +158,9 @@ async function showRemovalSummary(targets: RemovalTargets, method: Installation.
 async function executeUninstall(method: Installation.Method, targets: RemovalTargets) {
   const spinner = prompts.spinner()
   const errors: string[] = []
+
+  // 10 Dec: scheduled runs live in the OS scheduler, so remove them while their list still exists.
+  removeAllSchedules((line) => prompts.log.warn(line))
 
   for (const dir of targets.directories) {
     if (dir.keep) {
