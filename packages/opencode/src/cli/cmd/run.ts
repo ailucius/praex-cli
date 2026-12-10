@@ -25,6 +25,7 @@ import { FormatError, FormatUnknownError } from "../error"
 import { INTERACTIVE_INPUT_ERROR, resolveInteractiveStdin } from "./run/runtime.stdin"
 import { StartupWatch } from "./run/startup-watch"
 import { isSignedOutMessage } from "@/plugin/praex-cloud"
+import { isPermissionDenial, scheduleSource, scheduledRules } from "@/schedule/rules"
 
 // What the model is told when a call needs approval in a run nobody is watching.
 const HEADLESS_REFUSAL =
@@ -464,6 +465,12 @@ export const RunCommand = effectCmd({
             },
           ]
 
+      // 10 Dec: a scheduled run (started by the OS scheduler, env PRAEX_SESSION_SOURCE=schedule:<name>) is local and
+      // headless: its session is tagged with the source and carries the scheduled rules after the headless denies,
+      // so the outward denies win over the auto allow (last wins). Without the env var nothing here changes.
+      const source = !args.interactive && !args.attach ? scheduleSource() : undefined
+      const sessionRules: PermissionV1.Ruleset = source ? [...rules, ...scheduledRules()] : rules
+
       function title() {
         if (args.title === undefined) return
         if (args.title !== "") return args.title
@@ -535,7 +542,8 @@ export const RunCommand = effectCmd({
         const name = title()
         const result = await sdk.session.create({
           title: name,
-          permission: [...rules],
+          permission: [...sessionRules],
+          ...(source ? { metadata: { source } } : {}),
         })
         const id = result.data?.id
         if (!id) {
@@ -783,6 +791,12 @@ export const RunCommand = effectCmd({
               if (part.sessionID !== sessionID) continue
 
               if (part.type === "tool" && (part.state.status === "completed" || part.state.status === "error")) {
+                if (part.state.status === "error" && isPermissionDenial(part.state.error)) {
+                  // 10 Dec: a deny rule never asks, so a refused outward call shows up here, not at permission.asked
+                  const input = part.state.input as Record<string, unknown>
+                  const target = typeof input.command === "string" ? input.command : typeof input.filePath === "string" ? input.filePath : "*"
+                  emit("permission.refused", { permission: part.tool, patterns: [target], kind: "denied" })
+                }
                 if (emit("tool_use", { part })) continue
                 if (part.state.status === "completed") {
                   await tool(part)
@@ -895,6 +909,11 @@ export const RunCommand = effectCmd({
                   UI.Style.TEXT_NORMAL +
                     `permission requested: ${permission.permission} (${permission.patterns.join(", ")}); auto-rejecting`,
                 )
+                emit("permission.refused", {
+                  permission: permission.permission,
+                  patterns: permission.patterns,
+                  kind: "asked",
+                })
                 // a refusal without a message ends the turn; with one the model is told why and carries on
                 await client.permission.reply({
                   requestID: permission.id,
