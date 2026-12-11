@@ -6,7 +6,7 @@ import path from "node:path"
 import { Effect } from "effect"
 import { AppRuntime } from "@/effect/app-runtime"
 import { Auth } from "@/auth"
-import { exchangeRefreshToken, expiresAt } from "@/plugin/praex-cloud"
+import { exchangeRefreshToken, expiresAt, isGuestAuth } from "@/plugin/praex-cloud"
 import { InstanceRuntime } from "@/project/instance-runtime"
 import { SessionLive, type LiveSession } from "@/session/live"
 import {
@@ -56,7 +56,7 @@ const writeAuth = (info: { refresh: string; access: string; expires: number }) =
 /** The signed-in Praex user's Firebase ID token, refreshed when it is close to expiry. */
 export async function praexCredential(opts: { force?: boolean; fake?: boolean } = {}): Promise<Credential> {
   const info = await readAuth().catch(() => undefined)
-  if (!info || info.type !== "oauth" || !info.refresh) throw new SignedOutError()
+  if (!info || info.type !== "oauth" || !info.refresh || isGuestAuth(info)) throw new SignedOutError()
   let token = info.access
   let exp = info.expires
   if (!opts.fake && (opts.force || !token || exp < Date.now() + REFRESH_BEFORE_MS)) {

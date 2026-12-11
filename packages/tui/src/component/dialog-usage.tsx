@@ -7,7 +7,7 @@ import { useSync } from "../context/sync"
 import { usePraexAccount } from "../context/praex-account"
 import { usePraex } from "./use-praex"
 import * as Model from "../util/model"
-import { allowanceLine, UPGRADE_HINT } from "../util/praex-account"
+import { allowanceLine, GUEST_SIGNIN_HINT, UPGRADE_HINT } from "../util/praex-account"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -102,15 +102,28 @@ export function DialogUsage(props: { sessionID?: string }) {
 
       {/* 10-22: the hosted plan and what is left of today's allowance */}
       <Show
-        when={praex.signedIn()}
-        fallback={<text fg={theme.textMuted}>Not signed in to Praex. Type /login to use {praex.freeName()} for free.</text>}
+        when={praex.signedIn() || praex.guest() || account.account()?.guest}
+        fallback={
+          <text fg={theme.textMuted}>
+            Guest trial ready for {praex.freeName()} (no sign-in). Type /login for 7.5x the daily allowance.
+          </text>
+        }
       >
         <box>
-          <text fg={theme.text}>{account.account()?.signedIn ? allowanceLine(account.account()!) : "Praex plan · reading…"}</text>
+          <text fg={theme.text}>
+            {account.account()?.signedIn || account.account()?.guest
+              ? allowanceLine(account.account()!)
+              : praex.guest()
+                ? "Guest trial · reading…"
+                : "Praex plan · reading…"}
+          </text>
           <Show when={account.account()?.error}>
             <text fg={theme.textMuted}>{account.account()?.error}</text>
           </Show>
-          <Show when={account.account()?.plan === "free"}>
+          <Show when={account.account()?.guest}>
+            <text fg={theme.textMuted}>{GUEST_SIGNIN_HINT}</text>
+          </Show>
+          <Show when={account.account()?.signedIn && account.account()?.plan === "free"}>
             <text fg={theme.textMuted}>{UPGRADE_HINT}</text>
           </Show>
         </box>

@@ -40,6 +40,29 @@ export async function exchangeRefreshToken(refreshToken: string): Promise<TokenR
   return (await res.json()) as TokenResponse
 }
 
+// Zero-signup CLI guest trial: Firebase Anonymous Auth, enforced by praex-gateway's
+// per-guest (ANON_DAILY_TOKENS) and per-IP (ANON_IP_DAILY_TOKENS) daily limits on the free tier only.
+export const GUEST_ACCOUNT_ID = "guest"
+export const isGuestAuth = (entry: { type?: string; accountId?: string } | undefined) =>
+  entry?.type === "oauth" && entry.accountId === GUEST_ACCOUNT_ID
+
+export async function signUpGuestToken(): Promise<TokenResponse | undefined> {
+  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ returnSecureToken: true }),
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined)
+  if (!res || !res.ok) return undefined
+  const j = (await res.json().catch(() => undefined)) as { idToken?: unknown; refreshToken?: unknown; expiresIn?: unknown } | undefined
+  if (typeof j?.idToken !== "string" || !j.idToken || typeof j?.refreshToken !== "string" || !j.refreshToken) return undefined
+  return {
+    id_token: j.idToken,
+    refresh_token: j.refreshToken,
+    expires_in: typeof j.expiresIn === "string" || typeof j.expiresIn === "number" ? j.expiresIn : 3600,
+  }
+}
+
 export function expiresAt(tokens: TokenResponse) {
   return Date.now() + Number(tokens.expires_in ?? 3600) * 1000
 }
@@ -75,11 +98,12 @@ export async function redeemPairCode(baseURL: string, code: string, verifier: st
     return undefined
   }
 }
-// What the browser sign-in calls out to; tests swap these so nothing opens a browser or reaches Google.
+// What the browser sign-in and guest trial call out to; tests swap these so nothing opens a browser or reaches Google.
 export const signInDeps = {
   open: (url: string) => open(url).then(() => {}),
   exchange: (refreshToken: string) => exchangeRefreshToken(refreshToken),
   redeem: async (code: string, verifier: string) => redeemPairCode((await trustedGateway()).baseURL, code, verifier),
+  signUpGuest: () => signUpGuestToken(),
 }
 /**
  * The tokens behind the code the browser sent to the callback. A pairing code is redeemed with this sign-in's verifier.
@@ -422,7 +446,55 @@ async function readAuthFile(file: string): Promise<Record<string, any>> {
 
 export async function praexSignedIn(authFile = path.join(Global.Path.data, "auth.json")) {
   const entry = (await readAuthFile(authFile))["praex-cloud"]
-  return entry?.type === "oauth" && typeof entry.refresh === "string" && entry.refresh.length > 0
+  return entry?.type === "oauth" && typeof entry.refresh === "string" && entry.refresh.length > 0 && !isGuestAuth(entry)
+}
+
+export async function praexGuest(authFile = path.join(Global.Path.data, "auth.json")) {
+  const entry = (await readAuthFile(authFile))["praex-cloud"]
+  return isGuestAuth(entry) && typeof entry.refresh === "string" && entry.refresh.length > 0
+}
+
+const signedOutFlagPath = () => path.join(Global.Path.state, "praex-signed-out")
+
+export async function markPraexSignedOut(flagFile = signedOutFlagPath()) {
+  await fs.mkdir(path.dirname(flagFile), { recursive: true }).catch(() => {})
+  await fs.writeFile(flagFile, new Date().toISOString()).catch(() => {})
+  accountCache = undefined
+  cachedToken = undefined
+}
+
+export async function clearPraexSignedOut(flagFile = signedOutFlagPath()) {
+  await fs.rm(flagFile, { force: true }).catch(() => {})
+  accountCache = undefined
+  cachedToken = undefined
+}
+
+export async function guestAutoAllowed(opts: { env?: Record<string, string | undefined>; flagFile?: string } = {}) {
+  const env = opts.env ?? process.env
+  if (env.PRAEX_NO_GUEST === "1") return false
+  if ((env.PRAEX_SESSION_SOURCE ?? "").startsWith("schedule:")) return false
+  try {
+    await fs.access(opts.flagFile ?? signedOutFlagPath())
+    return false
+  } catch {
+    return true
+  }
+}
+
+function requestedModelFromInit(init?: RequestInit): string | undefined {
+  const raw =
+    typeof init?.body === "string"
+      ? init.body
+      : init?.body instanceof Uint8Array
+        ? new TextDecoder().decode(init.body)
+        : undefined
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as { model?: unknown }
+    return typeof parsed?.model === "string" && parsed.model ? parsed.model : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export async function otherProviderConfigured(
@@ -456,6 +528,7 @@ export async function praexAccessToken(authFile = path.join(Global.Path.data, "a
 // gateways send no resetsAt (the allowance starts over at midnight UTC) and no email or name.
 export type PraexAccount = {
   signedIn: boolean
+  guest?: boolean
   plan?: string
   used?: number
   inFlight?: number
@@ -477,12 +550,14 @@ export function parseAccount(body: unknown, now = new Date()): PraexAccount {
   const b = (body ?? {}) as Record<string, unknown>
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined)
   const str = (v: unknown) => (typeof v === "string" && v ? v : undefined)
+  const guest = b.anon === true
   const used = num(b.used)
   const inFlight = num(b.inFlight) ?? 0
   const allowance = num(b.allowance)
   const resetsAt = str(b.resetsAt) && !Number.isNaN(Date.parse(b.resetsAt as string)) ? (b.resetsAt as string) : nextMidnightUTC(now)
   return {
-    signedIn: true,
+    signedIn: !guest,
+    ...(guest ? { guest: true } : {}),
     ...(str(b.plan) ? { plan: str(b.plan) } : {}),
     ...(used !== undefined ? { used, inFlight } : {}),
     ...(allowance ? { allowance } : {}),
@@ -497,21 +572,28 @@ export function parseAccount(body: unknown, now = new Date()): PraexAccount {
 const ACCOUNT_TTL_MS = 15_000 // clients refresh after replies; several clients share one gateway read
 let accountCache: { at: number; value: PraexAccount } | undefined
 export async function praexAccount(opts: { fresh?: boolean; authFile?: string } = {}): Promise<PraexAccount> {
-  if (!(await praexSignedIn(opts.authFile))) {
+  const signedIn = await praexSignedIn(opts.authFile)
+  const guest = !signedIn && (await praexGuest(opts.authFile))
+  if (!signedIn && !guest) {
     accountCache = undefined
     return { signedIn: false }
   }
   if (!opts.fresh && accountCache && Date.now() - accountCache.at < ACCOUNT_TTL_MS) return accountCache.value
   const token = await praexAccessToken(opts.authFile)
-  if (!token) return { signedIn: true, error: "Your Praex sign-in has expired. Sign in again." }
+  if (!token)
+    return guest
+      ? { signedIn: false, guest: true, error: "Your guest session expired. Send a message or type /login." }
+      : { signedIn: true, error: "Your Praex sign-in has expired. Sign in again." }
   const { baseURL } = await trustedGateway()
   const res = await fetch(`${baseURL.replace(/\/+$/, "")}/billing/plan`, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(8000),
   }).catch(() => undefined)
-  if (!res) return accountCache?.value ?? { signedIn: true, error: "Couldn't reach Praex to read your plan." }
-  if (!res.ok) return accountCache?.value ?? { signedIn: true, error: `Praex couldn't read your plan (${res.status}).` }
-  const value = parseAccount(await res.json().catch(() => ({})))
+  if (!res) return accountCache?.value ?? { signedIn, ...(guest ? { guest: true } : {}), error: "Couldn't reach Praex to read your plan." }
+  if (!res.ok)
+    return accountCache?.value ?? { signedIn, ...(guest ? { guest: true } : {}), error: `Praex couldn't read your plan (${res.status}).` }
+  const parsed = parseAccount(await res.json().catch(() => ({})))
+  const value: PraexAccount = guest ? { ...parsed, signedIn: false, guest: true } : parsed
   accountCache = { at: Date.now(), value }
   return value
 }
@@ -649,6 +731,7 @@ export async function PraexCloudAuthPlugin(input: PluginInput): Promise<Hooks> {
               callback: async () => {
                 try {
                   const tokens = await tokensPromise
+                  await clearPraexSignedOut()
                   return {
                     type: "success" as const,
                     refresh: tokens.refresh_token,
@@ -675,6 +758,7 @@ export async function PraexCloudAuthPlugin(input: PluginInput): Promise<Hooks> {
               callback: async (code: string) => {
                 const tokens = await exchangeRefreshToken(code.trim())
                 if (!tokens) return { type: "failed" as const }
+                await clearPraexSignedOut()
                 return {
                   type: "success" as const,
                   refresh: tokens.refresh_token,
@@ -688,33 +772,39 @@ export async function PraexCloudAuthPlugin(input: PluginInput): Promise<Hooks> {
       ],
       async loader(getAuth) {
         const auth = await getAuth()
-        // 10-20 (audit5 F7): never signed in used to return no fetch at all, so `praex run` sent the prompt
-        // to the gateway without a token and printed its 401. The wrapper now always runs and answers a
-        // signed-out request locally (below), so the prompt never leaves the machine.
+        // 10-20 (audit5 F7): never signed in used to send the prompt to the gateway without a token and print 401.
+        // Now, on the free hosted model (unless guest mode is disabled, scheduled, or the user ran praex logout),
+        // we mint one Firebase anonymous guest session on first prompt (enforced by praex-gateway's per-guest and
+        // per-IP daily limits) and fall back cleanly to signedOutFetch() locally if unavailable.
         let refreshPromise: Promise<string> | undefined
+        let guestPromise: Promise<string | undefined> | undefined
 
         return {
           apiKey: OAUTH_DUMMY_KEY,
-          // read by the desktop/web app to know a Praex account is connected (options reach the client)
-          signedIn: auth.type === "oauth",
+          // read by the TUI/desktop app: guest sessions still count as not signed in so /login stays offered
+          signedIn: auth?.type === "oauth" && !isGuestAuth(auth),
+          guest: isGuestAuth(auth),
           async fetch(requestInput: RequestInfo | URL, init?: RequestInit) {
             const headers = new Headers(init?.headers)
             headers.delete("authorization")
 
-            const current = await getAuth()
-            if (current.type !== "oauth") return signedOutFetch()
-            // never hand the token to any other host
+            // never hand any token (or mint a guest session) for another host
             const target = requestInput instanceof Request ? requestInput.url : String(requestInput)
             if (URL.canParse(target) && new URL(target).origin !== gatewayOrigin)
               return fetch(requestInput, { ...init, headers })
 
-            let access = current.access
-            if (!access || current.expires < Date.now() + REFRESH_SKEW_MS) {
-              if (!refreshPromise) {
-                refreshPromise = exchangeRefreshToken(current.refresh)
+            const current = await getAuth()
+            let access: string | undefined
+            if (current?.type !== "oauth") {
+              const model = requestedModelFromInit(init)
+              const freeId = freeModelID(lineup)
+              const allowGuest = (!model || model === freeId) && (await guestAutoAllowed())
+              if (!allowGuest) return signedOutFetch()
+              if (!guestPromise) {
+                guestPromise = signInDeps
+                  .signUpGuest()
                   .then(async (tokens) => {
-                    if (!tokens)
-                      throw new Error("Praex sign-in expired. Sign in again.")
+                    if (!tokens) return undefined
                     await input.client.auth.set({
                       path: { id: "praex-cloud" },
                       body: {
@@ -722,15 +812,45 @@ export async function PraexCloudAuthPlugin(input: PluginInput): Promise<Hooks> {
                         refresh: tokens.refresh_token,
                         access: tokens.id_token,
                         expires: expiresAt(tokens),
+                        ...{ accountId: GUEST_ACCOUNT_ID },
                       },
                     })
+                    accountCache = undefined
                     return tokens.id_token
                   })
+                  .catch(() => undefined)
                   .finally(() => {
-                    refreshPromise = undefined
+                    guestPromise = undefined
                   })
               }
-              access = await refreshPromise
+              access = await guestPromise
+              if (!access) return signedOutFetch()
+            } else {
+              access = current.access
+              if (!access || current.expires < Date.now() + REFRESH_SKEW_MS) {
+                if (!refreshPromise) {
+                  refreshPromise = signInDeps
+                    .exchange(current.refresh)
+                    .then(async (tokens) => {
+                      if (!tokens) throw new Error("Praex sign-in expired. Sign in again.")
+                      await input.client.auth.set({
+                        path: { id: "praex-cloud" },
+                        body: {
+                          type: "oauth",
+                          refresh: tokens.refresh_token,
+                          access: tokens.id_token,
+                          expires: expiresAt(tokens),
+                          ...(current.accountId ? { accountId: current.accountId } : {}),
+                        },
+                      })
+                      return tokens.id_token
+                    })
+                    .finally(() => {
+                      refreshPromise = undefined
+                    })
+                }
+                access = await refreshPromise
+              }
             }
 
             headers.set("authorization", `Bearer ${access}`)

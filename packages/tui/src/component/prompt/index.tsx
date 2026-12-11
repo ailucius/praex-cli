@@ -1689,7 +1689,9 @@ export function Prompt(props: PromptProps) {
                             <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>{currentProviderLabel()}</text>
                           </Show>
                           <Show when={local.model.current()?.providerID === "praex-cloud" && !praex.signedIn()}>
-                            <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>· not signed in</text>
+                            <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>
+                              {/·\s*free$/i.test(local.model.parsed().model) ? "· guest trial" : "· not signed in"}
+                            </text>
                           </Show>
                           <Show when={showVariant()}>
                             <text fg={fadeColor(theme.textMuted, variantMetaAlpha())}>·</text>

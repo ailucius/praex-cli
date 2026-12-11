@@ -20,7 +20,7 @@ import { Config } from "@/config/config"
 import { SessionShareTable } from "@opencode-ai/core/share/sql"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
-import { exchangeRefreshToken, expiresAt, trustedGateway } from "@/plugin/praex-cloud"
+import { exchangeRefreshToken, expiresAt, isGuestAuth, trustedGateway } from "@/plugin/praex-cloud"
 import { buildSnapshot } from "./snapshot"
 
 const PRAEX_PROVIDER = "praex-cloud"
@@ -66,7 +66,7 @@ export const layer = Layer.effect(
     // A fresh Firebase ID token for the signed-in Praex account, refreshed when it is about to expire.
     const token = Effect.fn("ShareNext.token")(function* () {
       const info = yield* auth.get(PRAEX_PROVIDER).pipe(Effect.orElseSucceed(() => undefined))
-      if (!info || info.type !== "oauth" || !info.refresh) return yield* fail(NOT_SIGNED_IN)
+      if (!info || info.type !== "oauth" || !info.refresh || isGuestAuth(info)) return yield* fail(NOT_SIGNED_IN)
       if (info.access && info.expires > Date.now() + REFRESH_SKEW_MS) return info.access
       const fresh = yield* Effect.tryPromise(() => exchangeRefreshToken(info.refresh)).pipe(
         Effect.orElseSucceed(() => undefined),

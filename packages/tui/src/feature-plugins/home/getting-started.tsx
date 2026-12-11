@@ -30,8 +30,8 @@ function View(props: { api: TuiPluginApi; first: boolean; signedIn: boolean }) {
       <Show when={!props.signedIn}>
         <box flexDirection="row">
           <text fg={theme().textMuted} wrapMode="word">
-            Type <span style={{ fg: theme().text }}>/login</span> to use {free()} for free, or{" "}
-            <span style={{ fg: theme().text }}>{connect() || "/keys"}</span> for your own keys.
+            Try {free()} right now with no sign-in. Type <span style={{ fg: theme().text }}>/login</span> for 7.5x the
+            daily limit, or <span style={{ fg: theme().text }}>{connect() || "/keys"}</span> for your own keys.
           </text>
         </box>
       </Show>

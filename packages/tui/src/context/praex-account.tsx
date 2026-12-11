@@ -37,9 +37,12 @@ export const { use: usePraexAccount, provider: PraexAccountProvider } = createSi
       return pending
     }
 
-    // after replies: a session going idle
+    // after replies: a session going idle (refresh right away if a first guest turn may have just started)
     const off = event.on("session.status", (evt) => {
-      if (evt.properties.status.type === "idle") void refresh()
+      if (evt.properties.status.type === "idle") {
+        const cur = account()
+        void refresh(!cur?.signedIn && !cur?.guest)
+      }
     })
     onCleanup(off)
 

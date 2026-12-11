@@ -16,6 +16,7 @@ export function usePraex() {
   const provider = createMemo(() => sync.data.provider.find((item) => item.id === "praex-cloud"))
   return {
     signedIn: createMemo(() => provider()?.options?.signedIn === true),
+    guest: createMemo(() => provider()?.options?.guest === true),
     freeName: createMemo(() => freeModelName(provider()?.models)),
   }
 }

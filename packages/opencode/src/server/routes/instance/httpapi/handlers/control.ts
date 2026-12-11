@@ -15,6 +15,10 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       payload: Auth.Info
     }) {
       yield* auth.set(ctx.params.providerID, ctx.payload).pipe(Effect.orDie)
+      if (ctx.params.providerID === "praex-cloud") {
+        const { clearPraexSignedOut, isGuestAuth } = yield* Effect.promise(() => import("@/plugin/praex-cloud"))
+        if (!isGuestAuth(ctx.payload)) yield* Effect.promise(() => clearPraexSignedOut())
+      }
       return true
     })
 
@@ -22,6 +26,10 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       params: { providerID: ProviderV2.ID }
     }) {
       yield* auth.remove(ctx.params.providerID).pipe(Effect.orDie)
+      if (ctx.params.providerID === "praex-cloud") {
+        const { markPraexSignedOut } = yield* Effect.promise(() => import("@/plugin/praex-cloud"))
+        yield* Effect.promise(() => markPraexSignedOut())
+      }
       return true
     })
 

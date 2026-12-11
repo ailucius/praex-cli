@@ -1542,11 +1542,24 @@ export const layer = Layer.effect(
           mergeProvider(providerID, partial)
         }
 
-        // Praex signed out: answer locally instead of uploading the prompt for a 401 (10-20 audit F7). It runs
-        // after the config step because a never-signed-in user's praex-cloud only exists from that step on.
+        // Praex signed out: let the Praex auth loader handle lazy anonymous guest trial on the free tier
+        // (and answer locally with signedOutFetch when guest mode is disabled, scheduled, or on paid tiers).
+        // Runs after the config step because a never-signed-in user's praex-cloud only exists from that step on.
         const praexID = ProviderV2.ID.make("praex-cloud")
-        if (providers[praexID] && !(yield* auth.get(praexID).pipe(Effect.orDie)))
-          mergeProvider(praexID, { options: { fetch: signedOutFetch } })
+        if (providers[praexID] && !(yield* auth.get(praexID).pipe(Effect.orDie))) {
+          const praexPlugin = plugins.findLast((p) => p.auth?.provider === praexID && p.auth.loader)
+          if (praexPlugin?.auth?.loader) {
+            const options = yield* Effect.promise(() =>
+              praexPlugin.auth!.loader!(
+                () => bridge.promise(auth.get(praexID).pipe(Effect.orDie)) as any,
+                toPublicInfo(database[praexID]),
+              ),
+            )
+            mergeProvider(praexID, { options: options ?? {} })
+          } else {
+            mergeProvider(praexID, { options: { fetch: signedOutFetch } })
+          }
+        }
 
         const gitlab = ProviderV2.ID.make("gitlab")
         if (discoveryLoaders[gitlab] && providers[gitlab] && isProviderAllowed(gitlab)) {

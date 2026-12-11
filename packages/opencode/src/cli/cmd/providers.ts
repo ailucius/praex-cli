@@ -531,15 +531,18 @@ export const LogoutCommand = effectCmd({
   instance: false,
   handler: Effect.fn("Cli.logout")(function* () {
     const authSvc = yield* Auth.Service
+    const { markPraexSignedOut } = yield* Effect.promise(() => import("@/plugin/praex-cloud"))
     UI.empty()
     yield* Prompt.intro("Sign out of Praex")
     const all = yield* Effect.orDie(authSvc.all())
     if (!all["praex-cloud"]) {
+      yield* Effect.promise(() => markPraexSignedOut())
       yield* Prompt.log.info("Not signed in to Praex. `praex auth logout` manages other credentials.")
       yield* Prompt.outro("Done")
       return
     }
     yield* Effect.orDie(authSvc.remove("praex-cloud"))
+    yield* Effect.promise(() => markPraexSignedOut())
     yield* Prompt.outro("Signed out")
   }),
 })
@@ -585,6 +588,10 @@ export const ProvidersLogoutCommand = effectCmd({
         )
     if (!provider) return yield* fail(`Unknown configured provider "${args.provider}"`)
     yield* Effect.orDie(authSvc.remove(provider))
+    if (provider === "praex-cloud") {
+      const { markPraexSignedOut } = yield* Effect.promise(() => import("@/plugin/praex-cloud"))
+      yield* Effect.promise(() => markPraexSignedOut())
+    }
     yield* Prompt.outro("Logout successful")
   }),
 })

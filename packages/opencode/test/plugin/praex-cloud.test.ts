@@ -5,15 +5,22 @@ import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
 import {
   BAKED_LINEUP,
+  clearPraexSignedOut,
   freeModelID,
   gatewayURLAllowed,
+  GUEST_ACCOUNT_ID,
+  guestAutoAllowed,
   hostedLineup,
   hostedProvider,
+  isGuestAuth,
+  markPraexSignedOut,
   otherProviderConfigured,
   parseAccount,
   nextMidnightUTC,
   parseLineup,
   pinGateway,
+  praexGuest,
+  praexSignedIn,
   PraexCloudAuthPlugin,
   isSignedOutMessage,
   signedOutFetch,
@@ -295,25 +302,175 @@ describe("praex-cloud hosted lineup", () => {
     }
   })
 
-  test("never signed in: the prompt is answered locally and never reaches the gateway", async () => {
+  test("never signed in (guest disabled or failed): the prompt is answered locally and never reaches the gateway", async () => {
     const seen: string[] = []
     const server = Bun.serve({ port: 0, fetch(req) { seen.push(new URL(req.url).pathname); return new Response("{}") } })
     const prev = process.env.PRAEX_GATEWAY_URL
+    const prevNoGuest = process.env.PRAEX_NO_GUEST
+    const origSignUp = signInDeps.signUpGuest
     process.env.PRAEX_GATEWAY_URL = `http://127.0.0.1:${server.port}/v1`
+    process.env.PRAEX_NO_GUEST = "1"
+    signInDeps.signUpGuest = async () => {
+      throw new Error("should not call signUpGuest when disabled")
+    }
     try {
       const hooks = await PraexCloudAuthPlugin({ client: { auth: { set: async () => {} } } } as any)
       await hooks.config!({ provider: {} } as any)
       const opts: any = await hooks.auth!.loader!(async () => ({ type: "none" }) as any, {} as any)
       expect(opts.signedIn).toBe(false)
+      expect(opts.guest).toBe(false)
       const res: Response = await opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, { method: "POST", body: "{}" })
       expect(res.status).toBe(401)
       expect(((await res.json()) as any).error.message).toBe(signedOutMessage())
       expect(seen.filter((p) => p !== "/v1/models")).toEqual([])
+
+      // Also when guest auto-mint is allowed but Firebase returns undefined (offline): fails closed locally
+      delete process.env.PRAEX_NO_GUEST
+      signInDeps.signUpGuest = async () => undefined
+      const res2: Response = await opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "velox-ii-baked" }),
+      })
+      expect(res2.status).toBe(401)
+      expect(seen.filter((p) => p !== "/v1/models")).toEqual([])
     } finally {
+      signInDeps.signUpGuest = origSignUp
       if (prev === undefined) delete process.env.PRAEX_GATEWAY_URL
       else process.env.PRAEX_GATEWAY_URL = prev
+      if (prevNoGuest === undefined) delete process.env.PRAEX_NO_GUEST
+      else process.env.PRAEX_NO_GUEST = prevNoGuest
       server.stop(true)
     }
+  })
+
+  test("zero-signup guest tryout: mints once for free tier, saves guest accountId, blocks paid tiers and refreshes safely", async () => {
+    const seen: { url: string; auth: string | null }[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        seen.push({ url: new URL(req.url).pathname, auth: req.headers.get("authorization") })
+        return new Response("{}")
+      },
+    })
+    const prev = process.env.PRAEX_GATEWAY_URL
+    const prevNoGuest = process.env.PRAEX_NO_GUEST
+    const origSignUp = signInDeps.signUpGuest
+    const origExchange = signInDeps.exchange
+    await clearPraexSignedOut()
+    delete process.env.PRAEX_NO_GUEST
+    process.env.PRAEX_GATEWAY_URL = `http://127.0.0.1:${server.port}/v1`
+    let saved: any = undefined
+    let signUpCalls = 0
+    signInDeps.signUpGuest = async () => {
+      signUpCalls++
+      await Bun.sleep(10)
+      return { id_token: "GUEST_TOK_1", refresh_token: "GUEST_REF_1", expires_in: 3600 }
+    }
+    signInDeps.exchange = async (refresh) => {
+      expect(refresh).toBe("GUEST_REF_1")
+      return { id_token: "GUEST_TOK_2", refresh_token: "GUEST_REF_2", expires_in: 3600 }
+    }
+    try {
+      const hooks = await PraexCloudAuthPlugin({
+        client: {
+          auth: {
+            set: async ({ body }: any) => {
+              saved = body
+            },
+          },
+        },
+      } as any)
+      await hooks.config!({ provider: {} } as any)
+      const opts: any = await hooks.auth!.loader!(async () => saved, {} as any)
+      expect(opts.signedIn).toBe(false)
+      expect(opts.guest).toBe(false)
+
+      // Paid model refuses locally without minting a guest session
+      const paidRes: Response = await opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "faber-ii" }),
+      })
+      expect(paidRes.status).toBe(401)
+      expect(signUpCalls).toBe(0)
+
+      // Two overlapping free-tier turns share one single-flight guest mint
+      const [r1, r2] = await Promise.all([
+        opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+          method: "POST",
+          body: JSON.stringify({ model: "velox-ii-baked" }),
+        }),
+        opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+          method: "POST",
+          body: JSON.stringify({ model: "velox-ii-baked" }),
+        }),
+      ])
+      expect(r1.status).toBe(200)
+      expect(r2.status).toBe(200)
+      expect(signUpCalls).toBe(1)
+      expect(saved.accountId).toBe(GUEST_ACCOUNT_ID)
+      expect(isGuestAuth(saved)).toBe(true)
+
+      // Next turn reuses saved guest token without re-minting
+      await opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "velox-ii-baked" }),
+      })
+      expect(signUpCalls).toBe(1)
+
+      // Expiring the guest token refreshes while keeping accountId: "guest"
+      saved = { ...saved, expires: 0 }
+      await opts.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "velox-ii-baked" }),
+      })
+      expect(saved.access).toBe("GUEST_TOK_2")
+      expect(saved.accountId).toBe(GUEST_ACCOUNT_ID)
+
+      // Never leaks guest token to another origin
+      await opts.fetch(`http://localhost:${server.port}/elsewhere`, { method: "POST", body: "{}" })
+      expect(seen.filter((r) => r.url !== "/v1/models")).toEqual([
+        { url: "/v1/chat/completions", auth: "Bearer GUEST_TOK_1" },
+        { url: "/v1/chat/completions", auth: "Bearer GUEST_TOK_1" },
+        { url: "/v1/chat/completions", auth: "Bearer GUEST_TOK_1" },
+        { url: "/v1/chat/completions", auth: "Bearer GUEST_TOK_2" },
+        { url: "/elsewhere", auth: null },
+      ])
+    } finally {
+      signInDeps.signUpGuest = origSignUp
+      signInDeps.exchange = origExchange
+      if (prev === undefined) delete process.env.PRAEX_GATEWAY_URL
+      else process.env.PRAEX_GATEWAY_URL = prev
+      if (prevNoGuest === undefined) delete process.env.PRAEX_NO_GUEST
+      else process.env.PRAEX_NO_GUEST = prevNoGuest
+      server.stop(true)
+    }
+  })
+
+  test("guest auth helpers, logout guard, schedule guard, and anon account parsing", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "praex-guest-"))
+    const authFile = path.join(dir, "auth.json")
+    const flagFile = path.join(dir, "praex-signed-out")
+    await fs.writeFile(
+      authFile,
+      JSON.stringify({
+        "praex-cloud": { type: "oauth", refresh: "r", access: "a", expires: Date.now() + 3600_000, accountId: GUEST_ACCOUNT_ID },
+      }),
+    )
+    expect(await praexSignedIn(authFile)).toBe(false)
+    expect(await praexGuest(authFile)).toBe(true)
+
+    expect(await guestAutoAllowed({ env: {}, flagFile })).toBe(true)
+    expect(await guestAutoAllowed({ env: { PRAEX_NO_GUEST: "1" }, flagFile })).toBe(false)
+    expect(await guestAutoAllowed({ env: { PRAEX_SESSION_SOURCE: "schedule:nightly" }, flagFile })).toBe(false)
+    await markPraexSignedOut(flagFile)
+    expect(await guestAutoAllowed({ env: {}, flagFile })).toBe(false)
+    await clearPraexSignedOut(flagFile)
+    expect(await guestAutoAllowed({ env: {}, flagFile })).toBe(true)
+
+    const acct = parseAccount({ plan: "free", anon: true, used: 5000, inFlight: 0, allowance: 20000 })
+    expect(acct.signedIn).toBe(false)
+    expect(acct.guest).toBe(true)
+    expect(acct.left).toBeCloseTo(0.75, 6)
   })
 
   test("small model hook: titles run on the free tier, other providers untouched", async () => {

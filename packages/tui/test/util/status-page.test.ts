@@ -57,6 +57,16 @@ describe("status page", () => {
     expect(rows.some((row) => row.startsWith("Plan|"))).toBe(false)
   })
 
+  test("guest trial shows guest account and trial plan row", () => {
+    const rows = facts({
+      ...base,
+      signedIn: false,
+      account: { signedIn: false, guest: true, plan: "free" },
+    })
+    expect(rows).toContain("Account|Guest trial. Type /login for 7.5x the daily allowance.")
+    expect(rows).toContain("Plan|Guest trial")
+  })
+
   test("connectors are listed with their state, one line each", () => {
     const rows = statusRows({
       ...base,

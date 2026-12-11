@@ -2,6 +2,7 @@
 // read with the signed-in token on the server side), and the lines /usage, /status and the footer show.
 export type PraexAccount = {
   signedIn: boolean
+  guest?: boolean
   plan?: string
   used?: number
   inFlight?: number
@@ -37,15 +38,18 @@ export function leftText(left: number) {
   return `${Math.floor(left * 100)}% of today's allowance left`
 }
 
-/** "Free plan · 62% of today's allowance left · resets in 5 h" */
+/** "Free plan · 62% of today's allowance left · resets in 5 h" or "Guest trial · ..." */
 export function allowanceLine(account: PraexAccount, now = Date.now()) {
-  const parts = [planLabel(account.plan)]
+  const parts = [account.guest ? "Guest trial" : planLabel(account.plan)]
   if (account.left !== undefined) parts.push(leftText(account.left), `resets in ${resetsIn(account.resetsAt, now)}`)
   return parts.join(" · ")
 }
 
 /** Shown to free users next to the meter. */
 export const UPGRADE_HINT = "Praex Pro ($20/month) adds Faber III and a bigger daily allowance. Upgrade at praex.ai."
+
+/** Shown to guest users next to the trial meter. */
+export const GUEST_SIGNIN_HINT = "Type /login to sign in with Google for 7.5x the daily allowance."
 
 export function accountName(account: PraexAccount | undefined) {
   return account?.email ?? "Praex account"

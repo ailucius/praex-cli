@@ -1804,3 +1804,33 @@ it.effect("OpenCode Zen stays hidden even when auth exists", () =>
     expect(keyedCount).toBe(0)
   }).pipe(provideMultiInstance),
 )
+
+it.effect("Praex Cloud wires its auth loader even when auth.json has no praex-cloud entry", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const authPath = path.join(Global.Path.data, "auth.json")
+    const original = yield* Effect.promise(() => Filesystem.readText(authPath).catch(() => undefined))
+
+    yield* Effect.acquireRelease(
+      Effect.promise(() => unlink(authPath).catch(() => undefined)),
+      () =>
+        Effect.promise(async () => {
+          if (original !== undefined) await Filesystem.write(authPath, original)
+          else await unlink(authPath).catch(() => undefined)
+        }),
+    )
+
+    const { signedOutFetch } = yield* Effect.promise(() => import("@/plugin/praex-cloud"))
+    const providers = yield* Provider.use
+      .list()
+      .pipe(provideInstanceEffect(dir))
+      .pipe(Effect.provide(InstanceLayer.layer), Effect.provide(CrossSpawnSpawner.defaultLayer))
+
+    const praex = providers[ProviderV2.ID.make("praex-cloud")]
+    expect(praex).toBeDefined()
+    expect(praex.options?.["signedIn"]).toBe(false)
+    expect(praex.options?.["guest"]).toBe(false)
+    expect(typeof praex.options?.["fetch"]).toBe("function")
+    expect(praex.options?.["fetch"]).not.toBe(signedOutFetch)
+  }).pipe(provideMultiInstance),
+)

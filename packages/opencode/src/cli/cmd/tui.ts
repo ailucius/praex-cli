@@ -139,49 +139,8 @@ export const TuiThreadCommand = cmd({
       }
       const cwd = Filesystem.resolve(process.cwd())
 
-      // First run: offer the Praex sign-in before the TUI takes the terminal.
-      // Shown once per machine (state flag), and only while no credential exists.
-      if (process.stdin.isTTY && process.stdout.isTTY) {
-        const { Global } = await import("@opencode-ai/core/global")
-        const flag = path.join(Global.Path.state, "first-run")
-        if (!(await Filesystem.exists(flag))) {
-          await Bun.write(flag, new Date().toISOString())
-          const auth = await Bun.file(path.join(Global.Path.data, "auth.json"))
-            .json()
-            .catch(() => ({}))
-          if (!auth || typeof auth !== "object" || Object.keys(auth).length === 0) {
-            // 10-22: the free model's name comes from the lineup; inside the TUI the commands are /login and /keys
-            const { cachedFreeModelName } = await import("@/plugin/praex-cloud")
-            // Same header as the home screen (the tide mark in its box, the name in violet) and the
-            // same hint grammar as the status line: the key, then what it does.
-            const color = !process.env.NO_COLOR
-            const paint = (code: string, text: string) => (color ? `\x1b[${code}m${text}\x1b[0m` : text)
-            const dim = (text: string) => paint("2", text)
-            console.log()
-            console.log(`  ${dim("╭─────╮")}  ${paint("1;38;2;167;139;250", "Praex")}`)
-            console.log(`  ${dim("│")}  ∿  ${dim("│")}  ${await cachedFreeModelName()} is free. Sign in with your Google account to start.`)
-            console.log(`  ${dim("╰─────╯")}  ${dim("Using your own model key? Skip, then type")} /keys ${dim("inside Praex.")}`)
-            console.log()
-            const readline = await import("node:readline/promises")
-            const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
-            const answer = await rl.question(`  enter ${dim("sign in with Google")} ${dim("·")} s ${dim("skip")}  › `)
-            rl.close()
-            if (!answer.trim().toLowerCase().startsWith("s")) {
-              // They already chose Google sign-in; skip the method menu when a local browser can
-              // receive the callback. Over SSH or without a display, keep the menu (connect code).
-              const browser =
-                !process.env.SSH_CONNECTION &&
-                (process.platform !== "linux" || !!process.env.DISPLAY || !!process.env.WAYLAND_DISPLAY)
-              const method = browser ? ["--method", "browser"] : []
-              const login =
-                typeof OPENCODE_WORKER_PATH !== "undefined"
-                  ? [process.execPath, "login", ...method]
-                  : [process.execPath, process.argv[1], "login", ...method]
-              await Bun.spawn({ cmd: login, stdio: ["inherit", "inherit", "inherit"] }).exited
-            }
-          }
-        }
-      }
+      // Zero-signup guest tryout: open straight into the TUI with no blocking sign-in prompt.
+      // First prompt on Velox IV starts a guest trial automatically; /login upgrades to a Google account.
 
       const worker = new Worker(file)
       const client = Rpc.client<typeof rpc>(worker)

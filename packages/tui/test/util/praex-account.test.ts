@@ -8,6 +8,9 @@ describe("Praex allowance lines (10-22)", () => {
     expect(
       allowanceLine({ signedIn: true, plan: "free", left: 0.623, resetsAt: "2026-10-23T00:00:00Z" }, now),
     ).toBe("Free plan · 62% of today's allowance left · resets in 5 h")
+    expect(
+      allowanceLine({ signedIn: false, guest: true, plan: "free", left: 0.75, resetsAt: "2026-10-23T00:00:00Z" }, now),
+    ).toBe("Guest trial · 75% of today's allowance left · resets in 5 h")
     expect(allowanceLine({ signedIn: true, plan: "max" }, now)).toBe("Max plan")
   })
 
