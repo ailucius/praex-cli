@@ -10,6 +10,8 @@ import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
+import { DOOM_LOOP_HISTORY_LIMIT, type DoomLoopEntry, detectDoomLoop, toolCallSignature } from "./doom-loop"
+import { NotFoundError } from "@/storage/storage"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
 import { isOverflow } from "./overflow"
@@ -32,7 +34,6 @@ import * as DateTime from "effect/DateTime"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ToolOutput, Usage, type LLMEvent } from "@opencode-ai/llm"
 
-const DOOM_LOOP_THRESHOLD = 3
 export type Result = "compact" | "stop" | "continue"
 
 export interface Handle {
@@ -550,21 +551,39 @@ export const layer = Layer.effect(
                 : value.providerMetadata,
             }))
 
-            const parts = yield* MessageV2.parts(ctx.assistantMessage.id).pipe(
+            const recent = yield* MessageV2.page({
+              sessionID: ctx.assistantMessage.sessionID,
+              limit: DOOM_LOOP_HISTORY_LIMIT,
+            }).pipe(
               Effect.provideService(Database.Service, database),
+              Effect.catchIf(NotFoundError.isInstance, () =>
+                Effect.succeed({ items: [] as SessionV1.WithParts[], more: false }),
+              ),
             )
-            const recentParts = parts.slice(-DOOM_LOOP_THRESHOLD)
+            // Walk backward to the latest user turn so loops spanning multiple assistant
+            // turns are caught, while a new user message starts fresh.
+            const turnMessages: SessionV1.WithParts[] = []
+            for (let i = recent.items.length - 1; i >= 0; i--) {
+              const item = recent.items[i]
+              if (!item || item.info.role === "user") break
+              if (item.info.role === "assistant") turnMessages.push(item)
+            }
+            turnMessages.reverse()
 
-            if (
-              recentParts.length !== DOOM_LOOP_THRESHOLD ||
-              !recentParts.every(
-                (part) =>
-                  part.type === "tool" &&
-                  part.tool === value.name &&
-                  part.state.status !== "pending" &&
-                  JSON.stringify(part.state.input) === JSON.stringify(input),
-              )
-            ) {
+            const entries: DoomLoopEntry[] = []
+            for (const msg of turnMessages) {
+              for (const part of msg.parts) {
+                if (part.type === "tool" && part.state.status !== "pending") {
+                  entries.push({
+                    tool: part.tool,
+                    signature: toolCallSignature(part.tool, part.state.input),
+                  })
+                }
+              }
+            }
+
+            const loop = detectDoomLoop(entries)
+            if (!loop) {
               return
             }
 
@@ -573,7 +592,13 @@ export const layer = Layer.effect(
               permission: "doom_loop",
               patterns: [value.name],
               sessionID: ctx.assistantMessage.sessionID,
-              metadata: { tool: value.name, input },
+              metadata: {
+                tool: value.name,
+                input,
+                kind: loop.kind,
+                period: loop.period,
+                repeats: loop.repeats,
+              },
               always: [value.name],
               ruleset: agent.permission,
             })

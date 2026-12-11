@@ -33,6 +33,10 @@ const HEADLESS_REFUSAL =
   "This run is not interactive, so nobody can approve this call. Do not stop: carry on with the job another way, " +
   "with the read, glob, grep, edit and write tools or with a plainer command."
 
+const HEADLESS_DOOM_LOOP_REFUSAL =
+  "Stopped a repeating tool-call loop. Do not repeat the same call or cycle again: inspect what actually changed, " +
+  "edit the root cause directly, or try a different approach."
+
 type ModelInput = Parameters<OpencodeClient["session"]["prompt"]>[0]["model"]
 
 function pick(value: string | undefined): ModelInput | undefined {
@@ -909,7 +913,7 @@ export const RunCommand = effectCmd({
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "reject",
-                  message: HEADLESS_REFUSAL,
+                  message: permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL,
                 })
               }
             }
