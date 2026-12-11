@@ -125,7 +125,7 @@ exports[`model view: faber-test (praex prompt) snapshot: tool list, in the order
         },
         "description": {
           "type": "string",
-          "description": "Clear, concise description of what this command does in 5-10 words. Examples:\\nInput: ls\\nOutput: Lists files in current directory\\n\\nInput: git status\\nOutput: Shows working tree status\\n\\nInput: npm install\\nOutput: Installs package dependencies\\n\\nInput: mkdir foo\\nOutput: Creates directory 'foo'"
+          "description": "Short 5 to 10 word summary of what this command does."
         },
         "background": {
           "type": "boolean",
@@ -141,67 +141,20 @@ exports[`model view: faber-test (praex prompt) snapshot: tool list, in the order
 }
 --- description ---
 Executes a given bash command in a persistent shell session with optional timeout, ensuring proper handling and security measures.
+OS: <platform>, Shell: bash. Use \`workdir\` instead of \`cd\` to run in another directory. Temp dir (pre-approved): \`<tmp>/praex\`.
 
-Be aware: OS: <platform>, Shell: bash
+Rules:
+- Quote paths with spaces in double quotes.
+- Default timeout: 120000ms (override with \`timeout\`).
+- For long-running commands (servers, watchers, long builds), pass \`background: true\`; read the returned log file instead of sleeping.
+- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.
+- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).
+- Run independent commands as parallel tool calls; chain dependent commands with \`&&\` on one line (avoid newlines between commands).
 
-All commands run in the current working directory by default. Use the \`workdir\` parameter if you need to run a command in a different directory. AVOID using \`cd <directory> && <command>\` patterns - use \`workdir\` instead.
-
-Use \`<tmp>/praex\` for temporary work outside the workspace. This directory has already been created, already exists, and is pre-approved for external directory access.
-
-IMPORTANT: This tool is for terminal operations like git, npm, docker, etc. DO NOT use it for file operations (reading, writing, editing, searching, finding files) - use the specialized tools for this instead.
-
-Before executing the command, please follow these steps:
-
-1. Directory Verification:
-   - If the command will create new directories or files, first use \`ls\` to verify the parent directory exists and is the correct location
-   - For example, before running "mkdir foo/bar", first use \`ls foo\` to check that "foo" exists and is the intended parent directory
-
-2. Command Execution:
-   - Always quote file paths that contain spaces with double quotes (e.g., rm "path with spaces/file.txt")
-   - Examples of proper quoting:
-     - mkdir "/Users/name/My Documents" (correct)
-     - mkdir /Users/name/My Documents (incorrect - will fail)
-     - python "/path/with spaces/script.py" (correct)
-     - python /path/with spaces/script.py (incorrect - will fail)
-   - After ensuring proper quoting, execute the command.
-   - Capture the output of the command.
-
-Usage notes:
-  - The command argument is required.
-  - You can specify an optional timeout in milliseconds. If not specified, commands will time out after 120000ms.
-  - For a command that keeps running (a dev server, a watcher, a long build), set background: true. It returns at once with the process id and a log file; Read the log to check on it, and stop it with the command the result gives. Do not wait for it with sleep: you get a message when it exits.
-  - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
-  - If the output exceeds 2000 lines or 51200 bytes, it will be truncated and the full output will be written to a file. You can use Read with offset/limit to read specific sections or Grep to search the full content. Do NOT use \`head\`, \`tail\`, or other truncation commands to limit output; the full output will already be captured to a file for more precise searching.
-
-  - Avoid using Bash with the \`find\`, \`grep\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`echo\` commands, unless explicitly instructed or when these commands are truly necessary for the task. Instead, always prefer using the dedicated tools for these commands:
-    - File search: Use Glob (NOT find or ls)
-    - Content search: Use Grep (NOT grep or rg)
-    - Read files: Use Read (NOT cat/head/tail)
-    - Edit files: Use Edit (NOT sed/awk)
-    - Write files: Use Write (NOT echo >/cat <<EOF)
-    - Communication: Output text directly (NOT echo/printf)
-  - When issuing multiple commands:
-    - If the commands are independent and can run in parallel, make multiple bash tool calls in a single message. For example, if you need to run "git status" and "git diff", send a single message with two bash tool calls in parallel.
-    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together (e.g., \`git add . && git commit -m "message" && git push\`). For instance, if one operation must complete before another starts (like mkdir before cp, Write before Bash for git operations, or git add before git commit), run these operations sequentially instead.
-    - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail
-    - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
-  - AVOID using \`cd <directory> && <command>\`. Use the \`workdir\` parameter to change directories instead.
-    <good-example>
-    Use workdir="/foo/bar" with command: pytest tests
-    </good-example>
-    <bad-example>
-    cd /foo/bar && pytest tests
-    </bad-example>
-
-# Git and GitHub
-- Only commit, amend, push, or create PRs when explicitly requested.
-- Before committing, inspect \`git status\`, \`git diff\`, and \`git log --oneline -10\`; stage only intended files and never commit secrets.
-- Write a concise commit message that matches the repo style.
-- Do not update git config, skip hooks, use interactive \`-i\`, force-push, or create empty commits unless explicitly requested.
-- If a commit fails or hooks reject it, fix the issue and create a new commit; do not amend the failed commit.
-- Before creating a PR, inspect status, diff, remote tracking, recent commits, and the diff from the base branch.
-- Review all commits included in the PR, not just the latest commit.
-- Use \`gh\` for GitHub tasks, including PRs, issues, checks, and releases; return the PR URL when done.
+Git/GitHub:
+- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked.
+- Inspect \`git status\` and \`git diff\` before committing; never commit secrets; create a new commit if hooks reject one.
+- Use \`gh\` for GitHub operations and return PR URLs when created.
 
 === tool 2 of 13: cancel ===
 {
@@ -595,25 +548,15 @@ The skill name must match one of the skills listed in your system prompt.
   }
 }
 --- description ---
-Launch a new agent to handle complex, multistep tasks autonomously.
+Launch a subagent (\`subagent_type\` required) for complex multi-step research or parallel work.
 
-When using the Task tool, you must specify a subagent_type parameter to select which agent type to use.
+Skip Task when Read, Glob, or Grep on a few known files is faster.
 
-When NOT to use the Task tool:
-- If you want to read a specific file path, use the Read or Glob tool instead of the Task tool, to find the match more quickly
-- If you are searching for a specific class definition like "class Foo", use the Grep tool instead, to find the match more quickly
-- If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Task tool, to find the match more quickly
-- If no available agent is a good fit for the task, use other tools directly
-
-
-Usage notes:
-1. Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses
-2. Once you have delegated work to an agent, do not duplicate that work yourself. Continue with non-overlapping tasks, or wait for the result. For background tasks, you will be notified automatically when the result is ready.
-3. When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result. The output includes a task_id you can reuse later to continue the same subagent session.
-4. Each agent invocation starts with a fresh context unless you provide task_id to resume the same subagent session (which continues with its previous messages and tool outputs). When starting fresh, your prompt should contain a highly detailed task description for the agent to perform autonomously and you should specify exactly what information the agent should return back to you in its final and only message to you.
-5. The agent's outputs should generally be trusted
-6. Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user's intent. Tell it how to verify its work if possible (e.g., relevant test commands).
-7. If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
+Rules:
+- Launch independent subagents in parallel in one message; do not duplicate delegated work.
+- Subagent output is returned only to you; summarize key results for the user.
+- Each fresh call starts with empty context (pass \`task_id\` to resume); include exact goal, files, and verification commands.
+- State clearly whether the subagent should research only or edit code.
 
 
 Background mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.
@@ -664,50 +607,10 @@ Available agent types and the tools they have access to:
   }
 }
 --- description ---
-Create and maintain a structured task list for the current coding session. Tracks progress, organizes multi-step work, and surfaces status to the user.
+Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.
 
-## When to use
-Use proactively when:
-- The task requires 3+ distinct steps or actions (not just 3 tool calls for a single conceptual step)
-- The work is non-trivial and benefits from planning
-- The user provides multiple tasks (numbered or comma-separated) or explicitly asks for a todo list
-- New instructions arrive - capture them as todos
-- You start a task - mark it \`in_progress\` (only one at a time) before working
-- You finish a task - mark it \`completed\` and add any follow-ups discovered during the work
-
-## When NOT to use
-Skip when:
-- The work is a single, straightforward task (or <3 trivial steps)
-- The request is purely informational or conversational
-- Tracking adds no organizational value
-
-## States
-- \`pending\` - not started
-- \`in_progress\` - actively working (exactly ONE at a time)
-- \`completed\` - finished successfully
-- \`cancelled\` - no longer needed
-
-## Rules
-- Update status in real time; don't batch completions
-- Mark \`completed\` only after the required work is actually done, including any required verification. Never based on intent.
-- Keep exactly one \`in_progress\` while work remains
-- If blocked or partial, keep it \`in_progress\` and add a follow-up todo describing the blocker
-- Preserve user-provided commands verbatim (flags, args, order)
-- Items should be specific and actionable; break large work into smaller steps
-
-## Examples
-
-Use it:
-- "Add a dark mode toggle and run the tests" -> multi-step feature + explicit verification
-- "Rename getCwd -> getCurrentWorkingDirectory across the repo" -> grep reveals 15 occurrences in 8 files
-- "Implement registration, catalog, cart, checkout" -> multiple complex features
-
-Skip it:
-- "How do I print Hello World in Python?" -> informational
-- "Add a comment to calculateTotal" -> single edit
-- "Run npm install and tell me what happened" -> one command
-
-When in doubt, use it.
+States: \`pending\`, \`in_progress\` (at most one at a time), \`completed\` (only after verified done), \`cancelled\`.
+Update status in real time and preserve exact user commands verbatim.
 
 === tool 12 of 13: webfetch ===
 {
@@ -813,6 +716,26 @@ exports[`model view: faber-test (praex prompt) snapshot: message list shape of e
 {"role":"tool","tool_call_id":"<text>","content":"<text>"}
 {"role":"assistant","content":"<text>"}
 {"role":"user","content":"<text>"}"
+`;
+
+exports[`model view: faber-test (praex prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
 `;
 
 exports[`model view: faber-test (praex prompt) snapshot: request options of each request 1`] = `
@@ -997,7 +920,7 @@ exports[`model view: test-model (default prompt) snapshot: tool list, in the ord
         },
         "description": {
           "type": "string",
-          "description": "Clear, concise description of what this command does in 5-10 words. Examples:\\nInput: ls\\nOutput: Lists files in current directory\\n\\nInput: git status\\nOutput: Shows working tree status\\n\\nInput: npm install\\nOutput: Installs package dependencies\\n\\nInput: mkdir foo\\nOutput: Creates directory 'foo'"
+          "description": "Short 5 to 10 word summary of what this command does."
         },
         "background": {
           "type": "boolean",
@@ -1013,67 +936,20 @@ exports[`model view: test-model (default prompt) snapshot: tool list, in the ord
 }
 --- description ---
 Executes a given bash command in a persistent shell session with optional timeout, ensuring proper handling and security measures.
+OS: <platform>, Shell: bash. Use \`workdir\` instead of \`cd\` to run in another directory. Temp dir (pre-approved): \`<tmp>/praex\`.
 
-Be aware: OS: <platform>, Shell: bash
+Rules:
+- Quote paths with spaces in double quotes.
+- Default timeout: 120000ms (override with \`timeout\`).
+- For long-running commands (servers, watchers, long builds), pass \`background: true\`; read the returned log file instead of sleeping.
+- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.
+- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).
+- Run independent commands as parallel tool calls; chain dependent commands with \`&&\` on one line (avoid newlines between commands).
 
-All commands run in the current working directory by default. Use the \`workdir\` parameter if you need to run a command in a different directory. AVOID using \`cd <directory> && <command>\` patterns - use \`workdir\` instead.
-
-Use \`<tmp>/praex\` for temporary work outside the workspace. This directory has already been created, already exists, and is pre-approved for external directory access.
-
-IMPORTANT: This tool is for terminal operations like git, npm, docker, etc. DO NOT use it for file operations (reading, writing, editing, searching, finding files) - use the specialized tools for this instead.
-
-Before executing the command, please follow these steps:
-
-1. Directory Verification:
-   - If the command will create new directories or files, first use \`ls\` to verify the parent directory exists and is the correct location
-   - For example, before running "mkdir foo/bar", first use \`ls foo\` to check that "foo" exists and is the intended parent directory
-
-2. Command Execution:
-   - Always quote file paths that contain spaces with double quotes (e.g., rm "path with spaces/file.txt")
-   - Examples of proper quoting:
-     - mkdir "/Users/name/My Documents" (correct)
-     - mkdir /Users/name/My Documents (incorrect - will fail)
-     - python "/path/with spaces/script.py" (correct)
-     - python /path/with spaces/script.py (incorrect - will fail)
-   - After ensuring proper quoting, execute the command.
-   - Capture the output of the command.
-
-Usage notes:
-  - The command argument is required.
-  - You can specify an optional timeout in milliseconds. If not specified, commands will time out after 120000ms.
-  - For a command that keeps running (a dev server, a watcher, a long build), set background: true. It returns at once with the process id and a log file; Read the log to check on it, and stop it with the command the result gives. Do not wait for it with sleep: you get a message when it exits.
-  - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
-  - If the output exceeds 2000 lines or 51200 bytes, it will be truncated and the full output will be written to a file. You can use Read with offset/limit to read specific sections or Grep to search the full content. Do NOT use \`head\`, \`tail\`, or other truncation commands to limit output; the full output will already be captured to a file for more precise searching.
-
-  - Avoid using Bash with the \`find\`, \`grep\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`echo\` commands, unless explicitly instructed or when these commands are truly necessary for the task. Instead, always prefer using the dedicated tools for these commands:
-    - File search: Use Glob (NOT find or ls)
-    - Content search: Use Grep (NOT grep or rg)
-    - Read files: Use Read (NOT cat/head/tail)
-    - Edit files: Use Edit (NOT sed/awk)
-    - Write files: Use Write (NOT echo >/cat <<EOF)
-    - Communication: Output text directly (NOT echo/printf)
-  - When issuing multiple commands:
-    - If the commands are independent and can run in parallel, make multiple bash tool calls in a single message. For example, if you need to run "git status" and "git diff", send a single message with two bash tool calls in parallel.
-    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together (e.g., \`git add . && git commit -m "message" && git push\`). For instance, if one operation must complete before another starts (like mkdir before cp, Write before Bash for git operations, or git add before git commit), run these operations sequentially instead.
-    - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail
-    - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
-  - AVOID using \`cd <directory> && <command>\`. Use the \`workdir\` parameter to change directories instead.
-    <good-example>
-    Use workdir="/foo/bar" with command: pytest tests
-    </good-example>
-    <bad-example>
-    cd /foo/bar && pytest tests
-    </bad-example>
-
-# Git and GitHub
-- Only commit, amend, push, or create PRs when explicitly requested.
-- Before committing, inspect \`git status\`, \`git diff\`, and \`git log --oneline -10\`; stage only intended files and never commit secrets.
-- Write a concise commit message that matches the repo style.
-- Do not update git config, skip hooks, use interactive \`-i\`, force-push, or create empty commits unless explicitly requested.
-- If a commit fails or hooks reject it, fix the issue and create a new commit; do not amend the failed commit.
-- Before creating a PR, inspect status, diff, remote tracking, recent commits, and the diff from the base branch.
-- Review all commits included in the PR, not just the latest commit.
-- Use \`gh\` for GitHub tasks, including PRs, issues, checks, and releases; return the PR URL when done.
+Git/GitHub:
+- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked.
+- Inspect \`git status\` and \`git diff\` before committing; never commit secrets; create a new commit if hooks reject one.
+- Use \`gh\` for GitHub operations and return PR URLs when created.
 
 === tool 2 of 13: cancel ===
 {
@@ -1467,25 +1343,15 @@ The skill name must match one of the skills listed in your system prompt.
   }
 }
 --- description ---
-Launch a new agent to handle complex, multistep tasks autonomously.
+Launch a subagent (\`subagent_type\` required) for complex multi-step research or parallel work.
 
-When using the Task tool, you must specify a subagent_type parameter to select which agent type to use.
+Skip Task when Read, Glob, or Grep on a few known files is faster.
 
-When NOT to use the Task tool:
-- If you want to read a specific file path, use the Read or Glob tool instead of the Task tool, to find the match more quickly
-- If you are searching for a specific class definition like "class Foo", use the Grep tool instead, to find the match more quickly
-- If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Task tool, to find the match more quickly
-- If no available agent is a good fit for the task, use other tools directly
-
-
-Usage notes:
-1. Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses
-2. Once you have delegated work to an agent, do not duplicate that work yourself. Continue with non-overlapping tasks, or wait for the result. For background tasks, you will be notified automatically when the result is ready.
-3. When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result. The output includes a task_id you can reuse later to continue the same subagent session.
-4. Each agent invocation starts with a fresh context unless you provide task_id to resume the same subagent session (which continues with its previous messages and tool outputs). When starting fresh, your prompt should contain a highly detailed task description for the agent to perform autonomously and you should specify exactly what information the agent should return back to you in its final and only message to you.
-5. The agent's outputs should generally be trusted
-6. Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user's intent. Tell it how to verify its work if possible (e.g., relevant test commands).
-7. If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
+Rules:
+- Launch independent subagents in parallel in one message; do not duplicate delegated work.
+- Subagent output is returned only to you; summarize key results for the user.
+- Each fresh call starts with empty context (pass \`task_id\` to resume); include exact goal, files, and verification commands.
+- State clearly whether the subagent should research only or edit code.
 
 
 Background mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.
@@ -1536,50 +1402,10 @@ Available agent types and the tools they have access to:
   }
 }
 --- description ---
-Create and maintain a structured task list for the current coding session. Tracks progress, organizes multi-step work, and surfaces status to the user.
+Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.
 
-## When to use
-Use proactively when:
-- The task requires 3+ distinct steps or actions (not just 3 tool calls for a single conceptual step)
-- The work is non-trivial and benefits from planning
-- The user provides multiple tasks (numbered or comma-separated) or explicitly asks for a todo list
-- New instructions arrive - capture them as todos
-- You start a task - mark it \`in_progress\` (only one at a time) before working
-- You finish a task - mark it \`completed\` and add any follow-ups discovered during the work
-
-## When NOT to use
-Skip when:
-- The work is a single, straightforward task (or <3 trivial steps)
-- The request is purely informational or conversational
-- Tracking adds no organizational value
-
-## States
-- \`pending\` - not started
-- \`in_progress\` - actively working (exactly ONE at a time)
-- \`completed\` - finished successfully
-- \`cancelled\` - no longer needed
-
-## Rules
-- Update status in real time; don't batch completions
-- Mark \`completed\` only after the required work is actually done, including any required verification. Never based on intent.
-- Keep exactly one \`in_progress\` while work remains
-- If blocked or partial, keep it \`in_progress\` and add a follow-up todo describing the blocker
-- Preserve user-provided commands verbatim (flags, args, order)
-- Items should be specific and actionable; break large work into smaller steps
-
-## Examples
-
-Use it:
-- "Add a dark mode toggle and run the tests" -> multi-step feature + explicit verification
-- "Rename getCwd -> getCurrentWorkingDirectory across the repo" -> grep reveals 15 occurrences in 8 files
-- "Implement registration, catalog, cart, checkout" -> multiple complex features
-
-Skip it:
-- "How do I print Hello World in Python?" -> informational
-- "Add a comment to calculateTotal" -> single edit
-- "Run npm install and tell me what happened" -> one command
-
-When in doubt, use it.
+States: \`pending\`, \`in_progress\` (at most one at a time), \`completed\` (only after verified done), \`cancelled\`.
+Update status in real time and preserve exact user commands verbatim.
 
 === tool 12 of 13: webfetch ===
 {
@@ -1685,6 +1511,26 @@ exports[`model view: test-model (default prompt) snapshot: message list shape of
 {"role":"tool","tool_call_id":"<text>","content":"<text>"}
 {"role":"assistant","content":"<text>"}
 {"role":"user","content":"<text>"}"
+`;
+
+exports[`model view: test-model (default prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
 `;
 
 exports[`model view: test-model (default prompt) snapshot: request options of each request 1`] = `
@@ -1845,7 +1691,7 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
         },
         "description": {
           "type": "string",
-          "description": "Clear, concise description of what this command does in 5-10 words. Examples:\\nInput: ls\\nOutput: Lists files in current directory\\n\\nInput: git status\\nOutput: Shows working tree status\\n\\nInput: npm install\\nOutput: Installs package dependencies\\n\\nInput: mkdir foo\\nOutput: Creates directory 'foo'"
+          "description": "Short 5 to 10 word summary of what this command does."
         },
         "background": {
           "type": "boolean",
@@ -1861,67 +1707,20 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
 }
 --- description ---
 Executes a given bash command in a persistent shell session with optional timeout, ensuring proper handling and security measures.
+OS: <platform>, Shell: bash. Use \`workdir\` instead of \`cd\` to run in another directory. Temp dir (pre-approved): \`<tmp>/praex\`.
 
-Be aware: OS: <platform>, Shell: bash
+Rules:
+- Quote paths with spaces in double quotes.
+- Default timeout: 120000ms (override with \`timeout\`).
+- For long-running commands (servers, watchers, long builds), pass \`background: true\`; read the returned log file instead of sleeping.
+- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.
+- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).
+- Run independent commands as parallel tool calls; chain dependent commands with \`&&\` on one line (avoid newlines between commands).
 
-All commands run in the current working directory by default. Use the \`workdir\` parameter if you need to run a command in a different directory. AVOID using \`cd <directory> && <command>\` patterns - use \`workdir\` instead.
-
-Use \`<tmp>/praex\` for temporary work outside the workspace. This directory has already been created, already exists, and is pre-approved for external directory access.
-
-IMPORTANT: This tool is for terminal operations like git, npm, docker, etc. DO NOT use it for file operations (reading, writing, editing, searching, finding files) - use the specialized tools for this instead.
-
-Before executing the command, please follow these steps:
-
-1. Directory Verification:
-   - If the command will create new directories or files, first use \`ls\` to verify the parent directory exists and is the correct location
-   - For example, before running "mkdir foo/bar", first use \`ls foo\` to check that "foo" exists and is the intended parent directory
-
-2. Command Execution:
-   - Always quote file paths that contain spaces with double quotes (e.g., rm "path with spaces/file.txt")
-   - Examples of proper quoting:
-     - mkdir "/Users/name/My Documents" (correct)
-     - mkdir /Users/name/My Documents (incorrect - will fail)
-     - python "/path/with spaces/script.py" (correct)
-     - python /path/with spaces/script.py (incorrect - will fail)
-   - After ensuring proper quoting, execute the command.
-   - Capture the output of the command.
-
-Usage notes:
-  - The command argument is required.
-  - You can specify an optional timeout in milliseconds. If not specified, commands will time out after 120000ms.
-  - For a command that keeps running (a dev server, a watcher, a long build), set background: true. It returns at once with the process id and a log file; Read the log to check on it, and stop it with the command the result gives. Do not wait for it with sleep: you get a message when it exits.
-  - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
-  - If the output exceeds 2000 lines or 51200 bytes, it will be truncated and the full output will be written to a file. You can use Read with offset/limit to read specific sections or Grep to search the full content. Do NOT use \`head\`, \`tail\`, or other truncation commands to limit output; the full output will already be captured to a file for more precise searching.
-
-  - Avoid using Bash with the \`find\`, \`grep\`, \`cat\`, \`head\`, \`tail\`, \`sed\`, \`awk\`, or \`echo\` commands, unless explicitly instructed or when these commands are truly necessary for the task. Instead, always prefer using the dedicated tools for these commands:
-    - File search: Use Glob (NOT find or ls)
-    - Content search: Use Grep (NOT grep or rg)
-    - Read files: Use Read (NOT cat/head/tail)
-    - Edit files: Use Edit (NOT sed/awk)
-    - Write files: Use Write (NOT echo >/cat <<EOF)
-    - Communication: Output text directly (NOT echo/printf)
-  - When issuing multiple commands:
-    - If the commands are independent and can run in parallel, make multiple bash tool calls in a single message. For example, if you need to run "git status" and "git diff", send a single message with two bash tool calls in parallel.
-    - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together (e.g., \`git add . && git commit -m "message" && git push\`). For instance, if one operation must complete before another starts (like mkdir before cp, Write before Bash for git operations, or git add before git commit), run these operations sequentially instead.
-    - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail
-    - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
-  - AVOID using \`cd <directory> && <command>\`. Use the \`workdir\` parameter to change directories instead.
-    <good-example>
-    Use workdir="/foo/bar" with command: pytest tests
-    </good-example>
-    <bad-example>
-    cd /foo/bar && pytest tests
-    </bad-example>
-
-# Git and GitHub
-- Only commit, amend, push, or create PRs when explicitly requested.
-- Before committing, inspect \`git status\`, \`git diff\`, and \`git log --oneline -10\`; stage only intended files and never commit secrets.
-- Write a concise commit message that matches the repo style.
-- Do not update git config, skip hooks, use interactive \`-i\`, force-push, or create empty commits unless explicitly requested.
-- If a commit fails or hooks reject it, fix the issue and create a new commit; do not amend the failed commit.
-- Before creating a PR, inspect status, diff, remote tracking, recent commits, and the diff from the base branch.
-- Review all commits included in the PR, not just the latest commit.
-- Use \`gh\` for GitHub tasks, including PRs, issues, checks, and releases; return the PR URL when done.
+Git/GitHub:
+- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked.
+- Inspect \`git status\` and \`git diff\` before committing; never commit secrets; create a new commit if hooks reject one.
+- Use \`gh\` for GitHub operations and return PR URLs when created.
 
 === tool 2 of 14: cancel ===
 {
@@ -2315,25 +2114,15 @@ The skill name must match one of the skills listed in your system prompt.
   }
 }
 --- description ---
-Launch a new agent to handle complex, multistep tasks autonomously.
+Launch a subagent (\`subagent_type\` required) for complex multi-step research or parallel work.
 
-When using the Task tool, you must specify a subagent_type parameter to select which agent type to use.
+Skip Task when Read, Glob, or Grep on a few known files is faster.
 
-When NOT to use the Task tool:
-- If you want to read a specific file path, use the Read or Glob tool instead of the Task tool, to find the match more quickly
-- If you are searching for a specific class definition like "class Foo", use the Grep tool instead, to find the match more quickly
-- If you are searching for code within a specific file or set of 2-3 files, use the Read tool instead of the Task tool, to find the match more quickly
-- If no available agent is a good fit for the task, use other tools directly
-
-
-Usage notes:
-1. Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses
-2. Once you have delegated work to an agent, do not duplicate that work yourself. Continue with non-overlapping tasks, or wait for the result. For background tasks, you will be notified automatically when the result is ready.
-3. When the agent is done, it will return a single message back to you. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result. The output includes a task_id you can reuse later to continue the same subagent session.
-4. Each agent invocation starts with a fresh context unless you provide task_id to resume the same subagent session (which continues with its previous messages and tool outputs). When starting fresh, your prompt should contain a highly detailed task description for the agent to perform autonomously and you should specify exactly what information the agent should return back to you in its final and only message to you.
-5. The agent's outputs should generally be trusted
-6. Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.), since it is not aware of the user's intent. Tell it how to verify its work if possible (e.g., relevant test commands).
-7. If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
+Rules:
+- Launch independent subagents in parallel in one message; do not duplicate delegated work.
+- Subagent output is returned only to you; summarize key results for the user.
+- Each fresh call starts with empty context (pass \`task_id\` to resume); include exact goal, files, and verification commands.
+- State clearly whether the subagent should research only or edit code.
 
 
 Background mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.
@@ -2384,50 +2173,10 @@ Available agent types and the tools they have access to:
   }
 }
 --- description ---
-Create and maintain a structured task list for the current coding session. Tracks progress, organizes multi-step work, and surfaces status to the user.
+Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.
 
-## When to use
-Use proactively when:
-- The task requires 3+ distinct steps or actions (not just 3 tool calls for a single conceptual step)
-- The work is non-trivial and benefits from planning
-- The user provides multiple tasks (numbered or comma-separated) or explicitly asks for a todo list
-- New instructions arrive - capture them as todos
-- You start a task - mark it \`in_progress\` (only one at a time) before working
-- You finish a task - mark it \`completed\` and add any follow-ups discovered during the work
-
-## When NOT to use
-Skip when:
-- The work is a single, straightforward task (or <3 trivial steps)
-- The request is purely informational or conversational
-- Tracking adds no organizational value
-
-## States
-- \`pending\` - not started
-- \`in_progress\` - actively working (exactly ONE at a time)
-- \`completed\` - finished successfully
-- \`cancelled\` - no longer needed
-
-## Rules
-- Update status in real time; don't batch completions
-- Mark \`completed\` only after the required work is actually done, including any required verification. Never based on intent.
-- Keep exactly one \`in_progress\` while work remains
-- If blocked or partial, keep it \`in_progress\` and add a follow-up todo describing the blocker
-- Preserve user-provided commands verbatim (flags, args, order)
-- Items should be specific and actionable; break large work into smaller steps
-
-## Examples
-
-Use it:
-- "Add a dark mode toggle and run the tests" -> multi-step feature + explicit verification
-- "Rename getCwd -> getCurrentWorkingDirectory across the repo" -> grep reveals 15 occurrences in 8 files
-- "Implement registration, catalog, cart, checkout" -> multiple complex features
-
-Skip it:
-- "How do I print Hello World in Python?" -> informational
-- "Add a comment to calculateTotal" -> single edit
-- "Run npm install and tell me what happened" -> one command
-
-When in doubt, use it.
+States: \`pending\`, \`in_progress\` (at most one at a time), \`completed\` (only after verified done), \`cancelled\`.
+Update status in real time and preserve exact user commands verbatim.
 
 === tool 12 of 14: webfetch ===
 {
@@ -2597,6 +2346,26 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
 {"role":"user","content":"<text>"}"
 `;
 
+exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
+"=== message 2 of 6: user ===
+What does note.txt say?
+=== message 3 of 6: assistant ===
+
+[tool call] read {"filePath":"<project>/note.txt"}
+=== message 4 of 6: tool ===
+<path><project>/note.txt</path>
+<type>file</type>
+<content>
+1: hello from the note
+
+(End of file - total 1 lines)
+</content>
+=== message 5 of 6: assistant ===
+The note says hello.
+=== message 6 of 6: user ===
+Thanks."
+`;
+
 exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) snapshot: request options of each request 1`] = `
 "=== request 1 ===
 {
@@ -2628,64 +2397,4 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
     "include_usage": true
   }
 }"
-`;
-
-exports[`model view: faber-test (praex prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
-"=== message 2 of 6: user ===
-What does note.txt say?
-=== message 3 of 6: assistant ===
-
-[tool call] read {"filePath":"<project>/note.txt"}
-=== message 4 of 6: tool ===
-<path><project>/note.txt</path>
-<type>file</type>
-<content>
-1: hello from the note
-
-(End of file - total 1 lines)
-</content>
-=== message 5 of 6: assistant ===
-The note says hello.
-=== message 6 of 6: user ===
-Thanks."
-`;
-
-exports[`model view: test-model (default prompt) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
-"=== message 2 of 6: user ===
-What does note.txt say?
-=== message 3 of 6: assistant ===
-
-[tool call] read {"filePath":"<project>/note.txt"}
-=== message 4 of 6: tool ===
-<path><project>/note.txt</path>
-<type>file</type>
-<content>
-1: hello from the note
-
-(End of file - total 1 lines)
-</content>
-=== message 5 of 6: assistant ===
-The note says hello.
-=== message 6 of 6: user ===
-Thanks."
-`;
-
-exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) snapshot: full text of request 3's conversation (all but the system text) 1`] = `
-"=== message 2 of 6: user ===
-What does note.txt say?
-=== message 3 of 6: assistant ===
-
-[tool call] read {"filePath":"<project>/note.txt"}
-=== message 4 of 6: tool ===
-<path><project>/note.txt</path>
-<type>file</type>
-<content>
-1: hello from the note
-
-(End of file - total 1 lines)
-</content>
-=== message 5 of 6: assistant ===
-The note says hello.
-=== message 6 of 6: user ===
-Thanks."
 `;
