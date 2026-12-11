@@ -1,0 +1,34 @@
+{
+  "prompt": "The job queue has concurrency bugs and failing tests. Fix the race conditions, fencing token validation, and locking order so concurrent workers and lease reclamation run safely without deadlocks.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_jobq",
+        "tests.test_hidden_jobq"
+      ],
+      "tests": 9,
+      "timeout": 20,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_jobq.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_jobq.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

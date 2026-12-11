@@ -1,0 +1,33 @@
+{
+  "prompt": "The SQL query engine has failing tests across parsing, joins, NULL aggregation, HAVING, and NULL ordering. Read README.md for the exact SQL semantics and fix the implementation without modifying the tests.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_sql",
+        "tests.test_hidden_sql"
+      ],
+      "tests": 9,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_sql.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_sql.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

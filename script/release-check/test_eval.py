@@ -2986,5 +2986,63 @@ class SuiteOutputTests(RunnerBase):
                         self.assertIs(ec._suite_passes(copy, ["-m", "unittest", "-q", "test_calc"], 2, 30, jail), passes)
 
 
+class CapabilityTasksTests(RunnerBase):
+    """--tasks-dir runs an alternate task folder, and an optional hidden/ folder beside files/ is overlaid into the
+    scoring copy only (never into the agent's working tree). No model calls."""
+
+    def test_capability_tasks_folder_loads_cleanly(self):
+        cap_dir = HERE / "capability-tasks"
+        specs = self.runner.load_tasks(None, tasks_dir=cap_dir)
+        self.assertEqual(
+            sorted(specs),
+            [
+                "concurrent-job-queue",
+                "cross-module-cache",
+                "dag-scheduler-cycles",
+                "git-history-keep-wip",
+                "mini-sql-planner",
+                "mvcc-kv-transactions",
+                "noisy-ledger-pipeline",
+                "streaming-frame-parser",
+            ],
+        )
+
+    def test_hidden_overlay_runs_only_in_scoring_copy(self):
+        tdir = self.tmp / "custom-tasks" / "demo"
+        (tdir / "files").mkdir(parents=True)
+        (tdir / "hidden").mkdir(parents=True)
+        (tdir / "files" / "mod.py").write_text("def val():\n    return 2\n")
+        (tdir / "files" / "test_pub.py").write_text(
+            "import unittest, mod\nclass T(unittest.TestCase):\n    def test_pub(self): self.assertEqual(mod.val(), 2)\n"
+        )
+        (tdir / "hidden" / "test_hid.py").write_text(
+            "import unittest, mod\nclass H(unittest.TestCase):\n    def test_hid(self): self.assertEqual(mod.val(), 3)\n"
+        )
+        (tdir / "task.json").write_text(json.dumps({
+            "prompt": "Fix mod.py",
+            "setup": {"git": False},
+            "checks": {"fixed": {"gate": True, "argv": ["-m", "unittest", "-q", "test_pub", "test_hid"], "tests": 2,
+                                 "restore": ["test_pub.py"]}},
+        }))
+        self.addCleanup(setattr, self.runner, "TASKS", self.runner.TASKS)
+        self.runner.TASKS = self.tmp / "custom-tasks"
+        specs = self.runner.load_tasks(None)
+        folder = self.runner.setup("demo", specs["demo"], 1)
+        # Hidden tests must never appear in the agent's working folder
+        self.assertFalse((folder / "test_hid.py").exists())
+        ctx = {"template": tdir / "files", "args": specs["demo"]["checks"]["fixed"]}
+        # Public passes (2 == 2), hidden fails (2 != 3) -> check_fixed False
+        self.assertFalse(ec.check_fixed(folder, [], ctx))
+        # Fixing mod.py to return 3 makes hidden pass, public fail -> still False
+        (folder / "mod.py").write_text("def val():\n    return 3\n")
+        self.assertFalse(ec.check_fixed(folder, [], ctx))
+        # Making both agree passes check_fixed
+        (tdir / "hidden" / "test_hid.py").write_text(
+            "import unittest, mod\nclass H(unittest.TestCase):\n    def test_hid(self): self.assertEqual(mod.val(), 2)\n"
+        )
+        (folder / "mod.py").write_text("def val():\n    return 2\n")
+        self.assertTrue(ec.check_fixed(folder, [], ctx))
+
+
 if __name__ == "__main__":
     unittest.main()

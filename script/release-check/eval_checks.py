@@ -600,6 +600,21 @@ def _scoring_copy(folder, ctx):
             dest = dest / pathlib.PurePosixPath(rel).name
             dest.unlink(missing_ok=True)  # copyfile would write through a link
             shutil.copyfile(tpl / rel, dest)
+        hidden = tpl.parent / "hidden"
+        if hidden.is_dir():
+            for src in sorted(hidden.rglob("*")):
+                if not src.is_file() or "__pycache__" in src.parts:
+                    continue
+                rel = src.relative_to(hidden)
+                dest = copy
+                for part in rel.parts[:-1]:
+                    dest = dest / part
+                    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+                        dest.unlink()
+                    dest.mkdir(exist_ok=True)
+                dest = dest / rel.name
+                dest.unlink(missing_ok=True)
+                shutil.copyfile(src, dest)
         yield copy
 
 

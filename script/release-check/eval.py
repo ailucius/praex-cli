@@ -136,14 +136,17 @@ class SetupError(Exception):
     """A run's folder could not be set up (a git step failed, a copy could not be made); the runner stops (exit 2)."""
 
 
-def load_tasks(only):
-    names = sorted(p.parent.name for p in TASKS.glob("*/task.json"))
+def load_tasks(only, tasks_dir=None):
+    root = pathlib.Path(tasks_dir) if tasks_dir is not None else TASKS
+    names = sorted(p.parent.name for p in root.glob("*/task.json"))
+    if not names:
+        stop(f"no tasks found in {root}")
     if only and only not in names:
         stop(f"no task {only!r}; tasks: {', '.join(names)}")
     specs = {}
     for n in [only] if only else names:  # all before any model run
         try:
-            specs[n] = task = json.loads((TASKS / n / "task.json").read_text())
+            specs[n] = task = json.loads((root / n / "task.json").read_text())
         except (OSError, ValueError) as e:
             stop(f"{n}/task.json: cannot read it as JSON ({e})")
         if not isinstance(task, dict) or not isinstance(task.get("prompt"), str) or not isinstance(task.get("checks"), dict):
@@ -701,11 +704,18 @@ def main():
     ap.add_argument("--bin", default="praex"); ap.add_argument("--model", default="praex-cloud/velox-ii-baked")
     ap.add_argument("--tries", type=int, default=5); ap.add_argument("--only"); ap.add_argument("--out"); ap.add_argument("--keep", action="store_true")
     ap.add_argument("--timeout", type=int, default=300); ap.add_argument("--gate", action="store_true")
+    ap.add_argument("--tasks-dir", help="folder of task directories to run instead of the default release-check tasks/")
     ap.add_argument("--thresholds", default=str(HERE / "thresholds.json"))
     ap.add_argument("--home", help="give the runs their own CLI data, config, state and cache folders inside DIR")
     ap.add_argument("--no-sandbox", action="store_true", help="run praex without the bwrap sandbox (it can then read every file this user can)")
     ap.add_argument("--results", help="with --gate: gate this finished results.json instead of running the tasks (no model call)")
     args = ap.parse_args()
+    if args.tasks_dir:
+        global TASKS
+        td = pathlib.Path(args.tasks_dir).expanduser().resolve()
+        if not td.is_dir():
+            stop(f"--tasks-dir {args.tasks_dir}: not a directory")
+        TASKS = td
     if args.results:
         if not args.gate:
             ap.error("--results needs --gate")

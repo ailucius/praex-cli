@@ -1,0 +1,33 @@
+{
+  "prompt": "The streaming protocol decoder and channel router are failing tests on UTF-8 payloads, fragmented channels, and buffer limits. Fix the implementation cleanly without modifying tests.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_proto",
+        "tests.test_hidden_proto"
+      ],
+      "tests": 9,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_proto.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_proto.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

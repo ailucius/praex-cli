@@ -1,0 +1,33 @@
+{
+  "prompt": "The MVCC transactional key-value store has failing tests on snapshot isolation, scan visibility, conflict detection, and version garbage collection. Read README.md for exact semantics and fix the implementation without modifying tests.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_mvcc",
+        "tests.test_hidden_mvcc"
+      ],
+      "tests": 9,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_mvcc.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_mvcc.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

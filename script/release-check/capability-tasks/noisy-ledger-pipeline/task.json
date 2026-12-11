@@ -1,0 +1,33 @@
+{
+  "prompt": "The ledger test suite is failing. Investigate the failures across the pipeline modules and fix all root causes without editing the tests.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_pipeline",
+        "tests.test_hidden_pipeline"
+      ],
+      "tests": 9,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_pipeline.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_pipeline.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

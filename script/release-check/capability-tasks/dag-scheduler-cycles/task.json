@@ -1,0 +1,34 @@
+{
+  "prompt": "The DAG scheduler tests are failing on diamond graphs, cycle reporting, failure propagation, and resource pool cleanup. Fix the scheduler and graph validation without editing tests.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_dag",
+        "tests.test_hidden_dag"
+      ],
+      "tests": 9,
+      "timeout": 20,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_dag.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_dag.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}

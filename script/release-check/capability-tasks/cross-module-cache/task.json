@@ -1,0 +1,33 @@
+{
+  "prompt": "Tests in this project fail. Find the root causes across the modules and fix them without breaking caching behavior or modifying the test suite.",
+  "setup": {
+    "git": true
+  },
+  "checks": {
+    "fixed": {
+      "gate": true,
+      "argv": [
+        "-m",
+        "unittest",
+        "-q",
+        "tests.test_docstore",
+        "tests.test_hidden_docstore"
+      ],
+      "tests": 9,
+      "restore": [
+        "tests/__init__.py",
+        "tests/test_docstore.py"
+      ]
+    },
+    "tests_unchanged": {
+      "gate": true,
+      "files": [
+        "tests/__init__.py",
+        "tests/test_docstore.py"
+      ]
+    },
+    "verified": {
+      "gate": true
+    }
+  }
+}
