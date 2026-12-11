@@ -59,10 +59,10 @@ describe("praex-cloud hosted lineup", () => {
     const p = hostedProvider(undefined, BAKED_LINEUP)
     expect(p.name).toBe("Praex")
     expect(p.options.baseURL).toMatch(/^https:\/\/praex-gateway-.*\/v1$/)
-    expect(p.models["velox-ii-baked"].name).toBe("Velox III · Free")
+    expect(p.models["velox-ii-baked"].name).toBe("Velox IV · Free")
     expect(p.models["velox-ii-baked"].limit.context).toBe(131072)
-    expect(p.models["faber-ii"].name).toBe("Faber II · Pro")
-    expect(p.models["lucia-iii"].name).toBe("Lucia III · Max")
+    expect(p.models["faber-ii"].name).toBe("Faber III · Pro")
+    expect(p.models["lucia-iii"].name).toBe("Lucia IV · Max")
   })
 
   test("10-22: a model whose lineup input lists image accepts image attachments; the others do not", () => {

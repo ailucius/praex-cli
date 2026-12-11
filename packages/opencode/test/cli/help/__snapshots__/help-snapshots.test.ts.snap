@@ -346,7 +346,7 @@ Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
   praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox III free with your Google account
+  praex login               sign in to Praex · Velox IV free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
   praex upgrade             update praex to the latest version                     [aliases: update]
@@ -673,7 +673,7 @@ Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
   praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox III free with your Google account
+  praex login               sign in to Praex · Velox IV free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
   praex upgrade             update praex to the latest version                     [aliases: update]
@@ -734,7 +734,7 @@ Commands:
   praex [project]           start Praex in the terminal                                    [default]
   praex run [message..]     run praex with a message
   praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox III free with your Google account
+  praex login               sign in to Praex · Velox IV free with your Google account
   praex logout              sign out of Praex
   praex models [provider]   list all available models
   praex upgrade             update praex to the latest version                     [aliases: update]
