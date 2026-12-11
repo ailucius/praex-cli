@@ -40,6 +40,7 @@ describe("OpenRouterPlugin", () => {
         Existing: "value",
         "HTTP-Referer": "https://praex.ai/",
         "X-Title": "Praex",
+        "X-OpenRouter-Categories": "cli-agent",
       })
       expect((yield* catalog.provider.get(ProviderV2.ID.make("nvidia"))).request.headers).toEqual({})
     }),

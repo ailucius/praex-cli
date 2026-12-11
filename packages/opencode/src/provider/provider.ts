@@ -450,13 +450,14 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           },
         },
       }),
-    openrouter: () =>
+    openrouter: (provider) =>
       Effect.succeed({
-        autoload: false,
+        autoload: provider.source === "config",
         options: {
           headers: {
             "HTTP-Referer": "https://praex.ai/",
             "X-Title": "Praex",
+            "X-OpenRouter-Categories": "cli-agent",
           },
         },
       }),

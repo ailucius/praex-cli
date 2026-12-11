@@ -1834,3 +1834,29 @@ it.effect("Praex Cloud wires its auth loader even when auth.json has no praex-cl
     expect(praex.options?.["fetch"]).not.toBe(signedOutFetch)
   }).pipe(provideMultiInstance),
 )
+
+it.instance(
+  "OpenRouter provider attaches Praex Apps Leaderboard attribution headers from config",
+  Effect.gen(function* () {
+    const providers = yield* list
+    expect(providers[ProviderV2.ID.make("openrouter")]?.options.headers).toEqual({
+      "HTTP-Referer": "https://praex.ai/",
+      "X-Title": "Praex",
+      "X-OpenRouter-Categories": "cli-agent",
+    })
+  }),
+  { config: { provider: { openrouter: { options: { apiKey: "sk-or-test-key" } } } } },
+)
+
+it.instance(
+  "OpenRouter provider attaches Praex Apps Leaderboard attribution headers from env",
+  Effect.gen(function* () {
+    yield* set("OPENROUTER_API_KEY", "sk-or-env-key")
+    const providers = yield* list
+    expect(providers[ProviderV2.ID.make("openrouter")]?.options.headers).toEqual({
+      "HTTP-Referer": "https://praex.ai/",
+      "X-Title": "Praex",
+      "X-OpenRouter-Categories": "cli-agent",
+    })
+  }),
+)
