@@ -19,7 +19,7 @@
 
 ---
 
-Praex is an open source (MIT) AI coding agent for the terminal. It reads your codebase, edits files, runs commands, and keeps sessions you can come back to. Use it with your own key for any major provider or with a model running on your own machine. No Praex account is needed for either.
+Praex is an open source (MIT) AI coding agent for the terminal. It reads your codebase, edits files, runs commands, and keeps sessions you can come back to. Try **Velox IV** right away with no sign-in, sign in with Google for 7.5x the daily allowance, or use your own API key or local model.
 
 ## Install
 
@@ -75,7 +75,7 @@ Point Praex at Ollama, LM Studio, llama.cpp, vLLM or any other OpenAI-compatible
 
 ## Praex Gen 3 models (hosted and open weights)
 
-Praex post-trains its own open-weight coding-agent models and serves them on its own GPUs. Sign in with `praex login` to use them, or run the open LoRA adapters on your own hardware from [Hugging Face](https://huggingface.co/collections/praex/praex-open-coding-models):
+Praex post-trains its own open-weight coding-agent models and serves them on its own GPUs. Try Velox IV right away with no sign-in, run `praex login` for 7.5x the daily allowance and Pro/Max access, or run the open weights on your own hardware from [Hugging Face](https://huggingface.co/collections/praex/praex-open-coding-models):
 
 | Tier | Model | Open weights and verified benchmarks | Plan |
 |---|---|---|---|
