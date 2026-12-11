@@ -8,7 +8,9 @@
 <p align="center">
   <a href="https://praex.ai">praex.ai</a> ·
   <a href="https://praex.ai/download">Download</a> ·
-  <a href="https://praex.ai/chat">Chat in the browser</a>
+  <a href="https://praex.ai/chat">Chat in the browser</a> ·
+  <a href="https://praex.ai/blog/gen-3-faber-iii-velox-iv">Gen 3 write-up</a> ·
+  <a href="https://huggingface.co/collections/praex/praex-open-coding-models">Open weights</a>
 </p>
 
 <p align="center">
@@ -71,24 +73,30 @@ Point Praex at Ollama, LM Studio, llama.cpp, vLLM or any other OpenAI-compatible
 }
 ```
 
-## Praex hosted models (optional)
+## Praex Gen 3 models (hosted and open weights)
 
-Praex also runs hosted models we post-train and serve on our own GPUs. Sign in with `praex login` to use them:
+Praex post-trains its own open-weight coding-agent models and serves them on its own GPUs. Sign in with `praex login` to use them, or run the open LoRA adapters on your own hardware from [Hugging Face](https://huggingface.co/collections/praex/praex-open-coding-models):
 
-| Tier | Model | Plan |
-|---|---|---|
-| Velox | fast daily driver | Free |
-| Faber | heavier coding and reasoning | Pro |
-| Lucia | frontier-class flagship | Max |
+| Tier | Model | Open weights and verified benchmarks | Plan |
+|---|---|---|---|
+| **Velox IV** | Fast daily driver (`Qwen4-35B-A3B` SFT + GRPO, 4 effort levels) | [Apache-2.0 LoRA](https://huggingface.co/praex/Velox-IV) · `93.90%` HumanEval, `9/9` gBench, `43.70%` LiveCodeBench v6 | Free |
+| **Faber III** | Deeper coding and reasoning (`DeepSeek-V4.1-Flash-1017` LoRA) | [MIT LoRA](https://huggingface.co/praex/Faber-III) · `75.28%` (`67/89`) Terminal-Bench 2.1, `67.26%` (`76/113`) DeepSWE v1.1 | Pro ($20/mo) |
+| **Lucia IV** | 262k frontier flagship | Prior gen [Lucia III](https://huggingface.co/praex/Lucia-III) weights on Hugging Face | Max (opens soon) |
+
+Full training recipes, evaluation methodology, and compute cost breakdown: [Gen 3 write-up](https://praex.ai/blog/gen-3-faber-iii-velox-iv).
 
 **No nannying.** Praex models answer the question without moralizing, lecturing, or refusing legitimate work. There is a hard floor for genuinely dangerous content, and nothing else.
 
 ## Highlights
 
 - **TUI** built for real work: folded tool output, sessions, themes
-- **Permission modes** · manual approval by default, loosen when you trust it
+- **Permission modes** · manual approval by default, stricter checks for destructive commands, loosen when you trust it
+- **`/ship`** · commit, push a branch, open a PR with `gh`, watch CI and review comments, and fix failures until you merge
+- **`praex schedule`** · run a prompt on your OS timer (systemd, launchd, Task Scheduler) in an isolated worktree onto a local branch
+- **`/rc`** · Remote Control: keep a session running here and continue or approve it from your phone or the web (Praex account)
+- **Built-in test browser** · automatically inspects local web apps (`localhost`) with rendered page and console checks
 - **Headless runs** · `praex run "fix the failing test"` for scripts and CI, `praex serve` for a local server
-- **/rc** · Remote Control: keep a session running here and continue it from your phone or the web (Praex account)
+- **Cross-turn loop protection** · detects repeated single-call and multi-step tool cycles before they burn context
 - **Web search** on hosted tiers, permission-gated per query
 - **Memory** · persistent per-user memory across sessions
 
@@ -131,7 +139,7 @@ bun run script/build.ts --single
 
 ## Built on OpenCode
 
-Praex is a fork of [OpenCode](https://github.com/anomalyco/opencode) (MIT). We keep its excellent agent core, including support for every provider above, and add our own work on top: stricter permission checks for destructive commands, an agent loop that carries on when a step stalls or a headless run stops on a question nobody can answer, Remote Control (/rc), persistent memory, and optional hosted Praex models. Upstream attribution is preserved in [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Praex is a fork of [OpenCode](https://github.com/anomalyco/opencode) (MIT). We keep its excellent agent core, including support for every provider above, and add our own work on top: stricter permission checks for destructive commands, cross-turn loop protection, an agent loop that carries on when a step stalls or a headless run stops on a question nobody can answer, `/ship` for PR and CI loops, `praex schedule` for OS-scheduled local worktree runs, a built-in local test browser, Remote Control (`/rc`), persistent memory, and optional Gen 3 open-weight hosted models. Upstream attribution is preserved in [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## License
 
