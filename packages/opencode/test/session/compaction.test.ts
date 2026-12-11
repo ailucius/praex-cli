@@ -971,6 +971,117 @@ describe("session.compaction.process", () => {
     }),
   )
 
+  it.instance(
+    "uses autonomous continue prompt in headless top-level runs and preserves user message settings",
+    Effect.gen(function* () {
+      const prev = process.env.PRAEX_HEADLESS
+      process.env.PRAEX_HEADLESS = "1"
+      try {
+        const ssn = yield* SessionNs.Service
+        const session = yield* ssn.create({})
+        const format = new SessionV1.OutputFormatJsonSchema({
+          type: "json_schema",
+          schema: { type: "object" },
+          retryCount: 2,
+        })
+        const msg = yield* ssn.updateMessage({
+          id: MessageID.ascending(),
+          role: "user",
+          sessionID: session.id,
+          agent: "build",
+          model: ref,
+          system: "custom system",
+          tools: { bash: true },
+          format,
+          time: { created: Date.now() },
+        })
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: msg.id,
+          sessionID: session.id,
+          type: "text",
+          text: "hello",
+        })
+        const msgs = yield* ssn.messages({ sessionID: session.id })
+
+        const result = yield* SessionCompaction.use.process({
+          parentID: msg.id,
+          messages: msgs,
+          sessionID: session.id,
+          auto: true,
+        })
+
+        const all = yield* ssn.messages({ sessionID: session.id })
+        const last = all.at(-1)
+
+        expect(result).toBe("continue")
+        expect(last?.info.role).toBe("user")
+        if (last?.info.role === "user") {
+          expect(last.info.system).toBe("custom system")
+          expect(last.info.tools).toEqual({ bash: true })
+          expect(last.info.format).toEqual(format)
+        }
+        expect(last?.parts[0]).toMatchObject({
+          type: "text",
+          synthetic: true,
+          metadata: { compaction_continue: true },
+        })
+        if (last?.parts[0]?.type === "text") {
+          expect(last.parts[0].text).toBe(SessionCompaction.COMPACTION_CONTINUE_HEADLESS)
+          expect(last.parts[0].text).not.toContain("ask for clarification")
+        }
+      } finally {
+        if (prev === undefined) delete process.env.PRAEX_HEADLESS
+        else process.env.PRAEX_HEADLESS = prev
+      }
+    }),
+  )
+
+  it.instance(
+    "keeps interactive continue prompt for subagents even when PRAEX_HEADLESS is set",
+    Effect.gen(function* () {
+      const prev = process.env.PRAEX_HEADLESS
+      process.env.PRAEX_HEADLESS = "1"
+      try {
+        const ssn = yield* SessionNs.Service
+        const parent = yield* ssn.create({})
+        const child = yield* ssn.create({ parentID: parent.id })
+        const msg = yield* createUserMessage(child.id, "subtask")
+        const msgs = yield* ssn.messages({ sessionID: child.id })
+
+        const result = yield* SessionCompaction.use.process({
+          parentID: msg.id,
+          messages: msgs,
+          sessionID: child.id,
+          auto: true,
+        })
+
+        const all = yield* ssn.messages({ sessionID: child.id })
+        const last = all.at(-1)
+
+        expect(result).toBe("continue")
+        expect(last?.info.role).toBe("user")
+        if (last?.parts[0]?.type === "text") {
+          expect(last.parts[0].text).toBe(SessionCompaction.COMPACTION_CONTINUE_INTERACTIVE)
+        }
+      } finally {
+        if (prev === undefined) delete process.env.PRAEX_HEADLESS
+        else process.env.PRAEX_HEADLESS = prev
+      }
+    }),
+  )
+
+  test("compactionContinueText handles overflow and headless combinations", () => {
+    expect(SessionCompaction.compactionContinueText({})).toBe(SessionCompaction.COMPACTION_CONTINUE_INTERACTIVE)
+    expect(SessionCompaction.compactionContinueText({ headless: true })).toBe(
+      SessionCompaction.COMPACTION_CONTINUE_HEADLESS,
+    )
+    const overflowHeadless = SessionCompaction.compactionContinueText({ overflow: true, headless: true })
+    expect(overflowHeadless).toContain("large media attachments")
+    expect(overflowHeadless).toContain(SessionCompaction.COMPACTION_CONTINUE_HEADLESS)
+    expect(overflowHeadless).not.toContain("ask for clarification")
+  })
+
   itCompaction.instance(
     "persists tail_start_id for retained recent turns",
     Effect.gen(function* () {

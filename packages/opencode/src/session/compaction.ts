@@ -30,6 +30,7 @@ import { buildPrompt } from "@opencode-ai/core/session/compaction"
 import { BackgroundJob } from "@/background/job"
 import * as BackgroundCommand from "@/tool/shell/background"
 import { CheckpointLists } from "./checkpoint-lists"
+import { isHeadless } from "./nudge"
 
 export const Event = {
   Compacted: EventV2.define({
@@ -94,6 +95,35 @@ type CompletedCompaction = {
 
 const SUMMARY_TEXT_ONLY =
   "\n\nYour previous reply contained no summary text. Reply now with the summary as plain text only. Do not call any tools."
+
+export const COMPACTION_CONTINUE_INTERACTIVE =
+  "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
+
+// 11 Dec: in a headless top-level run (`praex run` / `praex schedule`), nobody is watching to answer
+// clarification questions. The interactive wording ("or stop and ask for clarification") caused
+// models to stop immediately after compaction with work left; match praex.txt and nudge.ts ("question")
+// so the session finishes the task before stopping.
+export const COMPACTION_CONTINUE_HEADLESS =
+  "Continue with your remaining next steps until the task is complete and verified. Nobody can answer questions in this run, so if anything is unclear, make the most reasonable choice and proceed; stop only when the requested work is finished."
+
+export function compactionContinueText(input: { overflow?: boolean; headless?: boolean }) {
+  const prefix = input.overflow
+    ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
+    : ""
+  return prefix + (input.headless ? COMPACTION_CONTINUE_HEADLESS : COMPACTION_CONTINUE_INTERACTIVE)
+}
+
+function preserveFormat(format: SessionV1.OutputFormat | undefined): SessionV1.OutputFormat | undefined {
+  if (!format) return undefined
+  if (format.type === "json_schema") {
+    return new SessionV1.OutputFormatJsonSchema({
+      type: "json_schema",
+      schema: format.schema,
+      retryCount: format.retryCount,
+    })
+  }
+  return new SessionV1.OutputFormatText({ type: "text" })
+}
 
 function summaryText(message: SessionV1.WithParts) {
   const text = message.parts
@@ -797,6 +827,7 @@ export const layer = Layer.effect(
       if (result === "continue" && input.auto) {
         if (replay) {
           const original = replay.info
+          const replayFormat = preserveFormat(original.format)
           const replayMsg = yield* session.updateMessage({
             id: MessageID.ascending(),
             role: "user",
@@ -804,7 +835,7 @@ export const layer = Layer.effect(
             time: { created: Date.now() },
             agent: original.agent,
             model: original.model,
-            format: original.format,
+            ...(replayFormat ? { format: replayFormat } : {}),
             tools: original.tools,
             system: original.system,
           })
@@ -845,6 +876,10 @@ export const layer = Layer.effect(
               { enabled: true },
             )).enabled
           ) {
+            const headless = isHeadless()
+              ? !(yield* session.get(input.sessionID).pipe(Effect.catchCause(() => Effect.succeed(undefined))))?.parentID
+              : false
+            const continueFormat = preserveFormat(userMessage.format)
             const continueMsg = yield* session.updateMessage({
               id: MessageID.ascending(),
               role: "user",
@@ -852,12 +887,11 @@ export const layer = Layer.effect(
               time: { created: Date.now() },
               agent: userMessage.agent,
               model: userMessage.model,
+              ...(continueFormat ? { format: continueFormat } : {}),
+              ...(userMessage.tools ? { tools: userMessage.tools } : {}),
+              ...(userMessage.system ? { system: userMessage.system } : {}),
             })
-            const text =
-              (input.overflow
-                ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
-                : "") +
-              "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
+            const text = compactionContinueText({ overflow: input.overflow, headless })
             yield* session.updatePart({
               id: PartID.ascending(),
               messageID: continueMsg.id,
