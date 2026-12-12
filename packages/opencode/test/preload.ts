@@ -56,6 +56,12 @@ process.env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
 // the built-in lineup on failure. This points it at the discard port, refused at once, so no test reaches the real
 // gateway. A test that needs the default gateway URL deletes this for itself and restores it after.
 process.env["PRAEX_GATEWAY_URL"] = "http://127.0.0.1:9/v1"
+// A temp project with a .praex or .opencode folder starts a detached install of the plugin SDK (about 60 MB) from
+// the npm registry. It outlives the test, rewrites node_modules after the fixture has removed the folder, and left
+// about 20 such folders in the temp dir per run until the temp quota ran out (12 Dec). The registry is the discard
+// port here, so the install fails at once and logs a warning; tests that check installs use test/fake/npm.ts.
+process.env["npm_config_registry"] = "http://127.0.0.1:9/"
+process.env["npm_config_fetch_retries"] = "0"
 process.env["OPENCODE_EXPERIMENTAL_EVENT_SYSTEM"] = "true"
 process.env["OPENCODE_EXPERIMENTAL_WORKSPACES"] = "true"
 // 29 Nov: the suite runs like CI with --trust-workspace, so fixtures that put plugins, MCP servers or permission
