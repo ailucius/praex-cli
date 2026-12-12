@@ -16,10 +16,10 @@ const SUMMARY_OUTPUT_TOKENS = 4_096
 const SUMMARY_TEMPLATE = `Output exactly the Markdown structure shown inside <template> and keep the section order unchanged. Do not include the <template> tags in your response.
 <template>
 ## Goal
-- [single-sentence task summary]
+- [task objective, exact deliverable file paths, output schemas, and pass criteria]
 
 ## Constraints & Preferences
-- [user constraints, preferences, specs, or "(none)"]
+- [user constraints, CLI contracts, numerical thresholds, edge cases, or "(none)"]
 
 ## Progress
 ### Done

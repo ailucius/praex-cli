@@ -17,6 +17,16 @@ describe("nudgeReason", () => {
     expect(nudgeReason("stop", '<tool_call>\n{"name": "bash", "arguments": {"command": "ls"}}\n</tool_call>')).toBe(
       "tool-as-text",
     )
+    // 12-12: DeepSeek V4.1 DSML and Kimi tool call markup leaked as plain text
+    expect(
+      nudgeReason(
+        "stop",
+        'Let me search the filesystem.\n</｜DSML｜ parameter> <｜DSML｜ parameter name="description" string="true">Search</｜DSML｜ parameter> </｜DSML｜ invoke> </｜DSML｜ calls>',
+      ),
+    ).toBe("tool-as-text")
+    expect(nudgeReason("stop", '<｜DSML｜ invoke name="bash">')).toBe("tool-as-text")
+    expect(nudgeReason("stop", "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>bash")).toBe("tool-as-text")
+    expect(nudgeReason("stop", "<|tool_calls_section_begin|><|tool_call_begin|>functions.bash:0")).toBe("tool-as-text")
   })
 
   test("a message cut at the output limit gets a nudge", () => {
@@ -38,6 +48,7 @@ describe("nudgeReason", () => {
 
   test("10-24: tool-call markup quoted in code is an explanation, not a call", () => {
     expect(nudgeReason("stop", "The model must wrap calls in `<tool_call>` tags.")).toBeUndefined()
+    expect(nudgeReason("stop", "DeepSeek uses `<｜DSML｜ invoke>` inside code spans.")).toBeUndefined()
     expect(
       nudgeReason("stop", 'The format is:\n```xml\n<tool_call>\n{"name": "bash"}\n</tool_call>\n```\nThat is all it needs.'),
     ).toBeUndefined()

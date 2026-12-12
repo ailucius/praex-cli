@@ -42,7 +42,8 @@ const ANNOUNCE = new RegExp(
   "i",
 )
 
-const TOOL_AS_TEXT = /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+name=|<\|tool_call/i
+const TOOL_AS_TEXT =
+  /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+name=|<[|｜]tool[_▁]call|<\/?[|｜]DSML[|｜]/i
 
 // 10-24 (audit C10): tool-call markup quoted in a code block or `inline code` is an explanation, not a call.
 const withoutCode = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")

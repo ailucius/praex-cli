@@ -2555,3 +2555,284 @@ describe("compaction checkpoint lists", () => {
     { git: true },
   )
 })
+
+describe("session.compaction.microcompact", () => {
+  it.live(
+    "clears old tool outputs and stale reasoning in a single-turn session while protecting recent context and skill outputs",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const compact = yield* SessionCompaction.Service
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+        const user = yield* ssn.updateMessage({
+          id: MessageID.ascending(),
+          role: "user",
+          sessionID: info.id,
+          agent: "build",
+          model: ref,
+          time: { created: Date.now() },
+        })
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: user.id,
+          sessionID: info.id,
+          type: "text",
+          text: "Solve the exact multi-step task with /app/output.json",
+        })
+
+        // Older assistant step 1: large stale reasoning + large stale bash output + protected skill output
+        const a1: SessionV1.Assistant = {
+          id: MessageID.ascending(),
+          role: "assistant",
+          sessionID: info.id,
+          mode: "build",
+          agent: "build",
+          path: { cwd: dir, root: dir },
+          cost: 0,
+          tokens: { output: 0, input: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          modelID: ref.modelID,
+          providerID: ref.providerID,
+          parentID: user.id,
+          time: { created: Date.now() },
+          finish: "tool-calls",
+        }
+        yield* ssn.updateMessage(a1)
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: a1.id,
+          sessionID: info.id,
+          type: "reasoning",
+          text: "r".repeat(120_000),
+          time: { start: Date.now(), end: Date.now() },
+        })
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: a1.id,
+          sessionID: info.id,
+          type: "tool",
+          callID: "call-old-bash",
+          tool: "bash",
+          state: {
+            status: "completed",
+            input: { command: "cat big.log" },
+            output: "o".repeat(120_000),
+            title: "big log",
+            metadata: {},
+            time: { start: Date.now(), end: Date.now() },
+          },
+        })
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: a1.id,
+          sessionID: info.id,
+          type: "tool",
+          callID: "call-skill",
+          tool: "skill",
+          state: {
+            status: "completed",
+            input: { name: "domain" },
+            output: "s".repeat(100_000),
+            title: "skill",
+            metadata: {},
+            time: { start: Date.now(), end: Date.now() },
+          },
+        })
+
+        // Newer assistant step 2 (the newest assistant message): always protected verbatim
+        const a2: SessionV1.Assistant = {
+          ...a1,
+          id: MessageID.ascending(),
+          time: { created: Date.now() + 1 },
+        }
+        yield* ssn.updateMessage(a2)
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: a2.id,
+          sessionID: info.id,
+          type: "reasoning",
+          text: "recent-thought-" + "t".repeat(100_000),
+          time: { start: Date.now(), end: Date.now() },
+        })
+        yield* ssn.updatePart({
+          id: PartID.ascending(),
+          messageID: a2.id,
+          sessionID: info.id,
+          type: "tool",
+          callID: "call-recent-bash",
+          tool: "bash",
+          state: {
+            status: "completed",
+            input: { command: "pytest" },
+            output: "recent-output-" + "p".repeat(100_000),
+            title: "pytest",
+            metadata: {},
+            time: { start: Date.now(), end: Date.now() },
+          },
+        })
+
+        const model = createModel({ context: 262_144, output: 32_000 })
+        const msgs = yield* ssn.messages({ sessionID: info.id })
+        const res = yield* compact.microcompact({ sessionID: info.id, messages: msgs, model })
+        expect(res.compacted).toBe(true)
+        expect(res.toolCount).toBe(1)
+        expect(res.reasoningCount).toBe(1)
+        expect(res.freed).toBeGreaterThanOrEqual(50_000)
+
+        const after = yield* ssn.messages({ sessionID: info.id })
+        const afterA1 = after.find((m) => m.info.id === a1.id)!
+        const afterA2 = after.find((m) => m.info.id === a2.id)!
+
+        // Raw data stays in SQLite while compacted markers are set on stale parts only
+        const oldReason = afterA1.parts.find((p): p is SessionV1.ReasoningPart => p.type === "reasoning")!
+        expect(oldReason.metadata?.compacted).toBe(true)
+        expect(oldReason.text.length).toBe(120_000)
+
+        const oldBash = afterA1.parts.find((p): p is SessionV1.ToolPart => p.type === "tool" && p.callID === "call-old-bash")!
+        expect(oldBash.state.status === "completed" && typeof oldBash.state.time.compacted === "number").toBe(true)
+
+        const skillPart = afterA1.parts.find((p): p is SessionV1.ToolPart => p.type === "tool" && p.callID === "call-skill")!
+        expect(skillPart.state.status === "completed" && skillPart.state.time.compacted).toBeUndefined()
+
+        const newReason = afterA2.parts.find((p): p is SessionV1.ReasoningPart => p.type === "reasoning")!
+        expect(newReason.metadata?.compacted).toBeUndefined()
+        const newBash = afterA2.parts.find((p): p is SessionV1.ToolPart => p.type === "tool" && p.callID === "call-recent-bash")!
+        expect(newBash.state.status === "completed" && newBash.state.time.compacted).toBeUndefined()
+
+        // Model messages drop stale reasoning text and replace stale tool output, while keeping recent & original prompt
+        const rendered = JSON.stringify(yield* MessageV2.toModelMessagesEffect(after, model))
+        expect(rendered).toContain("Solve the exact multi-step task with /app/output.json")
+        expect(rendered).toContain("[Old tool result content cleared]")
+        expect(rendered).not.toContain("r".repeat(200))
+        expect(rendered).not.toContain("o".repeat(200))
+        expect(rendered).toContain("recent-thought-")
+        expect(rendered).toContain("recent-output-")
+
+        // Second microcompact pass has nothing left to prune
+        const res2 = yield* compact.microcompact({ sessionID: info.id, messages: after, model })
+        expect(res2.compacted).toBe(false)
+      }),
+    ),
+  )
+
+  it.live(
+    "respects explicit compaction.prune = false opt-out",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const compact = yield* SessionCompaction.Service
+          const ssn = yield* SessionNs.Service
+          const info = yield* ssn.create({})
+          const user = yield* ssn.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            sessionID: info.id,
+            agent: "build",
+            model: ref,
+            time: { created: Date.now() },
+          })
+          const a1: SessionV1.Assistant = {
+            id: MessageID.ascending(),
+            role: "assistant",
+            sessionID: info.id,
+            mode: "build",
+            agent: "build",
+            path: { cwd: dir, root: dir },
+            cost: 0,
+            tokens: { output: 0, input: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            modelID: ref.modelID,
+            providerID: ref.providerID,
+            parentID: user.id,
+            time: { created: Date.now() },
+            finish: "tool-calls",
+          }
+          yield* ssn.updateMessage(a1)
+          yield* ssn.updatePart({
+            id: PartID.ascending(),
+            messageID: a1.id,
+            sessionID: info.id,
+            type: "reasoning",
+            text: "r".repeat(200_000),
+            time: { start: Date.now(), end: Date.now() },
+          })
+          const a2: SessionV1.Assistant = { ...a1, id: MessageID.ascending(), time: { created: Date.now() + 1 } }
+          yield* ssn.updateMessage(a2)
+          yield* ssn.updatePart({
+            id: PartID.ascending(),
+            messageID: a2.id,
+            sessionID: info.id,
+            type: "reasoning",
+            text: "n".repeat(200_000),
+            time: { start: Date.now(), end: Date.now() },
+          })
+          const msgs = yield* ssn.messages({ sessionID: info.id })
+          const res = yield* compact.microcompact({
+            sessionID: info.id,
+            messages: msgs,
+            model: createModel({ context: 262_144, output: 32_000 }),
+          })
+          expect(res.compacted).toBe(false)
+        }),
+      { config: { compaction: { prune: false } } },
+    ),
+  )
+
+  itCompaction.instance(
+    "pins <original-task> verbatim in headless top-level compaction when initial prompt was dropped (including on compaction #2)",
+    Effect.gen(function* () {
+      const prev = process.env.PRAEX_HEADLESS
+      process.env.PRAEX_HEADLESS = "1"
+      try {
+        const ssn = yield* SessionNs.Service
+        const session = yield* ssn.create({})
+        const spec = "Write /app/result.json with exact schema {score: float >= 0.92} and verify with pytest."
+        const u1 = yield* createUserMessage(session.id, spec)
+        yield* createAssistantMessage(session.id, u1.id, "worked on step 1 " + "x".repeat(4_000))
+        const u2 = yield* createUserMessage(session.id, "follow up " + "y".repeat(4_000))
+        yield* createAssistantMessage(session.id, u2.id, "worked on step 2 " + "z".repeat(4_000))
+        yield* createSummaryCompaction(session.id)
+
+        const msgs1 = yield* ssn.messages({ sessionID: session.id })
+        const compUser1 = msgs1.at(-1)!
+        yield* SessionCompaction.use.process({
+          parentID: compUser1.info.id,
+          messages: msgs1,
+          sessionID: session.id,
+          auto: true,
+        })
+
+        const after1 = yield* ssn.messages({ sessionID: session.id })
+        const cont1 = after1.at(-1)!
+        expect(cont1.info.role).toBe("user")
+        expect(cont1.parts[0]?.type === "text" && cont1.parts[0].text).toBe(
+          SessionCompaction.COMPACTION_CONTINUE_HEADLESS,
+        )
+        const pinned1 = cont1.parts.find(
+          (p): p is SessionV1.TextPart => p.type === "text" && p.metadata?.compaction_original_task === true,
+        )
+        expect(pinned1?.text).toContain("<original-task>")
+        expect(pinned1?.text).toContain(spec)
+
+        // Second compaction still retrieves and re-pins the original verbatim task from SQLite
+        yield* createAssistantMessage(session.id, cont1.info.id, "worked on step 3 " + "w".repeat(4_000))
+        yield* createSummaryCompaction(session.id)
+        const msgs2 = MessageV2.filterCompacted([...(yield* ssn.messages({ sessionID: session.id }))].reverse())
+        const compUser2 = msgs2.at(-1)!
+        yield* SessionCompaction.use.process({
+          parentID: compUser2.info.id,
+          messages: msgs2,
+          sessionID: session.id,
+          auto: true,
+        })
+        const after2 = yield* ssn.messages({ sessionID: session.id })
+        const cont2 = after2.at(-1)!
+        const pinned2 = cont2.parts.find(
+          (p): p is SessionV1.TextPart => p.type === "text" && p.metadata?.compaction_original_task === true,
+        )
+        expect(pinned2?.text).toContain(spec)
+      } finally {
+        if (prev === undefined) delete process.env.PRAEX_HEADLESS
+        else process.env.PRAEX_HEADLESS = prev
+      }
+    }).pipe(withCompaction({ config: cfg({ tail_turns: 1, preserve_recent_tokens: 100 }) })),
+  )
+})

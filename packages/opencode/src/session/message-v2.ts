@@ -395,6 +395,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             })
         }
         if (part.type === "reasoning") {
+          if (part.metadata?.compacted) continue
           if (differentModel) {
             if (part.text.trim().length > 0)
               assistantMessage.parts.push({

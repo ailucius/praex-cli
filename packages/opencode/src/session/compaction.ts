@@ -47,7 +47,8 @@ const TOOL_OUTPUT_MAX_CHARS = 2_000
 const PRUNE_PROTECTED_TOOLS = ["skill"]
 const DEFAULT_TAIL_TURNS = 2
 const MIN_PRESERVE_RECENT_TOKENS = 2_000
-const MAX_PRESERVE_RECENT_TOKENS = 8_000
+const MAX_PRESERVE_RECENT_TOKENS = 32_000
+const MAX_PINNED_TASK_TOKENS = 6_000
 
 // 5 Dec: background compaction (design and measurements: ~/dev/praex-cli-release/bg-compaction-design-2026-12-05.md).
 // A summary is written this many tokens before the threshold, at most a quarter of the usable window. In our TB2 logs
@@ -156,8 +157,102 @@ function completedCompactions(messages: SessionV1.WithParts[]) {
 function preserveRecentBudget(input: { cfg: ConfigV1.Info; model: Provider.Model }) {
   return (
     input.cfg.compaction?.preserve_recent_tokens ??
-    Math.min(MAX_PRESERVE_RECENT_TOKENS, Math.max(MIN_PRESERVE_RECENT_TOKENS, Math.floor(usable(input) * 0.25)))
+    Math.min(MAX_PRESERVE_RECENT_TOKENS, Math.max(MIN_PRESERVE_RECENT_TOKENS, Math.floor(usable(input) * 0.15)))
   )
+}
+
+export type MicrocompactPlan = {
+  toolParts: SessionV1.ToolPart[]
+  reasoningParts: SessionV1.ReasoningPart[]
+  freed: number
+  total: number
+  minFreed: number
+  worthwhile: boolean
+}
+
+// 12 Dec: pre-compaction microcompaction for long-horizon single-turn runs (measured on 201 TB 4.1.0 trials:
+// stale tool outputs + stale interleaved reasoning consumed a median 105K tokens before first compaction, and
+// 100% of compacted trials could free >= 50K tokens without losing the original task prompt or assistant steps).
+// Clears older completed tool outputs and older reasoning parts beyond the protected recent budget while keeping
+// full data in SQLite/UI/ATIF logs and protecting the newest assistant message verbatim.
+export function selectMicrocompact(input: {
+  messages: SessionV1.WithParts[]
+  usable: number
+}): MicrocompactPlan {
+  const room = Math.max(0, input.usable)
+  const protectBudget =
+    room > 0 ? Math.min(PRUNE_PROTECT, Math.max(4_000, Math.floor(room * 0.25))) : PRUNE_PROTECT
+  const minFreed =
+    room > 0 ? Math.min(PRUNE_MINIMUM, Math.max(4_000, Math.floor(room * 0.15))) : PRUNE_MINIMUM
+
+  const newestAssistantIdx = input.messages.findLastIndex(
+    (msg) => msg.info.role === "assistant" && !msg.info.summary,
+  )
+
+  let total = 0
+  let freed = 0
+  const toolParts: SessionV1.ToolPart[] = []
+  const reasoningParts: SessionV1.ReasoningPart[] = []
+
+  loop: for (let msgIndex = input.messages.length - 1; msgIndex >= 0; msgIndex--) {
+    const msg = input.messages[msgIndex]!
+    if (msg.info.role === "assistant" && msg.info.summary) break loop
+    const protectMsg = msgIndex === newestAssistantIdx
+    for (let partIndex = msg.parts.length - 1; partIndex >= 0; partIndex--) {
+      const part = msg.parts[partIndex]!
+      if (part.type === "tool") {
+        if (part.state.status !== "completed") continue
+        if (PRUNE_PROTECTED_TOOLS.includes(part.tool)) continue
+        if (part.state.time.compacted) continue
+        const est = Token.estimate(part.state.output)
+        if (est <= 0) continue
+        total += est
+        if (protectMsg || total <= protectBudget) continue
+        freed += est
+        toolParts.push(part)
+      } else if (part.type === "reasoning") {
+        if (part.metadata?.compacted) continue
+        const est = Token.estimate(part.text)
+        if (est <= 0) continue
+        total += est
+        if (protectMsg || total <= protectBudget) continue
+        freed += est
+        reasoningParts.push(part)
+      }
+    }
+  }
+
+  return {
+    toolParts,
+    reasoningParts,
+    freed,
+    total,
+    minFreed,
+    worthwhile: freed >= minFreed,
+  }
+}
+
+function originalTaskText(
+  messages: SessionV1.WithParts[],
+  input: { beforeID: MessageID; tailStartID: MessageID | undefined; maxTokens: number },
+): string | undefined {
+  if (input.maxTokens <= 0) return undefined
+  const first = messages.find(
+    (msg) =>
+      msg.info.role === "user" &&
+      !msg.parts.some((p) => p.type === "compaction") &&
+      msg.parts.some((p) => p.type === "text" && !p.synthetic && p.text.trim().length > 0),
+  )
+  if (!first) return undefined
+  if (first.info.id >= input.beforeID) return undefined
+  if (input.tailStartID && first.info.id >= input.tailStartID) return undefined
+  const text = first.parts
+    .filter((p): p is SessionV1.TextPart => p.type === "text" && !p.synthetic && p.text.trim().length > 0)
+    .map((p) => p.text.trim())
+    .join("\n\n")
+  if (!text) return undefined
+  if (Token.estimate(text) > input.maxTokens) return undefined
+  return text
 }
 
 // 10-24 (audit C09): the loop's hidden nudges are user messages made only of synthetic text; they continue the
@@ -224,6 +319,16 @@ export interface Interface {
     model: Provider.Model
   }) => Effect.Effect<{ worthwhile: boolean; overhead: number; freed: number; context: number }>
   readonly prune: (input: { sessionID: SessionID }) => Effect.Effect<void>
+  /**
+   * Pre-compaction in-place pruning of stale tool outputs and stale reasoning parts beyond the
+   * protected recent window. Runs right at the overflow boundary before falling back to lossy
+   * summary compaction so single-turn/long-horizon runs keep the verbatim prompt and history intact.
+   */
+  readonly microcompact: (input: {
+    sessionID: SessionID
+    messages: SessionV1.WithParts[]
+    model: Provider.Model
+  }) => Effect.Effect<{ compacted: boolean; freed: number; toolCount: number; reasoningCount: number }>
   /**
    * Near the threshold, starts writing the next summary in the background so automatic compaction can swap it in
    * instead of making the agent wait. Never waits for it.
@@ -412,6 +517,53 @@ export const layer = Layer.effect(
       }
     })
 
+    const microcompact = Effect.fn("SessionCompaction.microcompact")(function* (input: {
+      sessionID: SessionID
+      messages: SessionV1.WithParts[]
+      model: Provider.Model
+    }) {
+      const cfg = yield* config.get()
+      // Enabled automatically on overflow unless the user explicitly opted out with compaction.prune = false.
+      if (cfg.compaction?.prune === false) {
+        return { compacted: false, freed: 0, toolCount: 0, reasoningCount: 0 }
+      }
+      const room = usable({ cfg, model: input.model, outputTokenMax: flags.outputTokenMax })
+      const selected = selectMicrocompact({ messages: input.messages, usable: room })
+      if (!selected.worthwhile) {
+        return { compacted: false, freed: 0, toolCount: 0, reasoningCount: 0 }
+      }
+      const now = Date.now()
+      for (const part of selected.toolParts) {
+        if (part.state.status === "completed") {
+          yield* session.updatePart({
+            ...part,
+            state: {
+              ...part.state,
+              time: { ...part.state.time, compacted: now },
+            },
+          })
+        }
+      }
+      for (const part of selected.reasoningParts) {
+        yield* session.updatePart({
+          ...part,
+          metadata: { ...part.metadata, compacted: true },
+        })
+      }
+      yield* Effect.logInfo("microcompacted", {
+        sessionID: input.sessionID,
+        freed: selected.freed,
+        toolCount: selected.toolParts.length,
+        reasoningCount: selected.reasoningParts.length,
+      })
+      return {
+        compacted: true,
+        freed: selected.freed,
+        toolCount: selected.toolParts.length,
+        reasoningCount: selected.reasoningParts.length,
+      }
+    })
+
     const compactionModel = Effect.fn("SessionCompaction.compactionModel")(function* (user: SessionV1.User) {
       const agent = yield* agents.get("compaction")
       const model = agent.model
@@ -488,6 +640,11 @@ export const layer = Layer.effect(
           reason: kept ? "failed" : "history or model changed",
         })
       }
+
+      // When microcompaction can still free significant room without summarizing, skip starting a
+      // background summary that would be discarded at the threshold.
+      if (cfg.compaction?.prune !== false && selectMicrocompact({ messages: input.messages, usable: room }).worthwhile)
+        return
 
       // the same test the loop applies before it compacts: a summary that frees too little is never used
       if (!(yield* plan({ messages: input.messages, tokens: anchor.tokens, model: input.model })).worthwhile) return
@@ -908,6 +1065,36 @@ export const layer = Layer.effect(
                 end: Date.now(),
               },
             })
+            // 12 Dec: when lossy compaction drops the initial user prompt in a headless top-level run,
+            // re-pin the original task verbatim so exact paths, schemas, and pass criteria survive
+            // across multiple compactions.
+            if (headless && compactionPart) {
+              const room = usable({ cfg, model, outputTokenMax: flags.outputTokenMax })
+              const maxTaskTokens = Math.min(MAX_PINNED_TASK_TOKENS, Math.floor(room * 0.1))
+              const allMsgs = yield* session
+                .messages({ sessionID: input.sessionID })
+                .pipe(Effect.catchCause(() => Effect.succeed(input.messages)))
+              const pinned = originalTaskText(allMsgs, {
+                beforeID: userMessage.id,
+                tailStartID,
+                maxTokens: maxTaskTokens,
+              })
+              if (pinned) {
+                yield* session.updatePart({
+                  id: PartID.ascending(),
+                  messageID: continueMsg.id,
+                  sessionID: input.sessionID,
+                  type: "text",
+                  metadata: { compaction_original_task: true },
+                  synthetic: true,
+                  text: `<original-task>\n${pinned}\n</original-task>`,
+                  time: {
+                    start: Date.now(),
+                    end: Date.now(),
+                  },
+                })
+              }
+            }
           }
         }
       }
@@ -982,6 +1169,7 @@ export const layer = Layer.effect(
       isOverflow,
       plan,
       prune,
+      microcompact,
       precompute,
       process: processCompaction,
       create,

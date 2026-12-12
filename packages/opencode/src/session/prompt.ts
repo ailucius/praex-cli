@@ -1201,6 +1201,9 @@ export const layer = Layer.effect(
         // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
         // a nudge, so none follows it.
         let atStepLimit = false
+        // 12-12: assistant message ID right after which microcompaction already pruned stale tool outputs and
+        // reasoning, so the next loop pass executes with the freed context instead of re-checking stale tokens.
+        let microcompactedAfter: MessageID | undefined
         let session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         while (true) {
@@ -1299,6 +1302,25 @@ export const layer = Layer.effect(
             if (reason) {
               nudges++
               if (reason === "question") questioned = true
+              // 12-12: when a model hits the output token limit while still reasoning (0 visible text and 0
+              // tool calls, e.g. 32k tokens of unfinished thinking), clear that unfinished reasoning block
+              // from subsequent model inputs so the retry does not re-ingest a 32k reasoning loop.
+              if (reason === "cut" && lastAssistantMsg) {
+                const hasText = lastAssistantMsg.parts.some(
+                  (part) => part.type === "text" && !part.synthetic && part.text.trim().length > 0,
+                )
+                const hasTools = lastAssistantMsg.parts.some((part) => part.type === "tool")
+                if (!hasText && !hasTools) {
+                  for (const part of lastAssistantMsg.parts) {
+                    if (part.type === "reasoning" && !part.metadata?.compacted && part.text.length > 0) {
+                      yield* sessions.updatePart({
+                        ...part,
+                        metadata: { ...part.metadata, compacted: true },
+                      })
+                    }
+                  }
+                }
+              }
               yield* Effect.logInfo("nudging the model to continue", { "session.id": sessionID, reason, nudges })
               const nudgeMsg: SessionV1.User = {
                 id: MessageID.ascending(),
@@ -1387,16 +1409,25 @@ export const layer = Layer.effect(
           if (
             lastFinished &&
             lastFinished.summary !== true &&
+            lastFinished.id !== microcompactedAfter &&
             (yield* compaction.isOverflow({ tokens: lastFinished.tokens, model }))
           ) {
-            const plan = yield* compaction.plan({ messages: msgs, tokens: lastFinished.tokens, model })
-            if (plan.worthwhile) {
-              yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true })
-              continue
+            const micro = yield* compaction.microcompact({ sessionID, messages: msgs, model })
+            if (micro.compacted) {
+              microcompactedAfter = lastFinished.id
+              msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
+                Effect.provideService(Database.Service, database),
+              )
+            } else {
+              const plan = yield* compaction.plan({ messages: msgs, tokens: lastFinished.tokens, model })
+              if (plan.worthwhile) {
+                yield* compaction.create({ sessionID, agent: lastUser.agent, model: lastUser.model, auto: true })
+                continue
+              }
+              // The fixed prompt alone fills the window: a summary would free nothing and the
+              // next turn would compact again. Carry on and say where the space went.
+              yield* contextHint({ sessionID, overhead: plan.overhead, context: plan.context, modelName: model.name })
             }
-            // The fixed prompt alone fills the window: a summary would free nothing and the
-            // next turn would compact again. Carry on and say where the space went.
-            yield* contextHint({ sessionID, overhead: plan.overhead, context: plan.context, modelName: model.name })
           }
 
           const agent = yield* agents.get(lastUser.agent)
@@ -1573,6 +1604,11 @@ export const layer = Layer.effect(
             if (result === "stop") return "break" as const
             if (result === "compact") {
               const overflowed = !handle.message.finish
+              const micro = yield* compaction.microcompact({ sessionID, messages: msgs, model })
+              if (micro.compacted) {
+                microcompactedAfter = handle.message.finish ? handle.message.id : lastFinished?.id
+                return "continue" as const
+              }
               const plan = yield* compaction.plan({ messages: msgs, tokens: handle.message.tokens, model })
               if (!plan.worthwhile) {
                 if (overflowed) {

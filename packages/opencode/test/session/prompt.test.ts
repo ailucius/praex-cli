@@ -3619,3 +3619,161 @@ it.instance(
     }),
   30_000,
 )
+
+function reasoningProviderCfg(url: string) {
+  return {
+    ...providerCfg(url),
+    provider: {
+      test: {
+        ...providerCfg(url).provider.test,
+        models: {
+          "test-model": {
+            ...cfg.provider.test.models["test-model"],
+            reasoning: true,
+            interleaved: { field: "reasoning_content" as const },
+          },
+        },
+      },
+    },
+  }
+}
+
+it.instance(
+  "12 Dec: pure-reasoning length cutoff clears unfinished reasoning before nudging",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(reasoningProviderCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ title: "Reasoning length cutoff" })
+      yield* user(chat.id, "solve layout 1")
+
+      const chunk = (delta: Record<string, unknown>, finish?: string) => ({
+        id: "chatcmpl-cut",
+        object: "chat.completion.chunk",
+        choices: [{ delta, ...(finish ? { finish_reason: finish } : {}) }],
+      })
+      yield* llm.push(
+        raw({
+          head: [
+            chunk({ role: "assistant" }),
+            chunk({ reasoning_content: "loop-thought-marker-" + "x".repeat(4_000) }),
+            chunk({}, "length"),
+          ],
+        }),
+      )
+      yield* llm.text("routed cleanly")
+
+      const result = yield* prompt.loop({ sessionID: chat.id })
+      expect(result.info.role).toBe("assistant")
+
+      const calls = (yield* llm.inputs).filter((body) => Array.isArray(body.tools))
+      expect(calls).toHaveLength(2)
+      const secondReq = JSON.stringify(calls[1].messages)
+      expect(secondReq).toContain("hit the output limit before you acted")
+      expect(secondReq).not.toContain("loop-thought-marker-")
+
+      const stored = yield* sessions.messages({ sessionID: chat.id })
+      const cutReasoning = stored
+        .flatMap((m) => m.parts)
+        .find((p): p is SessionV1.ReasoningPart => p.type === "reasoning" && p.text.includes("loop-thought-marker-"))
+      expect(cutReasoning?.metadata?.compacted).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12 Dec: overflow triggers in-loop microcompact before lossy summary compaction",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(reasoningProviderCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ title: "Overflow microcompact" })
+      const u1 = yield* user(chat.id, "EXACT_ORIGINAL_SPEC_1212: write /app/result.json")
+
+      const a1: SessionV1.Assistant = {
+        id: MessageID.ascending(),
+        role: "assistant",
+        parentID: u1.id,
+        sessionID: chat.id,
+        mode: "build",
+        agent: "build",
+        cost: 0,
+        path: { cwd: dir, root: dir },
+        tokens: { input: 20_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        time: { created: Date.now() },
+        finish: "tool-calls",
+      }
+      yield* sessions.updateMessage(a1)
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a1.id,
+        sessionID: chat.id,
+        type: "reasoning",
+        text: "STALE_REASON_MARKER_" + "r".repeat(120_000),
+        time: { start: Date.now(), end: Date.now() },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a1.id,
+        sessionID: chat.id,
+        type: "tool",
+        callID: "call-stale-1",
+        tool: "bash",
+        state: {
+          status: "completed",
+          input: { command: "cat giant.log" },
+          output: "STALE_TOOL_MARKER_" + "o".repeat(120_000),
+          title: "giant log",
+          metadata: {},
+          time: { start: Date.now(), end: Date.now() },
+        },
+      })
+
+      // Second assistant step reports tokens above usable (100k ctx - 10k out = 90k usable)
+      const a2: SessionV1.Assistant = {
+        ...a1,
+        id: MessageID.ascending(),
+        tokens: { input: 92_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: Date.now() + 1 },
+        finish: "tool-calls",
+      }
+      yield* sessions.updateMessage(a2)
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a2.id,
+        sessionID: chat.id,
+        type: "tool",
+        callID: "call-recent-2",
+        tool: "bash",
+        state: {
+          status: "completed",
+          input: { command: "pytest" },
+          output: "RECENT_TOOL_MARKER_OK",
+          title: "pytest",
+          metadata: {},
+          time: { start: Date.now(), end: Date.now() },
+        },
+      })
+
+      yield* llm.text("all tests pass after microcompact")
+      const result = yield* prompt.loop({ sessionID: chat.id })
+      expect(result.info.role).toBe("assistant")
+
+      const calls = (yield* llm.inputs).filter((body) => Array.isArray(body.tools))
+      expect(calls).toHaveLength(1)
+      const sent = JSON.stringify(calls[0].messages)
+      expect(sent).toContain("EXACT_ORIGINAL_SPEC_1212")
+      expect(sent).toContain("RECENT_TOOL_MARKER_OK")
+      expect(sent).toContain("[Old tool result content cleared]")
+      expect(sent).not.toContain("STALE_REASON_MARKER_")
+      expect(sent).not.toContain("STALE_TOOL_MARKER_")
+
+      const all = yield* sessions.messages({ sessionID: chat.id })
+      expect(all.some((m) => m.info.role === "assistant" && m.info.summary)).toBe(false)
+    }),
+  30_000,
+)
