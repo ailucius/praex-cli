@@ -73,13 +73,31 @@ describe("run receipt", () => {
       "Ran: make",
       "Installed: nothing",
     ])
-    expect(text(runReceipt([bash("python3 -m pip install pytest -q 2>&1 | tail -2")]))).toEqual(["Installed: pytest"])
-    expect(text(runReceipt([bash("npm install")]))).toEqual(["Installed: npm install"])
+    expect(text(runReceipt([bash("python3 -m pip install pytest -q 2>&1 | tail -2")]))).toEqual([
+      "Ran: python3 -m pip install pytest -q 2>&1 | tail -2",
+      "Installed: unconfirmed",
+    ])
+    expect(text(runReceipt([bash("npm install")]))).toEqual(["Ran: npm install", "Installed: unconfirmed"])
     expect(text(runReceipt([rejected("pip install pytest")]))).toEqual([
       "Could not run: pip install pytest (not allowed)",
       "Installed: nothing",
     ])
     expect(text(runReceipt([bash("npm init -y"), bash("git add .")]))).toEqual(["Ran: npm init -y · git add ."])
+  })
+
+  test("an outer shell exit does not prove what packages changed", () => {
+    for (const command of ["true || npm install sample-package", "npm install --dry-run sample-package", "npm install bad | cat"]) {
+      expect(text(runReceipt([bash(command)]))).toEqual(["Ran: " + command, "Installed: unconfirmed"])
+    }
+    expect(text(runReceipt([bash("npm install a && npm test", 1, "added 1 package\\n1 failed")]))).toEqual([
+      "Ran: npm install a && npm test (failed)",
+      "Installed: unconfirmed",
+    ])
+  })
+
+  test("a failed assertion and unknown exit are visible even for read-only commands", () => {
+    expect(text(runReceipt([bash("test -f build/output.txt", 1)]))).toEqual(["Ran: test -f build/output.txt (failed)"])
+    expect(text(runReceipt([call("bash", { command: "pytest -q" })]))).toEqual(["Ran: pytest -q (exit unknown)"])
   })
 
   test("commands that only look around are left out of Ran", () => {

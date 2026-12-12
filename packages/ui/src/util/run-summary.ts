@@ -61,7 +61,7 @@ export function workCounts(parts: readonly Part[]): WorkCounts {
       // program is missing, or that did not finish did not.
       if (state.status !== "completed" && state.status !== "error") continue
       const outcome = commandOutcome(state)
-      if (outcome === "ran" || outcome === "failed") counts.ran++
+      if (outcome === "ran" || outcome === "failed" || outcome === "exit unknown") counts.ran++
       continue
     }
     if (state.status !== "completed") continue

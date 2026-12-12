@@ -30,7 +30,7 @@ const NOT_FOUND = /command not found|No module named |is not recognized as/
 // that mattered, and a grep with no match (exit 1) read as "(failed)". A command counts as looking only when
 // every part of it starts with one of these programs and nothing is written to a file. When in doubt it is listed.
 const LOOK = new Set(
-  "ls cat head tail less more grep egrep fgrep rg wc pwd echo printf which whereis type file stat tree du df cd true test [ sort uniq cut tr nl jq basename dirname realpath readlink date whoami id uname printenv".split(
+  "ls cat head tail less more grep egrep fgrep rg wc pwd echo printf which whereis type file stat tree du df cd true sort uniq cut tr nl jq basename dirname realpath readlink date whoami id uname printenv".split(
     " ",
   ),
 )
@@ -76,7 +76,7 @@ type Change = { additions: number; deletions: number; counted: boolean; note?: s
 
 // What became of one shell call, by the receipt's rule: a command that ran and failed did run; one whose program
 // is missing, that was turned down, or that did not finish did not. Shared with the folded "ran N commands" count.
-export type CommandOutcome = "ran" | "failed" | "not found" | "not allowed" | "did not finish"
+export type CommandOutcome = "ran" | "failed" | "exit unknown" | "not found" | "not allowed" | "did not finish"
 export function commandOutcome(state: {
   status: string
   error?: string
@@ -84,7 +84,8 @@ export function commandOutcome(state: {
 }): CommandOutcome {
   if (state.status === "error") return toolDenied(state.error, state.metadata) ? "not allowed" : "did not finish"
   const metadata = (state.metadata ?? {}) as Record<string, unknown>
-  const exit = number(metadata.exit) ?? 0
+  const exit = number(metadata.exit)
+  if (exit === undefined) return "exit unknown"
   if (exit === 0) return "ran"
   if (exit === 127 || NOT_FOUND.test(lastLine(metadata.output) ?? "")) return "not found"
   return "failed"
@@ -99,8 +100,7 @@ export function runReceipt(parts: readonly Part[], asked = ""): ReceiptLine[] {
   }
   const ran: string[] = []
   const blocked: string[] = []
-  const installed: string[] = []
-  let installTried = false
+  let install: "nothing" | "unconfirmed" | undefined
   let used = false
 
   for (const part of parts) {
@@ -115,27 +115,19 @@ export function runReceipt(parts: readonly Part[], asked = ""): ReceiptLine[] {
       const command = text(input.command)
       if (!command) continue
       const label = short(command, 60)
-      const install = INSTALL.exec(command)
-      if (install) installTried = true
       const outcome = commandOutcome(state)
+      // The outer exit cannot tell whether an install was skipped, partially applied or a dry run.
+      if (INSTALL.test(command)) {
+        if (outcome === "not allowed") install ??= "nothing"
+        else install = "unconfirmed"
+      }
       if (outcome === "not allowed" || outcome === "did not finish" || outcome === "not found") {
         blocked.push(`${label} (${outcome})`)
         continue
       }
-      if (outcome === "failed") {
-        if (!looksOnly(command)) ran.push(`${label} (failed)`)
-        continue
+      if (outcome === "exit unknown" || !looksOnly(command)) {
+        ran.push(outcome === "ran" ? label : `${label} (${outcome})`)
       }
-      if (!install) {
-        if (!looksOnly(command)) ran.push(label)
-        continue
-      }
-      // What was asked for, without flags or the "2" of a trailing "2>&1".
-      const names = install[1]!
-        .replace(/\s\d$/, "")
-        .split(/\s+/)
-        .filter((word) => word && !word.startsWith("-"))
-      installed.push(names.length ? names.join(", ") : label)
       continue
     }
 
@@ -182,8 +174,7 @@ export function runReceipt(parts: readonly Part[], asked = ""): ReceiptLine[] {
   if (changed.length) lines.push({ label: "Changed", text: listed(changed, ", ") })
   if (ran.length) lines.push({ label: "Ran", text: listed(ran, " · ") })
   if (blocked.length) lines.push({ label: "Could not run", text: listed(blocked, " · ") })
-  if (installed.length) lines.push({ label: "Installed", text: listed(installed, ", ") })
-  else if (installTried || /\binstall/i.test(asked)) lines.push({ label: "Installed", text: "nothing" })
+  if (install || /\binstall/i.test(asked)) lines.push({ label: "Installed", text: install ?? "nothing" })
   // Only a turn that used tools gets a receipt.
   return used ? lines : []
 }
