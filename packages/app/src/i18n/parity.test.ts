@@ -31,6 +31,15 @@ describe("i18n parity", () => {
     }
   })
 
+  test("each locale covers the workspace choices and connection steps", () => {
+    const welcome = Object.keys(en).filter((key) => key.startsWith("home.welcome."))
+    for (const locale of locales) {
+      const labels: Record<string, string> = locale
+      for (const key of welcome) expect(labels[key]?.trim()).toBeTruthy()
+      expect(locale["home.welcome.where"]).not.toBe(en["home.welcome.where"])
+    }
+  })
+
   test("every locale names a missing project folder and keeps its path", () => {
     expect(en["toast.file.projectMissing.title"]).toBe("Project folder not found")
     expect(en["toast.file.projectMissing.description"]).toBe("{{path}} was moved or deleted.")

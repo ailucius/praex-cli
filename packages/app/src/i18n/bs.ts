@@ -499,11 +499,20 @@ export const dict = {
 
   "home.welcome.tagline": "Praex's own frontier models, in an app on your machine. No nannying.",
 
-  "home.welcome.tiers": "Hosted models",
-
-  "home.welcome.signIn": "Sign in with Google",
-
-  "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.where": "Gdje želite raditi?",
+  "home.welcome.folder": "Otvori folder",
+  "home.welcome.folder.description": "Pregledajte kôd, uređujte datoteke i pokrećite komande u projektu.",
+  "home.welcome.chat": "Započni razgovor",
+  "home.welcome.chat.description": "Pišite ili planirajte u zasebnom radnom prostoru bez otvaranja projekta.",
+  "home.welcome.change": "Promijeni",
+  "home.welcome.connect": "Povežite model",
+  "home.welcome.privacy": "Pružalac usluge modela prima vaše poruke i može primiti sadržaj datoteka.",
+  "home.welcome.tiers": "Dostupni modeli na serveru",
+  "home.welcome.signIn": "Prijavite se putem Googlea",
+  "home.welcome.skip": "Koristi vlastiti ključ za model",
+  "home.welcome.finish.title": "Dovršite postavljanje",
+  "home.welcome.finish.description": "Model još nije povezan. Prijavite se na Praex ili unesite svoj ključ za model.",
+  "home.welcome.finish.later": "Ne sada",
 
   "praex.signin.title": "Sign in to use Praex models",
 

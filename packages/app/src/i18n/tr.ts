@@ -502,11 +502,20 @@ export const dict = {
 
   "home.welcome.tagline": "Praex's own frontier models, in an app on your machine. No nannying.",
 
-  "home.welcome.tiers": "Hosted models",
-
-  "home.welcome.signIn": "Sign in with Google",
-
-  "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.where": "Nerede çalışmak istiyorsunuz?",
+  "home.welcome.folder": "Klasör aç",
+  "home.welcome.folder.description": "Bir projede kodu inceleyin, dosyaları düzenleyin ve komut çalıştırın.",
+  "home.welcome.chat": "Sohbet başlat",
+  "home.welcome.chat.description": "Proje açmadan ayrı bir çalışma alanında yazın veya plan yapın.",
+  "home.welcome.change": "Değiştir",
+  "home.welcome.connect": "Model bağlayın",
+  "home.welcome.privacy": "Model sağlayıcınız mesajlarınızı alır ve dosya içeriklerini de alabilir.",
+  "home.welcome.tiers": "Sunucudaki modeller",
+  "home.welcome.signIn": "Google ile oturum aç",
+  "home.welcome.skip": "Kendi model anahtarımı kullan",
+  "home.welcome.finish.title": "Kurulumu tamamlayın",
+  "home.welcome.finish.description": "Henüz bir model bağlı değil. Praex hesabınıza giriş yapın veya kendi model anahtarınızı ekleyin.",
+  "home.welcome.finish.later": "Şimdi değil",
 
   "praex.signin.title": "Sign in to use Praex models",
 

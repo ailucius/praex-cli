@@ -5,7 +5,9 @@ import {
   byokProviders,
   onboardingComplete,
   onboardingView,
+  pickedFolder,
   readReturning,
+  selectedProject,
   showRecommended,
   writeOnboardingComplete,
 } from "./home-onboarding"
@@ -101,5 +103,32 @@ describe("own-key provider list", () => {
     expect(showRecommended("praex-cloud", undefined)).toBe(true)
     expect(showRecommended("praex-cloud", true)).toBe(false)
     expect(showRecommended("anthropic", false)).toBe(false)
+  })
+})
+
+describe("first workspace", () => {
+  test("a single selection preserves the exact path on either platform", () => {
+    for (const path of ["/tmp/Project demo ", "C:\\Users\\Ada\\Project", "/home/作品"]) {
+      for (const result of [[path], path]) {
+        const target = pickedFolder(result, "local", "local")
+        expect(selectedProject(target, "local", true)).toBe(path)
+      }
+    }
+  })
+
+  test("a canceled, ambiguous or stale result cannot open a project", () => {
+    for (const result of [null, "", "  ", [], ["/one", "/two"]]) {
+      expect(pickedFolder(result, "local", "local")).toBeUndefined()
+    }
+    expect(pickedFolder("/tmp/repo", "local", "remote")).toBeUndefined()
+  })
+
+  test("only a connection on the originating server can activate the chosen folder", () => {
+    const target = pickedFolder("/tmp/repo", "local", "local")
+    expect(selectedProject(target, "local", false)).toBeUndefined()
+    expect(selectedProject(target, "remote", true)).toBeUndefined()
+    expect(selectedProject(target, "local", true)).toBe("/tmp/repo")
+    expect(selectedProject({ kind: "chat", server: "local" }, "local", true)).toBeUndefined()
+    expect(selectedProject(undefined, "local", true)).toBeUndefined()
   })
 })

@@ -493,11 +493,20 @@ export const dict = {
 
   "home.welcome.tagline": "Praex's own frontier models, in an app on your machine. No nannying.",
 
-  "home.welcome.tiers": "Hosted models",
-
-  "home.welcome.signIn": "Sign in with Google",
-
-  "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.where": "你想在哪裡工作？",
+  "home.welcome.folder": "開啟資料夾",
+  "home.welcome.folder.description": "在專案中審查程式碼、編輯檔案並執行指令。",
+  "home.welcome.chat": "開始聊天",
+  "home.welcome.chat.description": "無須開啟專案，即可在獨立的工作區中撰寫內容或擬定計畫。",
+  "home.welcome.change": "變更",
+  "home.welcome.connect": "連線至模型",
+  "home.welcome.privacy": "模型供應商會收到你的訊息，也可能收到檔案內容。",
+  "home.welcome.tiers": "託管模型",
+  "home.welcome.signIn": "使用 Google 登入",
+  "home.welcome.skip": "使用自己的模型金鑰",
+  "home.welcome.finish.title": "完成設定",
+  "home.welcome.finish.description": "尚未連線至模型。請登入 Praex 或新增自己的模型金鑰。",
+  "home.welcome.finish.later": "稍後再說",
 
   "praex.signin.title": "Sign in to use Praex models",
 

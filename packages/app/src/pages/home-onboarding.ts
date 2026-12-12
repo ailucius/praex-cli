@@ -71,3 +71,23 @@ export function byokProviders<T extends { id: string }>(list: readonly T[]): T[]
 export function showRecommended(id: string, byok: boolean | undefined) {
   return id === "praex-cloud" && !byok
 }
+
+export type WelcomeTarget = { kind: "chat"; server: string } | { kind: "folder"; server: string; directory: string }
+
+// A native picker can resolve after a server switch. The browser picker also sends
+// null when its dialog closes after a successful selection.
+export function pickedFolder(
+  result: string | string[] | null,
+  requested: string,
+  active: string,
+): WelcomeTarget | undefined {
+  if (requested !== active || (Array.isArray(result) && result.length !== 1)) return
+  const directory = Array.isArray(result) ? result[0] : result
+  if (!directory?.trim()) return
+  return { kind: "folder", directory, server: active }
+}
+
+export function selectedProject(target: WelcomeTarget | undefined, active: string, connected: boolean) {
+  if (!connected || target?.kind !== "folder" || target.server !== active) return
+  return target.directory
+}

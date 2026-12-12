@@ -720,6 +720,15 @@ export const dict = {
 
   "home.welcome.tagline": "Praex's own frontier models, in an app on your machine. No nannying.",
 
+  "home.welcome.where": "Where do you want to work?",
+  "home.welcome.folder": "Open a folder",
+  "home.welcome.folder.description": "Review code, edit files and run commands in a project.",
+  "home.welcome.chat": "Start a chat",
+  "home.welcome.chat.description": "Write or plan in a separate workspace without opening a project.",
+  "home.welcome.change": "Change",
+  "home.welcome.connect": "Connect a model",
+  "home.welcome.privacy": "Your model provider receives your messages and may receive file contents.",
+
   "home.welcome.tiers": "Hosted models",
 
   "home.welcome.signIn": "Sign in with Google",

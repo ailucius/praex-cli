@@ -498,11 +498,20 @@ export const dict = {
 
   "home.welcome.tagline": "Praex's own frontier models, in an app on your machine. No nannying.",
 
-  "home.welcome.tiers": "Hosted models",
-
-  "home.welcome.signIn": "Sign in with Google",
-
-  "home.welcome.skip": "Use my own model key instead",
+  "home.welcome.where": "Где вы хотите работать?",
+  "home.welcome.folder": "Открыть папку",
+  "home.welcome.folder.description": "Проверяйте код, редактируйте файлы и выполняйте команды в проекте.",
+  "home.welcome.chat": "Начать чат",
+  "home.welcome.chat.description": "Пишите или планируйте в отдельном рабочем пространстве, не открывая проект.",
+  "home.welcome.change": "Изменить",
+  "home.welcome.connect": "Подключите модель",
+  "home.welcome.privacy": "Поставщик модели получает ваши сообщения и может получать содержимое файлов.",
+  "home.welcome.tiers": "Модели на сервере",
+  "home.welcome.signIn": "Войти через Google",
+  "home.welcome.skip": "Использовать свой ключ модели",
+  "home.welcome.finish.title": "Завершите настройку",
+  "home.welcome.finish.description": "Модель ещё не подключена. Войдите в Praex или добавьте свой ключ модели.",
+  "home.welcome.finish.later": "Не сейчас",
 
   "praex.signin.title": "Sign in to use Praex models",
 
