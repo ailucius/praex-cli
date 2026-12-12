@@ -485,7 +485,20 @@ describe("runSchedule", () => {
 describe("runSchedule save step and branches", () => {
   const wtGitDir = (wt: string) => path.resolve(wt, git(wt, "rev-parse", "--git-dir"))
 
-  test("a leftover index.lock in the worktree's git dir does not block the next run", async () => {
+  test("a deleted working copy folder is set up again on the next run", async () => {
+    const repo = makeRepo()
+    const { deps, root } = setup(async () => ({ code: 0, timedOut: false }))
+    expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+    const wt = path.join(root, "worktrees", "nightly")
+    fs.rmSync(wt, { recursive: true, force: true })
+    deps.now = () => NOW + 120000
+    const rec = await runSchedule(sched(repo), deps)
+    expect(rec.reason ?? "").not.toContain("already registered")
+    expect(rec.result).toBe("no-changes")
+    expect(fs.existsSync(path.join(wt, ".git"))).toBe(true)
+  })
+
+  test("a stale Git index lock with no pending work is cleared and the next run goes on", async () => {
     const repo = makeRepo()
     let n = 0
     const { deps, root } = setup(async (o) => {
@@ -498,8 +511,87 @@ describe("runSchedule save step and branches", () => {
     fs.writeFileSync(path.join(wtGitDir(wt), "index.lock"), "")
     deps.now = () => NOW + 120000
     const rec = await runSchedule(sched(repo), deps)
+    expect(fs.existsSync(path.join(wtGitDir(wt), "index.lock"))).toBe(false)
+    expect(n).toBe(2)
     expect(rec.result).toBe("ok")
     expect(git(repo, "show", `${rec.branch}:w.txt`)).toBe("work")
+  })
+
+  test("a failed save protects staged, unstaged and untracked bytes across three more triggers", async () => {
+    const repo = makeRepo()
+    let starts = 0
+    const { deps, root } = setup(async ({ cwd }) => {
+      starts++
+      fs.writeFileSync(path.join(cwd, "a.txt"), "staged")
+      git(cwd, "add", "a.txt")
+      fs.writeFileSync(path.join(cwd, "a.txt"), "unstaged")
+      fs.writeFileSync(path.join(cwd, "new.bin"), Uint8Array.from([0, 255, 10]))
+      fs.writeFileSync(path.join(wtGitDir(cwd), "index.lock"), "lock")
+      return { code: 0, timedOut: false }
+    })
+    const wt = path.join(root, "worktrees", "nightly")
+    expect((await runSchedule(sched(repo), deps)).result).toBe("failed")
+    fs.unlinkSync(path.join(wtGitDir(wt), "index.lock"))
+    for (let i = 1; i <= 3; i++) {
+      deps.now = () => NOW + i * 60000
+      const next = await runSchedule(sched(repo), deps)
+      expect(next.result).toBe("failed")
+      expect(next.reason).toContain(wt)
+      expect(starts).toBe(1)
+      expect(git(wt, "show", ":a.txt")).toBe("staged")
+      expect(fs.readFileSync(path.join(wt, "a.txt"), "utf8")).toBe("unstaged")
+      expect([...fs.readFileSync(path.join(wt, "new.bin"))]).toEqual([0, 255, 10])
+    }
+  })
+
+  test("a reused name cannot run in another project's working copy", async () => {
+    const { deps } = setup(async () => ({ code: 0, timedOut: false }))
+    expect((await runSchedule(sched(makeRepo()), deps)).result).toBe("no-changes")
+    const next = await runSchedule(sched(makeRepo()), deps)
+    expect(next.result).toBe("failed")
+    expect(next.reason).toContain("repository")
+  })
+
+  test("a second trigger at the same instant cannot enter the first run", async () => {
+    const repo = makeRepo()
+    let starts = 0
+    const pending = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const { deps } = setup(async () => {
+      starts++
+      entered.resolve()
+      if (starts === 1) await pending.promise
+      return { code: 0, timedOut: false }
+    })
+    const first = runSchedule(sched(repo), deps)
+    await entered.promise
+    const second = await runSchedule(sched(repo), deps)
+    pending.resolve()
+    expect((await first).result).toBe("no-changes")
+    expect(second.result).toBe("skipped")
+    expect(starts).toBe(1)
+  })
+
+  test("a history error is reported even when quiet, with the result branch preserved", async () => {
+    const repo = makeRepo()
+    const { deps, notices } = setup(async ({ cwd }) => {
+      fs.writeFileSync(path.join(cwd, "a.txt"), "kept")
+      return { code: 0, timedOut: false }
+    })
+    fs.mkdirSync(deps.paths.runs, { recursive: true })
+    const rec = await runSchedule(sched(repo, { quiet: true }), deps)
+    expect(rec.result).toBe("failed")
+    expect(rec.reason).toContain("history")
+    expect(git(repo, "show", `${rec.branch}:a.txt`)).toBe("kept")
+    expect(notices).toHaveLength(0)
+  })
+
+  test("a child error cannot be reported as no changes just because the process exited zero", async () => {
+    const { deps } = setup(async ({ onLine }) => {
+      onLine(JSON.stringify({ type: "error", error: { message: "connection lost" } }))
+      return { code: 0, timedOut: false }
+    })
+    expect(await runSchedule(sched(makeRepo()), deps)).toMatchObject({ result: "failed", reason: "connection lost", exitCode: 0 })
   })
 
   test("a failing git add fails the run with git's error and leaves the work in place", async () => {
@@ -833,7 +925,8 @@ setInterval(() => {}, 1000);`,
     const dir = tmp()
     const res = await realSpawnRun({
       bin: process.execPath,
-      args: ["-e", "process.stderr.write('first\\nError: boom\\n'); process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000)"],
+      // SIGTERM can arrive before Bun flushes an asynchronous stderr.write to a pipe.
+      args: ["-e", "require('node:fs').writeSync(2, 'first\\nError: boom\\n'); process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000)"],
       cwd: dir,
       env: { PATH: process.env.PATH ?? "" },
       timeoutMs: 20000,

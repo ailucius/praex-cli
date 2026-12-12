@@ -121,7 +121,8 @@ praex schedule remove <name>
 - **Linux**: runs start only while you are logged in, unless you run `loginctl enable-linger $USER` once.
 - **macOS**: a run due while the Mac sleeps starts when it wakes. A run due while it is shut down is skipped.
 - **Windows**: a console window may appear when a run starts. The XDG values above are not kept, so add schedules from a shell whose `XDG_*` settings match what the Task Scheduler sees (usually none).
-- **Remove**: `praex schedule remove <name>` deletes the timer and the working copy but keeps result branches and run history. `praex uninstall` removes every schedule.
+- **Remove**: `praex schedule remove <name>` removes the timer and asks Git to remove the working copy when it has no pending changes (ignored files such as `node_modules` do not count). Result branches and history stay available. If Git refuses, Praex prints the folder to inspect.
+- **Recovery**: if a previous save failed, later runs stop before touching pending edits. Inspect the folder shown in `praex schedule runs`, save the changes on a branch, and retry. Uninstall keeps the data and state directories when scheduled working copies remain.
 - **Upgrades**: a schedule runs the `praex` found on your PATH when you added it (a Homebrew or other package manager link survives upgrades). `praex schedule list` flags a binary that is gone: remove the schedule and add it again.
 
 Scheduling needs the installed `praex` binary and a git repository on a branch with at least one commit.

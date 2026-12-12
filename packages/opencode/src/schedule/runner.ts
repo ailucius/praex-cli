@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
-import { appendRun, type RunRecord, type Schedule } from "./store"
+import { appendRun, scheduleLock, type RunRecord, type Schedule } from "./store"
 
 // 10 Dec: signal, error (the child could not start) and stderrLine (its last non-empty stderr line) are optional, set
 // only when there is something to report.
@@ -168,6 +168,10 @@ export const realSpawnRun: SpawnRun = (opts) =>
       for (const l of lines) if (oneLine(l)) lastErr = oneLine(l)
     })
     const rlClosed = new Promise<void>((r) => rl.once("close", () => r()))
+    const stderrClosed = new Promise<void>((r) => {
+      child.stderr!.once("end", r)
+      child.stderr!.once("close", r)
+    })
     const exitP = new Promise<void>((r) => {
       child.once("error", (err) => {
         exited = true
@@ -213,7 +217,7 @@ export const realSpawnRun: SpawnRun = (opts) =>
       finished = true
       clearTimeout(timer)
       // Wait briefly for buffered output; a leftover grandchild may hold the pipe open.
-      await Promise.race([rlClosed, sleep(1000)])
+      await Promise.race([Promise.all([rlClosed, stderrClosed]), sleep(1000)])
       rl.close()
       if (oneLine(errTail)) lastErr = oneLine(errTail)
       const res: SpawnResult = { code: timedOut ? null : exitCode, timedOut }
@@ -263,7 +267,12 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     if (rec.reason !== undefined) rec.reason = clip(rec.reason, REASON_MAX)
     try {
       appendRun(rec, deps.paths.runs)
-    } catch {}
+    } catch (err) {
+      const problem = `Could not save run history at ${deps.paths.runs} (${(err as NodeJS.ErrnoException).code ?? "storage error"}).`
+      rec.reason = clip(`${problem} ${rec.reason ?? "Run result was " + rec.result}`, REASON_MAX)
+      rec.result = "failed"
+      console.error(rec.reason)
+    }
     if (!s.quiet) {
       const n = noticeText(rec)
       try {
@@ -274,10 +283,17 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
   }
 
   const lock = path.join(deps.paths.locks, `${s.name}.lock`)
+  let guard: ReturnType<typeof scheduleLock>
   let tookLock = false
   // 10 Dec: any error ends as a failed run with a history line and a notice, never silently.
   try {
-    fs.mkdirSync(deps.paths.locks, { recursive: true })
+    // Keep the old PID record for interrupted-run history and older CLI versions.
+    guard = scheduleLock(lock)
+    if (!guard) {
+      rec.result = "skipped"
+      rec.reason = "previous run still going"
+      return finish()
+    }
     let held: { pid?: unknown; started?: unknown } | undefined
     try {
       const data = JSON.parse(fs.readFileSync(lock, "utf8"))
@@ -324,7 +340,9 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
           },
           deps.paths.runs,
         )
-      } catch {}
+      } catch (err) {
+        throw new Fail(`Could not record interrupted run in history at ${deps.paths.runs}. ${firstLine(String(err))}`)
+      }
     }
     fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started }))
     tookLock = true
@@ -338,22 +356,35 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (!git(s.dir, ["rev-parse", "--verify", "--quiet", `${s.branch}^{commit}`]).ok) throw new Fail(`branch not found: ${s.branch}`)
       if (!fs.existsSync(path.join(wt, ".git"))) {
         fs.mkdirSync(deps.paths.worktrees, { recursive: true })
+        // 12 Dec: prune only drops registrations whose folder is already gone (no data to lose). Without it a deleted
+        // working copy stays registered and every later run fails with "missing but already registered worktree".
         git(s.dir, ["worktree", "prune"])
         const add = git(s.dir, ["worktree", "add", "--detach", wt, s.branch])
         if (!add.ok) throw new Fail(firstLine(add.err))
       }
-      // 10 Dec: a git killed in an earlier run (the timeout kill) can leave index.lock behind, which blocks every git
-      // step below. Safe to remove: the schedule lock is held, so no other run of ours uses this worktree.
-      const gitDir = git(wt, ["rev-parse", "--git-dir"])
-      if (gitDir.ok && gitDir.out) fs.rmSync(path.join(path.resolve(wt, gitDir.out), "index.lock"), { force: true })
-      // Never -x: ignored files (node_modules and so on) survive between runs.
-      const clean = git(wt, ["clean", "-fd"])
-      if (!clean.ok) throw new Fail(firstLine(clean.err))
+      // A previous save may have failed. Never clean the slot, steal a Git lock or discard edits.
+      const common = git(wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+      const expected = git(s.dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+      const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"])
+      if (!common.ok || !expected.ok || !gitDir.ok || fs.realpathSync(common.out) !== fs.realpathSync(expected.out))
+        throw new Fail(`Working copy at ${wt} does not match the scheduled repository. Inspect it before reuse.`)
+      // 12 Dec: a git killed by an earlier run's timeout leaves index.lock behind. The schedule lock is held, so no run of
+      // ours uses this copy, and removing the lock file touches no edits: the status check below still stops the run
+      // (and keeps the work) if anything is pending.
+      fs.rmSync(path.join(gitDir.out, "index.lock"), { force: true })
+      if (!fs.lstatSync(wt).isDirectory() || fs.realpathSync(common.out) === fs.realpathSync(gitDir.out))
+        throw new Fail(`Expected a linked working copy of the scheduled repository at ${wt}. Check this folder before reuse.`)
+      const status = git(wt, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
+      if (!status.ok || status.out)
+        throw new Fail(`Working copy preserved at ${wt}. ${status.ok ? "Save the pending changes before retrying." : firstLine(status.err)}`)
+      const refs = git(wt, ["for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/heads"])
+      if (!refs.ok || !refs.out)
+        throw new Fail(`Working copy preserved at ${wt}. Check that HEAD is saved on a local branch before retrying.`)
       // 10 Dec: two runs in the same minute get -2, -3, ... rather than reset the earlier result branch.
       const base = `praex/schedule/${s.name}/${stamp(started)}`
       runBranch = base
       for (let n = 2; git(wt, ["rev-parse", "--verify", "--quiet", `refs/heads/${runBranch}`]).ok; n++) runBranch = `${base}-${n}`
-      const co = git(wt, ["checkout", "-f", "-B", runBranch, s.branch])
+      const co = git(wt, ["checkout", "--no-overwrite-ignore", "-b", runBranch, s.branch])
       if (!co.ok) throw new Fail(firstLine(co.err))
       // Changes are counted against this commit, whatever the agent does to branches.
       const head = git(wt, ["rev-parse", "HEAD"])
@@ -388,7 +419,7 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (ev.type === "error") {
         const e = ev.error
         const msg = [e?.data?.message, e?.message, e?.name].find((m) => typeof m === "string" && oneLine(m))
-        if (msg) lastError = oneLine(msg)
+        lastError = msg ? oneLine(msg) : "The scheduled agent reported an error."
       }
     }
 
@@ -425,10 +456,10 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       const add = git(wt, ["add", "-A"])
       if (!add.ok) throw new Fail(`${firstLine(add.err)} (the work is left in ${wt})`)
       if (!git(wt, ["diff", "--cached", "--quiet"]).ok) {
-        const subject = (s.prompt.split("\n")[0] ?? "").trim().slice(0, 72)
         const has = git(wt, ["config", "user.email"]).out !== ""
         // --no-verify and no signing: a mechanical commit on a private run branch, reviewed before any merge.
         const pre = ["-c", "commit.gpgsign=false", ...(has ? [] : FALLBACK_AUTHOR)]
+        const subject = (s.prompt.split("\n")[0] ?? "").trim().slice(0, 72)
         const c = git(wt, ["commit", "-q", "--no-verify", "-m", `praex schedule ${s.name}: ${subject}`], pre)
         if (!c.ok) throw new Fail(firstLine(c.err))
       }
@@ -459,7 +490,7 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     }
 
     if (outcome.timedOut) rec.result = "timeout"
-    else if (outcome.code !== 0) {
+    else if (outcome.code !== 0 || lastError) {
       rec.result = "failed"
       // 10 Dec: the child's error message, else its last stderr line, else how it ended.
       rec.reason ??=
@@ -481,5 +512,6 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
         if (held?.pid === process.pid && held?.started === started) fs.rmSync(lock, { force: true })
       } catch {}
     }
+    guard?.close()
   }
 }

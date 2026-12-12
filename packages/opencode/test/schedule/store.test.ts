@@ -165,6 +165,18 @@ describe("run history", () => {
     expect(readRuns({ file }).map((r) => r.started)).toEqual([4, 3, 2, 1])
   })
 
+  test("an unreadable history is different from a new one", () => {
+    expect(() => readRuns({ file: tmp() })).toThrow(ScheduleError)
+  })
+
+  test("a torn final record does not swallow the next run", () => {
+    const file = path.join(tmp(), "runs.jsonl")
+    appendRun(run("a", 1), file)
+    fs.appendFileSync(file, '{"name":"a"')
+    appendRun(run("a", 2), file)
+    expect(readRuns({ file }).map((r) => r.started)).toEqual([2, 1])
+  })
+
   test("skips malformed lines and reads a missing file as empty", () => {
     const dir = tmp()
     const file = path.join(dir, "runs.jsonl")

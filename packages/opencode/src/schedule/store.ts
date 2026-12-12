@@ -1,5 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
+import { Database } from "bun:sqlite"
+import { DatabaseBusy } from "@opencode-ai/core/database/busy"
 import { Global } from "@opencode-ai/core/global"
 import { ScheduleError } from "./grammar"
 
@@ -142,21 +144,42 @@ export function slugName(prompt: string, taken: readonly string[]): string {
   }
 }
 
-export function appendRun(rec: RunRecord, file: string = SchedulePaths.runs(), keep = 1000): void {
+// A separate SQLite writer lock protects each schedule and the shared JSONL history.
+// No user data lives in these files. The OS releases the lock on process exit, even after a crash.
+export function scheduleLock(file: string, waitMs = 0) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.appendFileSync(file, JSON.stringify(rec) + "\n")
-  const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean)
-  if (lines.length > keep) writeAtomic(file, lines.slice(lines.length - keep).join("\n") + "\n")
+  const db = new Database(file + ".guard.sqlite")
+  try {
+    db.run("PRAGMA busy_timeout = " + waitMs)
+    db.run("BEGIN IMMEDIATE")
+    return db
+  } catch (error) {
+    db.close()
+    if (DatabaseBusy.isBusy(error)) return
+    throw error
+  }
+}
+
+function history(file: string) {
+  try {
+    return fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+    throw new ScheduleError(`Could not read run history at ${file}.`)
+  }
+}
+
+export function appendRun(rec: RunRecord, file: string = SchedulePaths.runs(), keep = 1000): void {
+  using lock = scheduleLock(file, 5000)
+  if (!lock) throw new ScheduleError(`Run history is busy at ${file}.`)
+  // Serialize append and trimming across different schedules. A torn last line cannot absorb a new record.
+  const lines = history(file).split("\n").filter(Boolean)
+  lines.push(JSON.stringify(rec))
+  writeAtomic(file, lines.slice(-keep).join("\n") + "\n")
 }
 
 export function readRuns(opts: { file?: string; name?: string; limit?: number } = {}): RunRecord[] {
-  const file = opts.file ?? SchedulePaths.runs()
-  let text: string
-  try {
-    text = fs.readFileSync(file, "utf8")
-  } catch {
-    return []
-  }
+  const text = history(opts.file ?? SchedulePaths.runs())
   const out: RunRecord[] = []
   for (const line of text.split("\n")) {
     if (!line) continue

@@ -12,6 +12,7 @@ import {
   readRuns,
   saveSchedules,
   SchedulePaths,
+  scheduleLock,
   slugName,
   XDG_NAMES,
   type RunRecord,
@@ -173,20 +174,34 @@ export function removeSchedule(
   const paths = deps.paths ?? { worktrees: SchedulePaths.worktrees(), locks: SchedulePaths.locks() }
   const lines: string[] = []
 
+  const lock = path.join(paths.locks, `${name}.lock`)
+  using guard = scheduleLock(lock)
+  if (!guard) throw new ScheduleError(`Schedule ${name} is running. Wait for it to finish before removing it.`)
+
   // A failing OS removal throws: the schedule stays so the person can try again.
   deps.backend.remove(name)
 
   const worktree = path.join(paths.worktrees, name)
   if (fs.existsSync(worktree)) {
-    const r = deps.git(found.dir, ["worktree", "remove", "--force", worktree])
-    if (r.code !== 0) lines.push(`Could not remove the working copy with git (${worktree}). Removing the folder instead.`)
-    try {
-      if (fs.existsSync(worktree)) fs.rmSync(worktree, { recursive: true, force: true })
-    } catch (err) {
-      lines.push(`Could not delete the working copy ${worktree}: ${(err as Error).message}`)
-    }
+    // Clean up only a verified, idle worktree: no pending edits or untracked files, HEAD saved on a branch, no Git
+    // operation in progress. Never fall back to deleting the folder. 12 Dec: ignored files (node_modules, build output)
+    // do not block removal; they are rebuilt from the project and keeping them filled disks and blocked uninstall.
+    const status = deps.git(worktree, ["--no-optional-locks", "status", "--porcelain", "--ignore-submodules=none"])
+    const refs = deps.git(worktree, ["for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/heads"])
+    const gitDir = deps.git(worktree, ["rev-parse", "--absolute-git-dir"])
+    const safe =
+      fs.lstatSync(worktree).isDirectory() &&
+      status.code === 0 &&
+      !status.stdout &&
+      refs.code === 0 &&
+      !!refs.stdout.trim() &&
+      gitDir.code === 0 &&
+      !!gitDir.stdout.trim() &&
+      !fs.existsSync(path.join(gitDir.stdout.trim(), "index.lock"))
+    if (!safe || deps.git(found.dir, ["worktree", "remove", worktree]).code !== 0)
+      lines.push(`Working copy kept at ${worktree}. Inspect it for pending changes, ignored files or detached commits.`)
   }
-  fs.rmSync(path.join(paths.locks, `${name}.lock`), { force: true })
+  fs.rmSync(lock, { force: true })
 
   // 10 Dec: only this entry goes; an entry uninstall skipped for its invalid name stays in the file as written.
   dropSchedule(name, deps.file)
@@ -264,25 +279,28 @@ export function removeAllSchedules(
     list = loadSchedules(deps.file, { onInvalid: print })
   } catch (err) {
     print(`Could not read the schedules: ${(err as Error).message}`)
-    return
+    return false
   }
-  if (list.length === 0) return
+  if (list.length === 0) return true
   let backend: Backend
   try {
     backend = (deps.backend ?? realBackend)()
   } catch (err) {
     print(`Could not remove the scheduled runs: ${(err as Error).message}`)
-    return
+    return false
   }
+  let complete = true
   for (const s of list) {
     try {
       const quiet = () => {}
       for (const line of removeSchedule(s.name, { backend, git: deps.git ?? realGit, file: deps.file, paths: deps.paths, onInvalid: quiet }))
         if (!line.startsWith("Removed schedule") && !line.startsWith("Result branches")) print(line)
     } catch (err) {
+      complete = false
       print(`Could not remove the schedule ${s.name}: ${(err as Error).message}`)
     }
   }
+  return complete
 }
 
 function isAlive(pid: number) {

@@ -8,6 +8,7 @@ import path from "path"
 import os from "os"
 import { Filesystem } from "@/util/filesystem"
 import { Process } from "@/util/process"
+import { SchedulePaths } from "../../schedule/store"
 import { removeAllSchedules } from "./schedule"
 import {
   readUserPathRaw,
@@ -160,9 +161,23 @@ async function executeUninstall(method: Installation.Method, targets: RemovalTar
   const errors: string[] = []
 
   // 10 Dec: scheduled runs live in the OS scheduler, so remove them while their list still exists.
-  removeAllSchedules((line) => prompts.log.warn(line))
+  const removed = removeAllSchedules((line) => prompts.log.warn(line))
 
+  // A failed save, an active schedule or a previous removal may have left the only copy here.
+  const worktrees = SchedulePaths.worktrees()
+  const pending = await fs.readdir(worktrees).then(
+    (entries) => entries.length > 0,
+    (err: NodeJS.ErrnoException) => err.code !== "ENOENT",
+  )
   for (const dir of targets.directories) {
+    if (!removed && [Global.Path.config, Global.Path.data, Global.Path.state].includes(dir.path)) {
+      prompts.log.warn(`Keeping ${dir.label} because schedule cleanup did not finish. Check your OS timers before removing it.`)
+      continue
+    }
+    if (pending && (dir.path === Global.Path.data || dir.path === Global.Path.state)) {
+      prompts.log.warn(`Keeping ${dir.label} because scheduled work may remain in ${worktrees}. Inspect it before cleanup.`)
+      continue
+    }
     if (dir.keep) {
       prompts.log.step(`Skipping ${dir.label} (--keep-${dir.label.toLowerCase()})`)
       continue

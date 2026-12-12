@@ -242,15 +242,53 @@ describe("removeSchedule", () => {
     expect(lines.join("\n")).toContain("Result branches and run history are kept.")
   })
 
-  test("a failing git is reported, the folder is still deleted, the entry is dropped", () => {
+  test("failed Git cleanup keeps the folder for recovery and drops the timer", () => {
     const { file, paths, backend } = setup()
     const wt = path.join(paths.worktrees, "nightly")
     fs.mkdirSync(wt, { recursive: true })
     fs.writeFileSync(path.join(wt, "f"), "x")
     const lines = removeSchedule("nightly", { backend, file, git: () => ({ code: 128, stdout: "" }), paths })
-    expect(fs.existsSync(wt)).toBe(false)
-    expect(lines.join("\n")).toContain("Could not remove the working copy with git")
+    expect(fs.readFileSync(path.join(wt, "f"), "utf8")).toBe("x")
+    expect(lines.join("\n")).toContain(wt)
     expect(loadSchedules(file)).toEqual([])
+  })
+
+  test("removing a schedule retains a dirty linked working copy", () => {
+    const { repo, file, paths, backend } = setup()
+    const wt = path.join(paths.worktrees, "nightly")
+    fs.mkdirSync(paths.worktrees, { recursive: true })
+    git(repo, "worktree", "add", "--detach", wt)
+    fs.writeFileSync(path.join(wt, "unsaved.txt"), "keep this")
+    const lines = removeSchedule("nightly", { backend, file, git: realGit, paths })
+    expect(lines.join("\n")).toContain(wt)
+    expect(fs.readFileSync(path.join(wt, "unsaved.txt"), "utf8")).toBe("keep this")
+    expect(loadSchedules(file)).toEqual([])
+  })
+
+  test("scheduled removal preserves a detached commit even if the working tree is clean", () => {
+    const { repo, file, paths, backend } = setup()
+    const wt = path.join(paths.worktrees, "nightly")
+    fs.mkdirSync(paths.worktrees, { recursive: true })
+    git(repo, "worktree", "add", "--detach", wt)
+    fs.writeFileSync(path.join(wt, "a.txt"), "detached changes")
+    git(wt, "commit", "-am", "pending recovery")
+    const head = git(wt, "rev-parse", "HEAD")
+    const lines = removeSchedule("nightly", { backend, file, git: realGit, paths })
+    expect(lines.join("\n")).toContain(wt)
+    expect(git(wt, "rev-parse", "HEAD")).toBe(head)
+  })
+
+  test("ignored files (build output) do not keep the working copy on removal", () => {
+    const { repo, file, paths, backend } = setup()
+    const wt = path.join(paths.worktrees, "nightly")
+    fs.mkdirSync(paths.worktrees, { recursive: true })
+    git(repo, "worktree", "add", "--detach", wt)
+    fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\nlocal.txt\n")
+    fs.writeFileSync(path.join(wt, "local.txt"), "ignored work")
+    expect(git(wt, "status", "--porcelain")).toBe("")
+    const lines = removeSchedule("nightly", { backend, file, git: realGit, paths })
+    expect(lines.join("\n")).not.toContain("Working copy kept")
+    expect(fs.existsSync(wt)).toBe(false)
   })
 
   test("unknown name throws", () => {
