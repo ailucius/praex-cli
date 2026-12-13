@@ -292,6 +292,34 @@ export const RunCommand = effectCmd({
         type: "boolean",
         default: false,
         describe: "enable direct interactive demo slash commands; pass one as the message to run it immediately",
+      })
+      .option("branch-backtrack", {
+        type: "boolean",
+        default: false,
+        describe: "opt-in CoW workspace + context snapshot backtracking on dead-end loops (PRAEX_BRANCH_BACKTRACK=1)",
+      })
+      .option("hyper-verify", {
+        type: "boolean",
+        default: false,
+        describe: "run parallel isolated worktree candidates with a blind adversarial verifier and apply the best verified patch",
+      })
+      .option("branches", {
+        type: "number",
+        default: 3,
+        describe: "number of parallel worktree candidates for --hyper-verify (1 to 6)",
+      })
+      .option("verify-cmd", {
+        type: "string",
+        describe: "deterministic shell verification command run inside each --hyper-verify worktree",
+      })
+      .option("escalate-model", {
+        type: "string",
+        describe: "optional frontier provider/model used for the final escalation branch in --hyper-verify",
+      })
+      .option("hyper-verify-dry-run", {
+        type: "boolean",
+        default: false,
+        describe: "run --hyper-verify and print the proof receipt without applying the winning patch",
       }),
   handler: Effect.fn("Cli.run")(function* (args) {
     const { Agent } = yield* Effect.promise(() => import("@/agent/agent"))
@@ -346,6 +374,16 @@ export const RunCommand = effectCmd({
       let message = [...args.message, ...(args["--"] || [])]
         .map((arg) => (args.command && arg.includes(" ") ? `"${arg.replace(/"/g, '\\"')}"` : arg))
         .join(" ")
+
+      if (args["branch-backtrack"]) {
+        process.env.PRAEX_BRANCH_BACKTRACK = "1"
+      }
+
+      if (args["hyper-verify"]) {
+        if (args.interactive) die("--hyper-verify cannot be used with --interactive")
+        if (args.attach) die("--hyper-verify cannot be used with --attach")
+        if (args.command) die("--hyper-verify cannot be used with --command")
+      }
 
       if (args.interactive && args.command) {
         die("--interactive cannot be used with --command")
@@ -910,10 +948,22 @@ export const RunCommand = effectCmd({
                   kind: "asked",
                 })
                 // a refusal without a message ends the turn; with one the model is told why and carries on
+                let refusalMsg = permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL
+                if (permission.permission === "doom_loop" && backtrackManager?.canBacktrack()) {
+                  try {
+                    const rewound = backtrackManager.backtrack({
+                      hypothesis: `Repeating loop on ${permission.patterns.join(", ") || "tool"}`,
+                      failureKind: "doom_loop",
+                      errorSignature: `doom_loop triggered (${permission.patterns.join(", ")})`,
+                      commandsTried: permission.patterns,
+                    })
+                    refusalMsg = `${HEADLESS_DOOM_LOOP_REFUSAL}\n\n${rewound.formattedNote}`
+                  } catch {}
+                }
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "reject",
-                  message: permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL,
+                  message: refusalMsg,
                 })
               }
             }
@@ -922,6 +972,18 @@ export const RunCommand = effectCmd({
         }
         const cwd = args.attach ? (directory ?? sess.directory ?? (await current(sdk))) : (directory ?? root)
         const client = args.attach ? attachSDK(cwd) : sdk
+        let backtrackManager: import("@/session/branch-backtrack").BranchBacktrackManager | undefined
+        if (!args.attach && !args.interactive) {
+          const { BranchBacktrackManager, isBranchBacktrackEnabled } = await import("@/session/branch-backtrack")
+          if (isBranchBacktrackEnabled()) {
+            try {
+              backtrackManager = new BranchBacktrackManager({ repoDir: cwd })
+              backtrackManager.checkpoint("headless-run-start")
+            } catch {
+              backtrackManager = undefined
+            }
+          }
+        }
 
         // Validate agent if specified
         const agent = await pickAgent(client)
@@ -1047,6 +1109,89 @@ export const RunCommand = effectCmd({
         } catch (error) {
           dieInteractive(error)
         }
+      }
+
+      if (args["hyper-verify"]) {
+        if (!message.trim()) {
+          die("You must provide a prompt message when using --hyper-verify")
+        }
+        const { spawn } = await import("node:child_process")
+        const {
+          runHyperVerify,
+          buildBlindCriticPrompt,
+          parseCriticVerdict,
+          formatHyperVerifyReceipt,
+        } = await import("@/session/hyper-verify")
+        const targetRepo = directory ?? root
+        const baseCliArgs = process.argv[1] && !process.argv[1].startsWith("/$bunfs/") ? [process.argv[1]] : []
+        const spawnHeadless = (opts: { cwd: string; prompt: string; model?: string; allowSkipPerms: boolean }) =>
+          new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
+            const cmdArgs = [
+              ...baseCliArgs,
+              "run",
+              "--dir",
+              opts.cwd,
+              ...(opts.model ? ["--model", opts.model] : []),
+              ...(args.variant ? ["--variant", args.variant] : []),
+              ...(args.agent ? ["--agent", args.agent] : []),
+              ...(opts.allowSkipPerms ? ["--dangerously-skip-permissions"] : []),
+              ...(args["branch-backtrack"] ? ["--branch-backtrack"] : []),
+              opts.prompt,
+            ]
+            const child = spawn(process.execPath, cmdArgs, {
+              cwd: opts.cwd,
+              env: { ...process.env, PRAEX_HEADLESS: "1" },
+              stdio: ["ignore", "pipe", "pipe"],
+            })
+            let stdout = ""
+            let stderr = ""
+            child.stdout?.on("data", (d) => (stdout += String(d)))
+            child.stderr?.on("data", (d) => (stderr += String(d)))
+            child.once("error", (err) => resolve({ exitCode: 1, stdout, stderr: stderr + String(err) }))
+            child.once("close", (code) => resolve({ exitCode: code ?? 1, stdout, stderr }))
+          })
+
+        const report = await runHyperVerify({
+          repoDir: targetRepo,
+          task: message,
+          branches: args.branches,
+          primaryModel: args.model,
+          escalateModel: args["escalate-model"],
+          verifyCommand: args["verify-cmd"],
+          dryRun: args["hyper-verify-dry-run"],
+          solveBranch: async ({ worktreeDir, prompt, model }) => {
+            const res = await spawnHeadless({
+              cwd: worktreeDir,
+              prompt,
+              model,
+              allowSkipPerms: Boolean(args["dangerously-skip-permissions"]),
+            })
+            return {
+              exitCode: res.exitCode,
+              error: res.exitCode !== 0 ? (res.stderr.trim() || `exit ${res.exitCode}`).slice(-400) : undefined,
+            }
+          },
+          runCritic: async (criticInput, worktreeDir) => {
+            const criticPrompt = buildBlindCriticPrompt(criticInput)
+            const res = await spawnHeadless({
+              cwd: worktreeDir,
+              prompt: criticPrompt,
+              model: args["escalate-model"] ?? args.model,
+              allowSkipPerms: false,
+            })
+            return parseCriticVerdict(res.stdout)
+          },
+        })
+
+        if (args.format === "json") {
+          process.stdout.write(JSON.stringify(report, null, 2) + "\n")
+        } else {
+          process.stdout.write(formatHyperVerifyReceipt(report) + "\n")
+        }
+        if (!report.winner || (!report.applyOutcome.applied && !report.applyOutcome.dryRun)) {
+          process.exitCode = 1
+        }
+        return
       }
 
       if (args.attach) {
