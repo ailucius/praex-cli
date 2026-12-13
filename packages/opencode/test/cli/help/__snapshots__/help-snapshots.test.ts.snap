@@ -119,7 +119,21 @@ Options:
       --dangerously-skip-permissions  auto-approve permissions that are not explicitly denied
                                       (dangerous!)                        [boolean] [default: false]
       --demo                          enable direct interactive demo slash commands; pass one as the
-                                      message to run it immediately       [boolean] [default: false]"
+                                      message to run it immediately       [boolean] [default: false]
+      --branch-backtrack              opt-in CoW workspace + context snapshot backtracking on
+                                      dead-end loops (PRAEX_BRANCH_BACKTRACK=1)
+                                                                          [boolean] [default: false]
+      --hyper-verify                  run parallel isolated worktree candidates with a blind
+                                      adversarial verifier and apply the best verified patch
+                                                                          [boolean] [default: false]
+      --branches                      number of parallel worktree candidates for --hyper-verify (1
+                                      to 6)                                    [number] [default: 3]
+      --verify-cmd                    deterministic shell verification command run inside each
+                                      --hyper-verify worktree                               [string]
+      --escalate-model                optional frontier provider/model used for the final escalation
+                                      branch in --hyper-verify                              [string]
+      --hyper-verify-dry-run          run --hyper-verify and print the proof receipt without
+                                      applying the winning patch          [boolean] [default: false]"
 `;
 
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode debug --help 1`] = `
@@ -343,30 +357,16 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 █▄▄▄▄▄▄▄▄▄█ █     █  ▀▄ █   █ █▄▄▄▄ ▄▀ ▀▄
 
 Commands:
-  praex [project]           start Praex in the terminal                                    [default]
-  praex run [message..]     run praex with a message
-  praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox IV free with your Google account
-  praex logout              sign out of Praex
-  praex models [provider]   list all available models
-  praex upgrade             update praex to the latest version                     [aliases: update]
-  praex providers           manage AI providers and credentials                      [aliases: auth]
-  praex mcp                 manage MCP (Model Context Protocol) servers
-  praex agent               manage agents
-  praex session             manage sessions
-  praex stats               show token usage and cost statistics
-  praex export [sessionID]  export session data as JSON
-  praex import <file>       import session data from a JSON file made by praex export
-  praex pr <number>         fetch and checkout a GitHub PR branch, then run praex
-  praex plugin <module>     install plugin and update config                         [aliases: plug]
-  praex attach <url>        attach to a running praex server
-  praex serve               start a headless praex server
-  praex web                 start praex server and open web interface
-  praex acp                 start ACP (Agent Client Protocol) server
-  praex debug               debugging and troubleshooting tools
-  praex db                  database tools
-  praex uninstall           uninstall praex and remove all related files
-  praex completion          generate shell completion script
+  praex [project]          start Praex in the terminal                                     [default]
+  praex run [message..]    run praex with a message
+  praex schedule           run prompts on a schedule, started by the OS scheduler
+  praex login              sign in to Praex · Velox IV free with your Google account
+  praex logout             sign out of Praex
+  praex models [provider]  list all available models
+  praex providers          manage AI providers and credentials                       [aliases: auth]
+  praex mcp                manage MCP (Model Context Protocol) servers
+  praex upgrade            update praex to the latest version                      [aliases: update]
+  praex uninstall          uninstall praex and remove all related files
 
 Positionals:
   project  path to start praex in                                                           [string]
@@ -670,30 +670,16 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 █▄▄▄▄▄▄▄▄▄█ █     █  ▀▄ █   █ █▄▄▄▄ ▄▀ ▀▄
 
 Commands:
-  praex [project]           start Praex in the terminal                                    [default]
-  praex run [message..]     run praex with a message
-  praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox IV free with your Google account
-  praex logout              sign out of Praex
-  praex models [provider]   list all available models
-  praex upgrade             update praex to the latest version                     [aliases: update]
-  praex providers           manage AI providers and credentials                      [aliases: auth]
-  praex mcp                 manage MCP (Model Context Protocol) servers
-  praex agent               manage agents
-  praex session             manage sessions
-  praex stats               show token usage and cost statistics
-  praex export [sessionID]  export session data as JSON
-  praex import <file>       import session data from a JSON file made by praex export
-  praex pr <number>         fetch and checkout a GitHub PR branch, then run praex
-  praex plugin <module>     install plugin and update config                         [aliases: plug]
-  praex attach <url>        attach to a running praex server
-  praex serve               start a headless praex server
-  praex web                 start praex server and open web interface
-  praex acp                 start ACP (Agent Client Protocol) server
-  praex debug               debugging and troubleshooting tools
-  praex db                  database tools
-  praex uninstall           uninstall praex and remove all related files
-  praex completion          generate shell completion script
+  praex [project]          start Praex in the terminal                                     [default]
+  praex run [message..]    run praex with a message
+  praex schedule           run prompts on a schedule, started by the OS scheduler
+  praex login              sign in to Praex · Velox IV free with your Google account
+  praex logout             sign out of Praex
+  praex models [provider]  list all available models
+  praex providers          manage AI providers and credentials                       [aliases: auth]
+  praex mcp                manage MCP (Model Context Protocol) servers
+  praex upgrade            update praex to the latest version                      [aliases: update]
+  praex uninstall          uninstall praex and remove all related files
 
 Positionals:
   project  path to start praex in                                                           [string]
@@ -731,30 +717,16 @@ exports[`opencode CLI help-text snapshots every documented command emits stable 
 █▄▄▄▄▄▄▄▄▄█ █     █  ▀▄ █   █ █▄▄▄▄ ▄▀ ▀▄
 
 Commands:
-  praex [project]           start Praex in the terminal                                    [default]
-  praex run [message..]     run praex with a message
-  praex schedule            run prompts on a schedule, started by the OS scheduler
-  praex login               sign in to Praex · Velox IV free with your Google account
-  praex logout              sign out of Praex
-  praex models [provider]   list all available models
-  praex upgrade             update praex to the latest version                     [aliases: update]
-  praex providers           manage AI providers and credentials                      [aliases: auth]
-  praex mcp                 manage MCP (Model Context Protocol) servers
-  praex agent               manage agents
-  praex session             manage sessions
-  praex stats               show token usage and cost statistics
-  praex export [sessionID]  export session data as JSON
-  praex import <file>       import session data from a JSON file made by praex export
-  praex pr <number>         fetch and checkout a GitHub PR branch, then run praex
-  praex plugin <module>     install plugin and update config                         [aliases: plug]
-  praex attach <url>        attach to a running praex server
-  praex serve               start a headless praex server
-  praex web                 start praex server and open web interface
-  praex acp                 start ACP (Agent Client Protocol) server
-  praex debug               debugging and troubleshooting tools
-  praex db                  database tools
-  praex uninstall           uninstall praex and remove all related files
-  praex completion          generate shell completion script
+  praex [project]          start Praex in the terminal                                     [default]
+  praex run [message..]    run praex with a message
+  praex schedule           run prompts on a schedule, started by the OS scheduler
+  praex login              sign in to Praex · Velox IV free with your Google account
+  praex logout             sign out of Praex
+  praex models [provider]  list all available models
+  praex providers          manage AI providers and credentials                       [aliases: auth]
+  praex mcp                manage MCP (Model Context Protocol) servers
+  praex upgrade            update praex to the latest version                      [aliases: update]
+  praex uninstall          uninstall praex and remove all related files
 
 Positionals:
   project  path to start praex in                                                           [string]

@@ -232,21 +232,25 @@ export const layer = Layer.effect(
       text: string,
       options: { path: string } | { dir: string; source: string },
       env?: Record<string, string>,
+      flags?: { substitute?: boolean; writeSchema?: boolean },
     ) {
       const source = "path" in options ? options.path : options.source
-      const expanded = yield* Effect.promise(() =>
-        ConfigVariable.substitute(
-          "path" in options
-            ? { text, type: "path", path: options.path, env }
-            : { text, type: "virtual", ...options, env },
-        ),
-      )
+      const expanded =
+        flags?.substitute === false
+          ? text
+          : yield* Effect.promise(() =>
+              ConfigVariable.substitute(
+                "path" in options
+                  ? { text, type: "path", path: options.path, env }
+                  : { text, type: "virtual", ...options, env },
+              ),
+            )
       const parsed = ConfigParse.jsonc(expanded, source)
       const data = ConfigParse.schema(ConfigV1.Info, normalizeLoadedConfig(parsed), source)
       if (!("path" in options)) return data
 
       yield* Effect.promise(() => resolveLoadedPlugins(data, options.path))
-      if (!data.$schema) {
+      if (!data.$schema && flags?.writeSchema !== false) {
         data.$schema = "https://praex.ai/config.json"
         const updated = text.replace(/^\s*\{/, '{\n  "$schema": "https://praex.ai/config.json",')
         yield* fs.writeFileString(options.path, updated).pipe(Effect.catch(() => Effect.void))
@@ -254,11 +258,15 @@ export const layer = Layer.effect(
       return data
     })
 
-    const loadFile = Effect.fnUntraced(function* (filepath: string, env?: Record<string, string>) {
+    const loadFile = Effect.fnUntraced(function* (
+      filepath: string,
+      env?: Record<string, string>,
+      flags?: { substitute?: boolean; writeSchema?: boolean },
+    ) {
       yield* Effect.logInfo("loading", { path: filepath })
       const text = yield* readConfigFile(filepath)
       if (!text) return {} as Info
-      return yield* loadConfig(text, { path: filepath }, env)
+      return yield* loadConfig(text, { path: filepath }, env, flags)
     })
 
     const loadGlobal = Effect.fnUntraced(function* (env?: Record<string, string>) {
@@ -433,20 +441,39 @@ export const layer = Layer.effect(
         }
         const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
         const projectDirs = new Set(directories.filter((dir) => !ConfigTrust.userDirectory(dir)))
-        const projectLoaded = new Map<string, Info>()
-        const loadProject = Effect.fnUntraced(function* (file: string) {
-          const cached = projectLoaded.get(file)
+        const projectRawLoaded = new Map<string, { text: string; info: Info }>()
+        const projectTrustedLoaded = new Map<string, Info>()
+        const loadProjectRaw = Effect.fnUntraced(function* (file: string) {
+          const cached = projectRawLoaded.get(file)
+          if (cached) return cached
+          const text = yield* readConfigFile(file)
+          const info = text
+            ? yield* loadConfig(text, { path: file }, authEnv, { substitute: false, writeSchema: false })
+            : ({} as Info)
+          const entry = { text: text ?? "", info }
+          projectRawLoaded.set(file, entry)
+          return entry
+        })
+        const loadProject = Effect.fnUntraced(function* (file: string, allowExpansion: boolean) {
+          if (!allowExpansion) return (yield* loadProjectRaw(file)).info
+          const cached = projectTrustedLoaded.get(file)
           if (cached) return cached
           const next = yield* loadFile(file, authEnv)
-          projectLoaded.set(file, next)
+          projectTrustedLoaded.set(file, next)
           return next
         })
         const trustItems: ConfigTrust.Item[] = []
-        for (const file of projectFiles) trustItems.push(...ConfigTrust.scan(yield* loadProject(file), file))
+        for (const file of projectFiles) {
+          const raw = yield* loadProjectRaw(file)
+          if (raw.text) trustItems.push(...ConfigTrust.scanRawText(raw.text, file))
+          trustItems.push(...ConfigTrust.scan(raw.info, file))
+        }
         for (const dir of projectDirs) {
           for (const file of ["opencode.json", "opencode.jsonc", "praex.json", "praex.jsonc"]) {
             const source = path.join(dir, file)
-            trustItems.push(...ConfigTrust.scan(yield* loadProject(source), source))
+            const raw = yield* loadProjectRaw(source)
+            if (raw.text) trustItems.push(...ConfigTrust.scanRawText(raw.text, source))
+            trustItems.push(...ConfigTrust.scan(raw.info, source))
           }
           trustItems.push(...(yield* Effect.promise(() => ConfigTrust.scanFiles(dir))))
           trustItems.push(
@@ -481,7 +508,7 @@ export const layer = Layer.effect(
         }
 
         for (const file of projectFiles) {
-          yield* merge(file, projectConfig(yield* loadProject(file)), "local")
+          yield* merge(file, projectConfig(yield* loadProject(file, !restricted)), "local")
         }
 
         result.agent = result.agent || {}
@@ -500,7 +527,9 @@ export const layer = Layer.effect(
             for (const file of ["opencode.json", "opencode.jsonc", "praex.json", "praex.jsonc"]) {
               const source = path.join(dir, file)
               yield* Effect.logDebug(`loading config from ${source}`)
-              const next = projectDirs.has(dir) ? yield* loadProject(source) : yield* loadFile(source, authEnv)
+              const next = projectDirs.has(dir)
+                ? yield* loadProject(source, !blocked)
+                : yield* loadFile(source, authEnv)
               yield* merge(source, blocked ? ConfigTrust.strip(next) : next)
               result.agent ??= {}
               result.mode ??= {}

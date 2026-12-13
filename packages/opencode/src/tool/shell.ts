@@ -394,8 +394,12 @@ export const ShellTool = Tool.define(
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
+      const base: NodeJS.ProcessEnv = { ...process.env }
+      // Never leak the local sidecar admin HTTP credentials into AI-executed shell commands.
+      delete base.OPENCODE_SERVER_PASSWORD
+      delete base.OPENCODE_SERVER_USERNAME
       return {
-        ...process.env,
+        ...base,
         ...extra.env,
       }
     })

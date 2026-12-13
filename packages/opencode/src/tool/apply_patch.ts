@@ -201,8 +201,16 @@ export const ApplyPatchTool = Tool.define(
         movePath: change.movePath,
       }))
 
-      // Check permissions if needed
-      const relativePaths = fileChanges.map((c) => path.relative(instance.worktree, c.filePath).replaceAll("\\", "/"))
+      // Check permissions if needed (include both source and move destination paths)
+      const relativePaths = Array.from(
+        new Set(
+          fileChanges.flatMap((c) => {
+            const out = [path.relative(instance.worktree, c.filePath).replaceAll("\\", "/")]
+            if (c.movePath) out.push(path.relative(instance.worktree, c.movePath).replaceAll("\\", "/"))
+            return out
+          }),
+        ),
+      )
       yield* ctx.ask({
         permission: "edit",
         patterns: relativePaths,

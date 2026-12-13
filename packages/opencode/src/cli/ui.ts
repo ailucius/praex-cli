@@ -33,6 +33,12 @@ export const Style = {
   TEXT_INFO_BOLD: "\x1b[94m\x1b[1m",
 }
 
+const ANSI_RE = /\x1b\[[0-9;]*m/g
+
+function useColor() {
+  return Boolean(process.stderr.isTTY) && !process.env.NO_COLOR
+}
+
 export function println(...message: string[]) {
   print(...message)
   process.stderr.write(EOL)
@@ -40,13 +46,14 @@ export function println(...message: string[]) {
 
 export function print(...message: string[]) {
   blank = false
-  process.stderr.write(message.join(" "))
+  const text = message.join(" ")
+  process.stderr.write(useColor() ? text : text.replace(ANSI_RE, ""))
 }
 
 let blank = false
 export function empty() {
   if (blank) return
-  println("" + Style.TEXT_NORMAL)
+  println(useColor() ? Style.TEXT_NORMAL : "")
   blank = true
 }
 

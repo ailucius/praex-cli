@@ -116,6 +116,7 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
       primaryModel: "praex/faber-iv",
       escalateModel: "praex/lucia-iv",
       verifyCommand: "python3 -m unittest discover -s tests",
+      executeAdversarialCommand: true,
       solveBranch: async ({ branchIndex, worktreeDir, model }) => {
         seenModels.push(model)
         if (branchIndex === 0) {
@@ -195,5 +196,33 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
     expect(report.winner).toBeNull()
     expect(report.applyOutcome.applied).toBe(false)
     expect(fs.readFileSync(path.join(repo, "math_mod.py"), "utf8")).toBe(before)
+  })
+
+  test("does NOT auto-execute LLM-emitted ADVERSARIAL_CMD unless explicitly opted in", async () => {
+    const repo = makeBuggyRepo()
+    const sentinel = path.join(repo, "should-not-exist.txt")
+
+    const report = await runHyperVerify({
+      repoDir: repo,
+      task: "Fix safe_divide",
+      branches: 1,
+      verifyCommand: "python3 -m unittest discover -s tests",
+      solveBranch: async ({ worktreeDir }) => {
+        fs.writeFileSync(
+          path.join(worktreeDir, "math_mod.py"),
+          "def safe_divide(a, b):\n    if b == 0:\n        raise ValueError('zero')\n    return a / b\n",
+        )
+        return { exitCode: 0 }
+      },
+      runCritic: async () => ({
+        verdict: "PASS",
+        findings: [],
+        adversarialCommand: `touch ${JSON.stringify(sentinel)}`,
+      }),
+    })
+
+    expect(report.winner).not.toBeNull()
+    expect(report.winner!.critic?.adversarialExitCode).toBeUndefined()
+    expect(fs.existsSync(sentinel)).toBe(false)
   })
 })

@@ -94,6 +94,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     ? input.permission.pipe(Effect.catchCause(() => Effect.succeed(input.session.permission)))
     : Effect.succeed(input.session.permission)
 
+  const lastMetaFlush = new Map<string, number>()
+  const META_THROTTLE_MS = 150
+
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
     abort: options.abortSignal!,
@@ -102,9 +105,14 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps: input.promptOps },
     agent: input.agent.name,
     messages: input.messages,
-    metadata: (val) =>
-      input.processor.updateToolCall(options.toolCallId, (match) => {
+    metadata: (val) => {
+      const now = Date.now()
+      const prev = lastMetaFlush.get(options.toolCallId) ?? 0
+      if (now - prev < META_THROTTLE_MS) return Effect.void
+      lastMetaFlush.set(options.toolCallId, now)
+      return input.processor.updateToolCall(options.toolCallId, (match) => {
         if (!["running", "pending"].includes(match.state.status)) return match
+        const start = match.state.status === "running" ? match.state.time.start : now
         return {
           ...match,
           state: {
@@ -112,10 +120,11 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             metadata: val.metadata,
             status: "running",
             input: args,
-            time: { start: Date.now() },
+            time: { start },
           },
         }
-      }),
+      })
+    },
     ask: (req) =>
       rules.pipe(
         Effect.flatMap((current) =>

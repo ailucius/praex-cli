@@ -72,6 +72,8 @@ export const layer: Layer.Layer<
         Effect.succeed({
           // Track which instruction files have already been attached for a given assistant message.
           claims: new Map<MessageID, Set<string>>(),
+          // Cache remote instruction URLs per instance so every LLM step doesn't refetch & bust KV cache.
+          remoteCache: new Map<string, string>(),
         }),
       ),
     )
@@ -93,13 +95,18 @@ export const layer: Layer.Layer<
     })
 
     const fetch = Effect.fnUntraced(function* (url: string) {
+      const s = yield* InstanceState.get(state)
+      const cached = s.remoteCache.get(url)
+      if (cached !== undefined) return cached
       const res = yield* http.execute(HttpClientRequest.get(url)).pipe(
         Effect.timeout(5000),
         Effect.catch(() => Effect.succeed(null)),
       )
       if (!res) return ""
       const body = yield* res.arrayBuffer.pipe(Effect.catch(() => Effect.succeed(new ArrayBuffer(0))))
-      return new TextDecoder().decode(body)
+      const decoded = new TextDecoder().decode(body)
+      if (decoded) s.remoteCache.set(url, decoded)
+      return decoded
     })
 
     const clear = Effect.fn("Instruction.clear")(function* (messageID: MessageID) {

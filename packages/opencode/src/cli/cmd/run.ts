@@ -931,7 +931,25 @@ export const RunCommand = effectCmd({
               const permission = event.properties
               if (!family.has(permission.sessionID)) continue
 
-              if (args["dangerously-skip-permissions"]) {
+              if (permission.permission === "doom_loop" && backtrackManager?.canBacktrack()) {
+                let refusalMsg = HEADLESS_DOOM_LOOP_REFUSAL
+                try {
+                  const rewound = backtrackManager.backtrack({
+                    hypothesis: `Repeating loop on ${permission.patterns.join(", ") || "tool"}`,
+                    failureKind: "doom_loop",
+                    errorSignature: `doom_loop triggered (${permission.patterns.join(", ")})`,
+                    commandsTried: permission.patterns,
+                  })
+                  refusalMsg = `${HEADLESS_DOOM_LOOP_REFUSAL}\n\n${rewound.formattedNote}`
+                } catch (err) {
+                  UI.error(`branch-backtrack rollback failed: ${err instanceof Error ? err.message : String(err)}`)
+                }
+                await client.permission.reply({
+                  requestID: permission.id,
+                  reply: "reject",
+                  message: refusalMsg,
+                })
+              } else if (args["dangerously-skip-permissions"]) {
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "once",
@@ -948,18 +966,7 @@ export const RunCommand = effectCmd({
                   kind: "asked",
                 })
                 // a refusal without a message ends the turn; with one the model is told why and carries on
-                let refusalMsg = permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL
-                if (permission.permission === "doom_loop" && backtrackManager?.canBacktrack()) {
-                  try {
-                    const rewound = backtrackManager.backtrack({
-                      hypothesis: `Repeating loop on ${permission.patterns.join(", ") || "tool"}`,
-                      failureKind: "doom_loop",
-                      errorSignature: `doom_loop triggered (${permission.patterns.join(", ")})`,
-                      commandsTried: permission.patterns,
-                    })
-                    refusalMsg = `${HEADLESS_DOOM_LOOP_REFUSAL}\n\n${rewound.formattedNote}`
-                  } catch {}
-                }
+                const refusalMsg = permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "reject",
@@ -1123,8 +1130,19 @@ export const RunCommand = effectCmd({
           formatHyperVerifyReceipt,
         } = await import("@/session/hyper-verify")
         const targetRepo = directory ?? root
-        const baseCliArgs = process.argv[1] && !process.argv[1].startsWith("/$bunfs/") ? [process.argv[1]] : []
-        const spawnHeadless = (opts: { cwd: string; prompt: string; model?: string; allowSkipPerms: boolean }) =>
+        const baseCliArgs =
+          process.argv[1] &&
+          !process.argv[1].startsWith("/$bunfs/") &&
+          !/^[A-Za-z]:[/\\]~BUN[/\\]/i.test(process.argv[1])
+            ? [process.argv[1]]
+            : []
+        const spawnHeadless = (opts: {
+          cwd: string
+          prompt: string
+          model?: string
+          agent?: string
+          allowSkipPerms: boolean
+        }) =>
           new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
             const cmdArgs = [
               ...baseCliArgs,
@@ -1133,20 +1151,27 @@ export const RunCommand = effectCmd({
               opts.cwd,
               ...(opts.model ? ["--model", opts.model] : []),
               ...(args.variant ? ["--variant", args.variant] : []),
-              ...(args.agent ? ["--agent", args.agent] : []),
+              ...(opts.agent ? ["--agent", opts.agent] : args.agent ? ["--agent", args.agent] : []),
               ...(opts.allowSkipPerms ? ["--dangerously-skip-permissions"] : []),
-              ...(args["branch-backtrack"] ? ["--branch-backtrack"] : []),
-              opts.prompt,
+              ...(args["branch-backtrack"] && opts.agent !== "plan" ? ["--branch-backtrack"] : []),
             ]
             const child = spawn(process.execPath, cmdArgs, {
               cwd: opts.cwd,
               env: { ...process.env, PRAEX_HEADLESS: "1" },
-              stdio: ["ignore", "pipe", "pipe"],
+              stdio: ["pipe", "pipe", "pipe"],
             })
+            child.stdin?.end(opts.prompt)
+            const MAX_OUT = 512 * 1024
             let stdout = ""
             let stderr = ""
-            child.stdout?.on("data", (d) => (stdout += String(d)))
-            child.stderr?.on("data", (d) => (stderr += String(d)))
+            child.stdout?.on("data", (d) => {
+              stdout += String(d)
+              if (stdout.length > MAX_OUT) stdout = stdout.slice(-MAX_OUT)
+            })
+            child.stderr?.on("data", (d) => {
+              stderr += String(d)
+              if (stderr.length > MAX_OUT) stderr = stderr.slice(-MAX_OUT)
+            })
             child.once("error", (err) => resolve({ exitCode: 1, stdout, stderr: stderr + String(err) }))
             child.once("close", (code) => resolve({ exitCode: code ?? 1, stdout, stderr }))
           })
@@ -1159,6 +1184,7 @@ export const RunCommand = effectCmd({
           escalateModel: args["escalate-model"],
           verifyCommand: args["verify-cmd"],
           dryRun: args["hyper-verify-dry-run"],
+          executeAdversarialCommand: false,
           solveBranch: async ({ worktreeDir, prompt, model }) => {
             const res = await spawnHeadless({
               cwd: worktreeDir,
@@ -1176,9 +1202,16 @@ export const RunCommand = effectCmd({
             const res = await spawnHeadless({
               cwd: worktreeDir,
               prompt: criticPrompt,
-              model: args["escalate-model"] ?? args.model,
+              model: args.model,
+              agent: "plan",
               allowSkipPerms: false,
             })
+            if (res.exitCode !== 0 || !res.stdout.trim()) {
+              return {
+                verdict: "ERROR",
+                findings: [`Critic subprocess failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(-240)}`],
+              }
+            }
             return parseCriticVerdict(res.stdout)
           },
         })

@@ -3,6 +3,7 @@ import { createServer } from "http"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
+import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { parse as parseJsonc } from "jsonc-parser"
 import open from "open"
 import { OAUTH_DUMMY_KEY } from "../auth"
@@ -276,10 +277,11 @@ export type HostedModel = { name: string; plan?: string; reasoning?: boolean; in
 export type HostedLineup = Record<string, HostedModel>
 // Offline / first-run fallback only; the live gateway list always wins. Mirrors the gateway
 // lineup as of 2026-12-11: Velox IV (free, id velox-ii-baked), Faber III (Pro), Lucia IV (Max, id lucia-iii).
+const HOSTED_OUTPUT_LIMIT = 16384
 export const BAKED_LINEUP: HostedLineup = {
-  "velox-ii-baked": { name: "Velox IV", plan: "free", input: ["text", "image"], limit: { context: 131072, output: TIER_LIMITS.output } }, // Gen 3: Velox IV fleet, 131k, reads images
-  "faber-ii": { name: "Faber III · Pro", plan: "pro", limit: { context: 131072, output: TIER_LIMITS.output } }, // Gen 3: Faber III on demand, paying Pro only
-  "lucia-iii": { name: "Lucia IV · Max", plan: "max", limit: { context: 262144, output: TIER_LIMITS.output } }, // Gen 3: Lucia IV mirrors the gateway
+  "velox-ii-baked": { name: "Velox IV", plan: "free", input: ["text", "image"], limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Velox IV fleet, 131k, reads images
+  "faber-ii": { name: "Faber III · Pro", plan: "pro", limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Faber III on demand, paying Pro only
+  "lucia-iii": { name: "Lucia IV · Max", plan: "max", limit: { context: 262144, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Lucia IV mirrors the gateway
 }
 const LINEUP_TIMEOUT_MS = 1500 // first launch with no cache blocks at most this long
 const LINEUP_TTL_MS = 60 * 60 * 1000 // cache is served immediately; older than this = refresh in the background
@@ -317,7 +319,7 @@ export async function fetchLineup(baseURL: string, timeoutMs = LINEUP_TIMEOUT_MS
   }
 }
 
-type LineupCache = { baseURL: string; fetchedAt: number; models: HostedLineup }
+type LineupCache = { baseURL: string; fetchedAt: number; cliVersion?: string; models: HostedLineup }
 async function readCache(file: string): Promise<LineupCache | undefined> {
   try {
     const c = JSON.parse(await fs.readFile(file, "utf8"))
@@ -333,8 +335,9 @@ async function writeCache(file: string, c: LineupCache) {
   } catch {}
 }
 
-// cache (any age, same endpoint) → served at once, refreshed in the background when stale;
-// no cache → one bounded fetch; nothing reachable → baked list. Never throws.
+// cache (same endpoint & CLI version) → served at once, refreshed in the background when stale;
+// upgraded CLI version → one bounded live refresh first so old model names vanish immediately,
+// falling back to the cache if offline; no cache → one bounded fetch; nothing reachable → baked list.
 export async function hostedLineup(
   baseURL: string,
   opts: { cacheFile?: string; timeoutMs?: number; now?: () => number } = {},
@@ -343,13 +346,23 @@ export async function hostedLineup(
   const now = opts.now ?? Date.now
   const cached = await readCache(file)
   if (cached && cached.baseURL === baseURL) {
+    if (cached.cliVersion !== InstallationVersion) {
+      const live = await fetchLineup(baseURL, opts.timeoutMs)
+      if (live) {
+        await writeCache(file, { baseURL, fetchedAt: now(), cliVersion: InstallationVersion, models: live })
+        return live
+      }
+      return cached.models
+    }
     if (now() - cached.fetchedAt >= LINEUP_TTL_MS)
-      void fetchLineup(baseURL, opts.timeoutMs).then((m) => m && writeCache(file, { baseURL, fetchedAt: now(), models: m }))
+      void fetchLineup(baseURL, opts.timeoutMs).then(
+        (m) => m && writeCache(file, { baseURL, fetchedAt: now(), cliVersion: InstallationVersion, models: m }),
+      )
     return cached.models
   }
   const live = await fetchLineup(baseURL, opts.timeoutMs)
   if (live) {
-    await writeCache(file, { baseURL, fetchedAt: now(), models: live })
+    await writeCache(file, { baseURL, fetchedAt: now(), cliVersion: InstallationVersion, models: live })
     return live
   }
   return BAKED_LINEUP

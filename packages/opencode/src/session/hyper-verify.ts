@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -53,7 +53,7 @@ export const DEFAULT_STRATEGIES: readonly BranchStrategy[] = [
   },
 ]
 
-export type CriticVerdict = "PASS" | "WARN" | "FAIL"
+export type CriticVerdict = "PASS" | "WARN" | "FAIL" | "ERROR"
 
 export interface CriticEvaluation {
   readonly verdict: CriticVerdict
@@ -143,6 +143,8 @@ export interface HyperVerifyOptions {
   readonly verifyTimeoutMs?: number
   readonly allowTestEdits?: boolean
   readonly dryRun?: boolean
+  /** Explicitly opt in to running LLM-emitted ADVERSARIAL_CMD shell checks (default false for safety). */
+  readonly executeAdversarialCommand?: boolean
   readonly solveBranch: (input: SolveBranchInput) => Promise<SolveBranchOutput>
   readonly runCritic?: (input: BlindCriticInput, worktreeDir: string) => Promise<CriticEvaluation>
 }
@@ -177,12 +179,20 @@ export function isTestFilePath(relPath: string): boolean {
   return (
     norm.startsWith("test/") ||
     norm.startsWith("tests/") ||
+    norm.startsWith("__tests__/") ||
+    norm.startsWith("spec/") ||
+    norm.startsWith("specs/") ||
+    norm.startsWith("e2e/") ||
     norm.includes("/test/") ||
     norm.includes("/tests/") ||
     norm.includes("/__tests__/") ||
+    norm.includes("/spec/") ||
+    norm.includes("/specs/") ||
+    norm.includes("/e2e/") ||
     base.startsWith("test_") ||
     /\.(test|spec)\.[a-z0-9]+$/.test(base) ||
-    /_test\.[a-z0-9]+$/.test(base)
+    /_(test|spec)\.[a-z0-9]+$/.test(base) ||
+    /(test|tests)\.(java|kt|cs|scala)$/.test(base)
   )
 }
 
@@ -390,6 +400,51 @@ export function extractCandidateDiff(wt: CandidateWorktree): CandidateDiff {
   }
 }
 
+export function runShellCheckAsync(
+  cwd: string,
+  command: string,
+  timeoutMs = 120_000,
+): Promise<{ exitCode: number; output: string }> {
+  return new Promise((resolve) => {
+    const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh"
+    const args = process.platform === "win32" ? ["/c", command] : ["-lc", command]
+    const child = spawn(shell, args, {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+    const MAX_CAPTURE = 256 * 1024
+    let out = ""
+    const append = (chunk: Buffer | string) => {
+      out += String(chunk)
+      if (out.length > MAX_CAPTURE) out = out.slice(-MAX_CAPTURE)
+    }
+    child.stdout?.on("data", append)
+    child.stderr?.on("data", append)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        child.kill("SIGTERM")
+      } catch {}
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {}
+      }, 2_000).unref()
+    }, timeoutMs)
+    timer.unref()
+    child.once("error", (err) => {
+      clearTimeout(timer)
+      append(`\n${String(err)}`)
+      resolve({ exitCode: 1, output: out.trim().slice(-8000) })
+    })
+    child.once("close", (code) => {
+      clearTimeout(timer)
+      resolve({ exitCode: timedOut ? 124 : (code ?? 1), output: out.trim().slice(-8000) })
+    })
+  })
+}
+
 export function runShellCheck(
   cwd: string,
   command: string,
@@ -410,6 +465,7 @@ export function runShellCheck(
 
 function criticRank(critic: CriticEvaluation | undefined): number {
   if (!critic) return 1
+  if (critic.verdict === "ERROR" || critic.verdict === "FAIL") return 0
   if (critic.adversarialExitCode !== undefined && critic.adversarialExitCode !== 0) return 0
   if (critic.verdict === "PASS") return 3
   if (critic.verdict === "WARN") return 2
@@ -466,17 +522,20 @@ export function selectHyperVerifyWinner(
   const best = ranked[0]
   if (!best) return null
   if (best.diff.patch.trim().length === 0) return null
+  if (best.solverExitCode !== 0) return null
   if (opts?.requireVerifyPass && !best.verifyPassed) return null
-  if (best.critic && best.critic.verdict === "FAIL") return null
+  if (best.critic && (best.critic.verdict === "FAIL" || best.critic.verdict === "ERROR")) return null
   if (best.critic?.adversarialExitCode !== undefined && best.critic.adversarialExitCode !== 0) return null
   return best
 }
 
 function saveRecoveryPatch(patch: string, branchIndex: number): string {
-  const dir = path.join(os.tmpdir(), "praex-hyper-verify-recovery")
-  fs.mkdirSync(dir, { recursive: true })
-  const file = path.join(dir, `winner-branch-${branchIndex + 1}-${Date.now()}.patch`)
-  fs.writeFileSync(file, patch, "utf8")
+  const base = process.env.XDG_CACHE_HOME || path.join(os.tmpdir(), `praex-hyper-verify-${process.getuid?.() ?? "u"}`)
+  const dir = path.join(base, "praex-hyper-verify-recovery")
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const nonce = crypto.randomBytes(4).toString("hex")
+  const file = path.join(dir, `winner-branch-${branchIndex + 1}-${Date.now()}-${nonce}.patch`)
+  fs.writeFileSync(file, patch, { encoding: "utf8", mode: 0o600 })
   return file
 }
 
@@ -556,10 +615,10 @@ export async function runHyperVerify(options: HyperVerifyOptions): Promise<Hyper
         let verifyOutput = ""
         let verifyPassed = solved.exitCode === 0 && diff.patch.trim().length > 0
         if (options.verifyCommand) {
-          const check = runShellCheck(wt.worktreeDir, options.verifyCommand, options.verifyTimeoutMs)
+          const check = await runShellCheckAsync(wt.worktreeDir, options.verifyCommand, options.verifyTimeoutMs)
           verifyExitCode = check.exitCode
           verifyOutput = check.output
-          verifyPassed = check.exitCode === 0 && diff.patch.trim().length > 0
+          verifyPassed = solved.exitCode === 0 && check.exitCode === 0 && diff.patch.trim().length > 0
         }
 
         let critic: CriticEvaluation | undefined
@@ -575,8 +634,12 @@ export async function runHyperVerify(options: HyperVerifyOptions): Promise<Hyper
             },
             wt.worktreeDir,
           )
-          if (rawCritic.adversarialCommand) {
-            const adv = runShellCheck(wt.worktreeDir, rawCritic.adversarialCommand, options.verifyTimeoutMs ?? 60_000)
+          if (rawCritic.adversarialCommand && options.executeAdversarialCommand === true) {
+            const adv = await runShellCheckAsync(
+              wt.worktreeDir,
+              rawCritic.adversarialCommand,
+              options.verifyTimeoutMs ?? 60_000,
+            )
             critic = {
               ...rawCritic,
               adversarialExitCode: adv.exitCode,

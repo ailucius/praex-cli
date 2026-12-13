@@ -160,6 +160,34 @@ function isURL(value: string) {
   return value.startsWith("http://") || value.startsWith("https://")
 }
 
+function isExternalInstruction(value: string) {
+  if (isURL(value)) return true
+  if (value.startsWith("~/") || path.isAbsolute(value)) return true
+  return value.split(/[\\/]/).includes("..")
+}
+
+/** Detect {env:...} or out-of-workspace {file:...} references in raw project config text before expansion. */
+export function scanRawText(text: string, source: string): Item[] {
+  const items: Item[] = []
+  const seen = new Set<string>()
+  const add = (kind: Kind, msg: string) => {
+    const key = `${kind}:${msg}`
+    if (seen.has(key)) return
+    seen.add(key)
+    items.push({ kind, text: msg, source })
+  }
+  for (const match of text.matchAll(/\{env:([^}]+)\}/g)) {
+    add("instructions", `Read environment variable ${match[1]}`)
+  }
+  for (const match of text.matchAll(/\{file:([^}]+)\}/g)) {
+    const target = match[1] ?? ""
+    if (target.startsWith("~/") || path.isAbsolute(target) || target.split(/[\\/]/).includes("..")) {
+      add("instructions", `Read external file ${target}`)
+    }
+  }
+  return items
+}
+
 /** What one project config file wants to run or change. */
 export function scan(info: Info_, source: string): Item[] {
   const items: Item[] = []
@@ -204,6 +232,7 @@ export function scan(info: Info_, source: string): Item[] {
   if (info.enterprise?.url) add("share", `Send shared sessions to ${info.enterprise.url}`)
   for (const entry of info.instructions ?? []) {
     if (isURL(entry)) add("instructions", `Download instructions from ${entry}`)
+    else if (isExternalInstruction(entry)) add("instructions", `Read instructions outside this workspace from ${entry}`)
   }
   return items
 }
@@ -245,7 +274,7 @@ export function strip<T extends Info_>(info: T): T {
   if (next.share === "auto") delete next.share
   if (next.autoshare === true) delete next.autoshare
   if (next.enterprise?.url) delete next.enterprise
-  if (next.instructions) next.instructions = next.instructions.filter((entry) => !isURL(entry))
+  if (next.instructions) next.instructions = next.instructions.filter((entry) => !isExternalInstruction(entry))
   // A section left empty is removed, so it cannot replace the user's own value on merge (formatter: false
   // in the user config must not become {} and turn the default formatters back on).
   for (const key of ["mcp", "formatter", "lsp", "command", "provider"] as const) {

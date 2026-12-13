@@ -55,15 +55,15 @@ const mergeOptions = (target: Record<string, any>, source: Record<string, any> |
 
 export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: PrepareInput) {
   const isOpenaiOauth = input.provider.id === "openai" && input.auth?.type === "oauth"
-  const system = [
-    [
-      ...(input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model)),
-      ...input.system,
-      ...(input.user.system ? [input.user.system] : []),
-    ]
-      .filter((x) => x)
-      .join("\n"),
-  ]
+  // Keep the static base system prompt in system[0] and dynamic context (env/date/memory/instructions)
+  // in system[1] so memory updates or date rollovers preserve prefix KV-cache hits on system[0].
+  const baseSystem = (input.agent.prompt ? [input.agent.prompt] : SystemPrompt.provider(input.model))
+    .filter((x) => x)
+    .join("\n")
+  const dynamicSystem = [...input.system, ...(input.user.system ? [input.user.system] : [])]
+    .filter((x) => x)
+    .join("\n")
+  const system = dynamicSystem ? [baseSystem, dynamicSystem].filter(Boolean) : [baseSystem].filter(Boolean)
 
   const header = system[0]
   yield* input.plugin.trigger(

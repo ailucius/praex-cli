@@ -170,6 +170,27 @@ export type MicrocompactPlan = {
   worthwhile: boolean
 }
 
+function hasThinkingSignature(metadata: Record<string, unknown> | undefined): boolean {
+  if (!metadata) return false
+  if (typeof metadata.signature === "string" && metadata.signature.length > 0) return true
+  if (typeof metadata.thoughtSignature === "string" && metadata.thoughtSignature.length > 0) return true
+  if (typeof metadata.redactedData === "string" && metadata.redactedData.length > 0) return true
+  for (const key of ["anthropic", "bedrock", "vertex", "google"]) {
+    const nested = metadata[key]
+    if (nested && typeof nested === "object") {
+      const rec = nested as Record<string, unknown>
+      if (
+        (typeof rec.signature === "string" && rec.signature.length > 0) ||
+        (typeof rec.thoughtSignature === "string" && rec.thoughtSignature.length > 0) ||
+        (typeof rec.redactedData === "string" && rec.redactedData.length > 0)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 // 12 Dec: pre-compaction microcompaction for long-horizon single-turn runs (measured on 201 TB 4.1.0 trials:
 // stale tool outputs + stale interleaved reasoning consumed a median 105K tokens before first compaction, and
 // 100% of compacted trials could free >= 50K tokens without losing the original task prompt or assistant steps).
@@ -188,6 +209,11 @@ export function selectMicrocompact(input: {
   const newestAssistantIdx = input.messages.findLastIndex(
     (msg) => msg.info.role === "assistant" && !msg.info.summary,
   )
+  // Protect signed thinking/reasoning blocks across the entire active user turn
+  // (required by Anthropic/Bedrock/Vertex Extended & Adaptive Thinking APIs).
+  const latestUserIdx = input.messages.findLastIndex(
+    (msg) => msg.info.role === "user" && !msg.parts.some((p) => p.type === "compaction"),
+  )
 
   let total = 0
   let freed = 0
@@ -198,6 +224,7 @@ export function selectMicrocompact(input: {
     const msg = input.messages[msgIndex]!
     if (msg.info.role === "assistant" && msg.info.summary) break loop
     const protectMsg = msgIndex === newestAssistantIdx
+    const inActiveTurn = latestUserIdx >= 0 && msgIndex > latestUserIdx
     for (let partIndex = msg.parts.length - 1; partIndex >= 0; partIndex--) {
       const part = msg.parts[partIndex]!
       if (part.type === "tool") {
@@ -215,7 +242,7 @@ export function selectMicrocompact(input: {
         const est = Token.estimate(part.text)
         if (est <= 0) continue
         total += est
-        if (protectMsg || total <= protectBudget) continue
+        if (protectMsg || (inActiveTurn && hasThinkingSignature(part.metadata)) || total <= protectBudget) continue
         freed += est
         reasoningParts.push(part)
       }

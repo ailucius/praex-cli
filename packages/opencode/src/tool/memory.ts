@@ -17,9 +17,13 @@ export const Parameters = Schema.Struct({
   slug: Schema.optional(Schema.String).annotate({
     description: "The memory's file slug — required for forget, optional for recall (omit to list all)",
   }),
+  overwrite: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Must be true to update an existing memory with the same slug; omit or leave false when creating a new memory",
+  }),
 })
 
-type Metadata = { action: string; slug?: string }
+type Metadata = { action: string; slug?: string; title?: string; overwritten?: boolean }
 
 function slugify(s: string): string {
   return (
@@ -31,10 +35,20 @@ function slugify(s: string): string {
   )
 }
 
+function safeSlug(s: string): string {
+  return slugify(s.replace(/\.md$/i, ""))
+}
+
+function isForgotten(raw: string | undefined): boolean {
+  if (!raw) return true
+  return raw.trim().endsWith("(forgotten)")
+}
+
 const DESCRIPTION = [
   "Your persistent memory across sessions — this is how you remember the user between conversations.",
-  'action="remember": save a durable fact about the user (a preference, an ongoing project or goal, a',
-  "correction, or a useful reference). Do this PROACTIVELY the moment you learn one, without being asked.",
+  'action="remember": save a durable fact explicitly stated by the user (a preference, an ongoing project or goal, a',
+  "correction, or a useful reference). Only save facts the user actually told you or asked you to remember; never guess",
+  "or overwrite an existing memory unless updating it with overwrite=true.",
   'action="recall": read your memories (omit slug to list the index, or pass a slug for one memory).',
   'action="forget": remove a memory by slug when it becomes wrong or the user asks you to forget it.',
   "Never store secrets, credentials, or one-off task details. One fact per remember call.",
@@ -48,7 +62,7 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
     return {
       description: DESCRIPTION,
       parameters: Parameters,
-      execute: (params: Schema.Schema.Type<typeof Parameters>, _ctx: Tool.Context<Metadata>) =>
+      execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Metadata>) =>
         Effect.gen(function* () {
           if (params.action === "remember") {
             const title = params.title?.trim()
@@ -60,9 +74,38 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
                 metadata: { action: "remember" },
               }
             }
-            const slug = slugify(params.slug ?? title)
+            const slug = safeSlug(params.slug ?? title)
+            const targetPath = Memory.fileFor(slug)
+            const existing = yield* fs.readFileStringSafe(targetPath)
+            const hasExisting = !isForgotten(existing)
+
+            if (hasExisting && !params.overwrite) {
+              return {
+                title: `Memory exists: ${title}`,
+                output: [
+                  `Refused to overwrite existing memory "${slug}.md" without overwrite=true.`,
+                  `Existing content:\n${existing!.trim()}`,
+                  `Choose a distinct title/slug for a new fact, or call remember with overwrite=true only if the user asked to replace this memory.`,
+                ].join("\n\n"),
+                metadata: { action: "remember", slug, title },
+              }
+            }
+
+            yield* ctx.ask({
+              permission: "memory",
+              patterns: [hasExisting ? `overwrite:${slug}` : `remember:${slug}`],
+              always: hasExisting ? [`overwrite:${slug}`] : ["remember:*"],
+              metadata: {
+                action: hasExisting ? "overwrite" : "remember",
+                slug,
+                title,
+                content,
+                ...(hasExisting && existing ? { existing } : {}),
+              },
+            })
+
             const body = `---\nname: ${slug}\ntitle: ${title}\n---\n\n${content}\n`
-            yield* fs.writeWithDirs(Memory.fileFor(slug), body)
+            yield* fs.writeWithDirs(targetPath, body)
 
             // Add a pointer to the index (idempotent on slug).
             const index = (yield* fs.readFileStringSafe(Memory.indexPath)) ?? "# Memory\n"
@@ -73,15 +116,15 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
             yield* fs.writeWithDirs(Memory.indexPath, next)
 
             return {
-              title: `Remembered: ${title}`,
-              output: `Saved memory "${title}" → ${slug}.md`,
-              metadata: { action: "remember", slug },
+              title: hasExisting ? `Updated memory: ${title}` : `Remembered: ${title}`,
+              output: `${hasExisting ? "Updated" : "Saved"} memory "${title}" → ${slug}.md`,
+              metadata: { action: "remember", slug, title, overwritten: hasExisting },
             }
           }
 
           if (params.action === "recall") {
             if (params.slug) {
-              const slug = params.slug.replace(/\.md$/, "")
+              const slug = safeSlug(params.slug)
               const c = yield* fs.readFileStringSafe(Memory.fileFor(slug))
               return {
                 title: `recall ${slug}`,
@@ -98,10 +141,17 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
           }
 
           // forget — no hard delete via FSUtil; drop the index pointer and tombstone the file.
-          const slug = (params.slug ?? "").replace(/\.md$/, "")
-          if (!slug) {
+          const rawSlug = (params.slug ?? "").trim()
+          if (!rawSlug) {
             return { title: "memory", output: 'forget needs a "slug".', metadata: { action: "forget" } }
           }
+          const slug = safeSlug(rawSlug)
+          yield* ctx.ask({
+            permission: "memory",
+            patterns: [`forget:${slug}`],
+            always: ["forget:*"],
+            metadata: { action: "forget", slug },
+          })
           const index = (yield* fs.readFileStringSafe(Memory.indexPath)) ?? ""
           const pruned = index
             .split("\n")

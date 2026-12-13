@@ -56,9 +56,10 @@ export const layer = Layer.effect(
     const decode = Schema.decodeUnknownOption(Info)
 
     const all = Effect.fn("Auth.all")(function* () {
-      if (process.env.OPENCODE_AUTH_CONTENT) {
+      const envAuth = process.env.PRAEX_AUTH_CONTENT ?? process.env.OPENCODE_AUTH_CONTENT
+      if (envAuth) {
         try {
-          return JSON.parse(process.env.OPENCODE_AUTH_CONTENT)
+          return JSON.parse(envAuth)
         } catch (err) {}
       }
 

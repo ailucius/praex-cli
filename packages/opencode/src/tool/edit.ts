@@ -232,25 +232,40 @@ export type Replacer = (content: string, find: string) => Generator<string, void
 const SINGLE_CANDIDATE_SIMILARITY_THRESHOLD = 0.65
 const MULTIPLE_CANDIDATES_SIMILARITY_THRESHOLD = 0.65
 
+const MAX_LEVENSHTEIN_LEN = 2000
+
 /**
- * Levenshtein distance algorithm implementation
+ * Levenshtein distance algorithm implementation (O(min(n, m)) memory, capped for huge minified lines).
  */
 function levenshtein(a: string, b: string): number {
-  // Handle empty strings
   if (a === "" || b === "") {
     return Math.max(a.length, b.length)
   }
-  const matrix = Array.from({ length: a.length + 1 }, (_, i) =>
-    Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
-  )
-
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      matrix[i][j] = Math.min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j - 1] + cost)
-    }
+  if (a === b) return 0
+  if (a.length > MAX_LEVENSHTEIN_LEN || b.length > MAX_LEVENSHTEIN_LEN) {
+    return Math.max(a.length, b.length)
   }
-  return matrix[a.length][b.length]
+  const short = a.length <= b.length ? a : b
+  const long = a.length <= b.length ? b : a
+  let prev = new Uint32Array(short.length + 1)
+  let curr = new Uint32Array(short.length + 1)
+  for (let j = 0; j <= short.length; j++) prev[j] = j
+
+  for (let i = 1; i <= long.length; i++) {
+    curr[0] = i
+    const li = long.charCodeAt(i - 1)
+    for (let j = 1; j <= short.length; j++) {
+      const cost = li === short.charCodeAt(j - 1) ? 0 : 1
+      const del = prev[j]! + 1
+      const ins = curr[j - 1]! + 1
+      const sub = prev[j - 1]! + cost
+      curr[j] = del < ins ? (del < sub ? del : sub) : ins < sub ? ins : sub
+    }
+    const tmp = prev
+    prev = curr
+    curr = tmp
+  }
+  return prev[short.length]!
 }
 
 export const SimpleReplacer: Replacer = function* (_content, find) {
@@ -724,7 +739,7 @@ export function replace(content: string, oldString: string, newString: string, r
         )
       }
       if (replaceAll) {
-        return content.replaceAll(search, newString)
+        return content.replaceAll(search, () => newString)
       }
       const lastIndex = content.lastIndexOf(search)
       if (index !== lastIndex) continue

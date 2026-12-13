@@ -368,12 +368,12 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"])
       if (!common.ok || !expected.ok || !gitDir.ok || fs.realpathSync(common.out) !== fs.realpathSync(expected.out))
         throw new Fail(`Working copy at ${wt} does not match the scheduled repository. Inspect it before reuse.`)
+      if (!fs.lstatSync(wt).isDirectory() || fs.realpathSync(common.out) === fs.realpathSync(gitDir.out))
+        throw new Fail(`Expected a linked working copy of the scheduled repository at ${wt}. Check this folder before reuse.`)
       // 12 Dec: a git killed by an earlier run's timeout leaves index.lock behind. The schedule lock is held, so no run of
       // ours uses this copy, and removing the lock file touches no edits: the status check below still stops the run
       // (and keeps the work) if anything is pending.
       fs.rmSync(path.join(gitDir.out, "index.lock"), { force: true })
-      if (!fs.lstatSync(wt).isDirectory() || fs.realpathSync(common.out) === fs.realpathSync(gitDir.out))
-        throw new Fail(`Expected a linked working copy of the scheduled repository at ${wt}. Check this folder before reuse.`)
       const status = git(wt, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
       if (!status.ok || status.out)
         throw new Fail(`Working copy preserved at ${wt}. ${status.ok ? "Save the pending changes before retrying." : firstLine(status.err)}`)
