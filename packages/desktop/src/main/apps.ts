@@ -12,8 +12,41 @@ const exists = (path: string) =>
 
 export function checkAppExists(appName: string) {
   if (process.platform === "win32") return true
-  if (process.platform === "linux") return true
+  if (process.platform === "linux") return checkLinuxApp(appName)
   return checkMacosApp(appName)
+}
+
+type LinuxProbe = {
+  which: (cmd: string) => Promise<boolean>
+  exists: (path: string) => Promise<boolean>
+  home?: string
+}
+
+const defaultLinuxProbe: LinuxProbe = {
+  which: (cmd) =>
+    execFilePromise("which", [cmd])
+      .then(() => true)
+      .catch(() => false),
+  exists,
+  home: process.env.HOME,
+}
+
+export async function checkLinuxApp(appName: string, probe: LinuxProbe = defaultLinuxProbe): Promise<boolean> {
+  if (!appName || appName.includes("/") || appName.includes("\\") || appName.includes("..")) return false
+  if (await probe.which(appName)) return true
+
+  const locations = [
+    `/usr/bin/${appName}`,
+    `/usr/local/bin/${appName}`,
+    `/snap/bin/${appName}`,
+    `/var/lib/flatpak/exports/bin/${appName}`,
+  ]
+  if (probe.home) locations.push(join(probe.home, ".local/bin", appName))
+
+  for (const location of locations) {
+    if (await probe.exists(location)) return true
+  }
+  return false
 }
 
 export function resolveAppPath(appName: string) {

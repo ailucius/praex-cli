@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
 import { getDirectory, getFilename } from "@opencode-ai/core/util/path"
 import { Accordion } from "@opencode-ai/ui/accordion"
 import { Button } from "@opencode-ai/ui/button"
+import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { DiffChanges } from "@opencode-ai/ui/diff-changes"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { FileIcon } from "@opencode-ai/ui/file-icon"
@@ -15,6 +16,11 @@ import { StickyAccordionHeader } from "@opencode-ai/ui/sticky-accordion-header"
 import { useLanguage } from "@/context/language"
 import { guardReason } from "@/context/permission-auto-respond"
 import { permissionDiffs, type PermissionDiffEntry } from "./session-permission-diff"
+import {
+  isEditablePermissionTarget,
+  resolvePermissionKey,
+  type PermissionDecision,
+} from "./session-permission-keys"
 
 function PermissionDiff(props: { entry: PermissionDiffEntry }) {
   const language = useLanguage()
@@ -89,11 +95,16 @@ function PermissionDiff(props: { entry: PermissionDiffEntry }) {
 export function SessionPermissionDock(props: {
   request: PermissionRequest
   responding: boolean
-  onDecide: (response: "once" | "always" | "reject") => void
+  onDecide: (response: PermissionDecision, message?: string) => void
 }) {
   const language = useLanguage()
+  const dialog = useDialog()
+  const noteId = createUniqueId()
   const diffs = createMemo(() => permissionDiffs(props.request))
+  const guarded = createMemo(() => Boolean(guardReason(props.request)))
+  const canAlways = createMemo(() => !guarded() && props.request.always.length > 0)
   const [expanded, setExpanded] = createSignal<{ id: string; files: string[] }>()
+  const [note, setNote] = createSignal("")
   // Every file starts open: the change is what the user is being asked to approve.
   const open = () => {
     const value = expanded()
@@ -109,19 +120,36 @@ export function SessionPermissionDock(props: {
     return language.t("permission.prompt.title.other", { tool: props.request.permission })
   }
 
+  const decide = (response: PermissionDecision) => {
+    if (props.responding) return
+    const feedback = response === "reject" ? note().trim() || undefined : undefined
+    props.onDecide(response, feedback)
+  }
+
   const keys = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.key !== "Escape") return
+    if (event.defaultPrevented || dialog.active) return
+    if (isEditablePermissionTarget(event.target)) return
+    const decision = resolvePermissionKey({
+      key: event.key,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      altKey: event.altKey,
+      isComposing: event.isComposing,
+      repeat: event.repeat,
+      guarded: guarded(),
+      canAlways: canAlways(),
+    })
+    if (!decision) return
     event.preventDefault()
     event.stopPropagation()
-    if (props.responding) return
-    props.onDecide("reject")
+    decide(decision)
   }
 
   let root: HTMLDivElement | undefined
   onMount(() => {
-    if (!root) return
-    // Listen on the prompt itself: the session view handles keys further up before delegated handlers run.
-    makeEventListener(root, "keydown", keys)
+    // Listen at document level while the permission dock is active so single-key shortcuts work
+    // even after scrolling the transcript, while editable inputs and modal dialogs stay protected.
+    makeEventListener(document, "keydown", keys)
   })
 
   // Re-focus whenever the active permission request changes (not only on mount) so a queued
@@ -130,7 +158,8 @@ export function SessionPermissionDock(props: {
     on(
       () => props.request.id,
       () => {
-        const first = guardReason(props.request) ? "permission-deny" : "permission-allow-once"
+        setNote("")
+        const first = guarded() ? "permission-deny" : "permission-allow-once"
         requestAnimationFrame(() => {
           root?.querySelector<HTMLButtonElement>(`[data-action="${first}"]`)?.focus({ preventScroll: true })
         })
@@ -144,7 +173,7 @@ export function SessionPermissionDock(props: {
       ref={(el) => (root = el)}
       header={
         <div data-slot="permission-heading" role="heading" aria-level="2">
-          <Show when={guardReason(props.request)}>
+          <Show when={guarded()}>
             <span data-slot="permission-icon">
               <Icon name="warning" size="normal" />
             </span>
@@ -155,41 +184,53 @@ export function SessionPermissionDock(props: {
       footer={
         <>
           <div data-slot="permission-footer-hint" aria-hidden="true">
-            {language.t(guardReason(props.request) ? "permission.prompt.keys.guard" : "permission.prompt.keys")}
+            {language.t(guarded() ? "permission.prompt.keys.guard" : "permission.prompt.keys")}
           </div>
           <div data-slot="permission-footer-actions">
             <Button
               variant="ghost"
               size="normal"
               data-action="permission-deny"
-              aria-keyshortcuts="Escape"
-              onClick={() => props.onDecide("reject")}
+              aria-keyshortcuts="Escape 3 n"
+              onClick={() => decide("reject")}
               disabled={props.responding}
             >
-              {language.t("ui.permission.deny")}
+              <span>{language.t("ui.permission.deny")}</span>
+              <kbd data-slot="permission-key" aria-hidden="true">
+                3
+              </kbd>
             </Button>
             {/* an "always" never covers what the guard flagged, so it is not offered there; nor when it would save
                 nothing (5 Dec: a web fetch of an unusual URL) */}
-            <Show when={!guardReason(props.request) && props.request.always.length > 0}>
+            <Show when={canAlways()}>
               <Button
                 variant="secondary"
                 size="normal"
                 data-action="permission-allow-always"
-                onClick={() => props.onDecide("always")}
+                aria-keyshortcuts="2 a"
+                onClick={() => decide("always")}
                 disabled={props.responding}
               >
-                {language.t("ui.permission.allowAlways")}
+                <span>{language.t("ui.permission.allowAlways")}</span>
+                <kbd data-slot="permission-key" aria-hidden="true">
+                  2
+                </kbd>
               </Button>
             </Show>
             <Button
               variant="primary"
               size="normal"
               data-action="permission-allow-once"
-              aria-keyshortcuts="Enter"
-              onClick={() => props.onDecide("once")}
+              aria-keyshortcuts={guarded() ? "Enter" : "Enter 1 y"}
+              onClick={() => decide("once")}
               disabled={props.responding}
             >
-              {language.t("ui.permission.allowOnce")}
+              <span>{language.t("ui.permission.allowOnce")}</span>
+              <Show when={!guarded()}>
+                <kbd data-slot="permission-key" aria-hidden="true">
+                  1
+                </kbd>
+              </Show>
             </Button>
           </div>
         </>
@@ -232,6 +273,38 @@ export function SessionPermissionDock(props: {
           </Accordion>
         </div>
       </Show>
+
+      <div data-slot="permission-note">
+        <label for={noteId} class="sr-only">
+          {language.t("permission.prompt.note.label")}
+        </label>
+        <input
+          id={noteId}
+          type="text"
+          autocomplete="off"
+          data-slot="permission-note-input"
+          placeholder={language.t("permission.prompt.note.placeholder")}
+          value={note()}
+          disabled={props.responding}
+          onInput={(event) => setNote(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.isComposing) return
+            if (event.key === "Escape") {
+              event.preventDefault()
+              event.stopPropagation()
+              setNote("")
+              event.currentTarget.blur()
+              root?.querySelector<HTMLButtonElement>('[data-action="permission-deny"]')?.focus({ preventScroll: true })
+              return
+            }
+            if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              event.preventDefault()
+              event.stopPropagation()
+              if (note().trim()) decide("reject")
+            }
+          }}
+        />
+      </div>
     </DockPrompt>
   )
 }

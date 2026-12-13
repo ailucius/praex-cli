@@ -1140,7 +1140,7 @@ export function MessageTimeline(props: {
         data-timeline-row={input.row()._tag}
         classList={{
           "min-w-0 w-full max-w-full": true,
-          "md:max-w-200 2xl:max-w-[1000px]": props.centered,
+          "md:max-w-[780px]": props.centered,
           "md:mx-auto": props.centered,
           "pt-6": previousUserMessage(),
           "pt-3": previousAssistantPart() || input.row()._tag === "RunReceipt",
@@ -1522,7 +1522,7 @@ export function MessageTimeline(props: {
               "pb-4": true,
               // 10-22: md:pl-5 lines the title up with the messages (px-5); it sat 4px to the left
               "pl-2 pr-3 md:pl-5 md:pr-4": true,
-              "md:max-w-200 md:mx-auto 2xl:max-w-[1000px]": props.centered,
+              "md:max-w-[780px] md:mx-auto": props.centered,
             }}
           >
             <Show when={workingStatus() !== "hidden" && settings.general.showSessionProgressBar()}>

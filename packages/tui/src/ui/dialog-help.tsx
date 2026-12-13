@@ -7,17 +7,21 @@ import { useBindings, useCommandShortcut, useCommandSlashes } from "../keymap"
 
 // Everything here is read from the live keymap and command registry, so the reference can
 // only describe keys and slash commands that exist in this build.
-const KEYS: { command: string; label: string; fallback?: string }[] = [
+const KEYS: { command?: string; key?: string; label: string; fallback?: string }[] = [
+  { key: "?", label: "Show this help (empty prompt)" },
   { command: "command.palette.show", label: "Open command palette" },
   { command: "model.list", label: "Switch model", fallback: "alt+p" },
+  { command: "variant.cycle", label: "Cycle model effort", fallback: "ctrl+t" },
   { command: "agent.cycle", label: "Switch agent (Build / Plan)" },
   { command: "permission.mode.cycle", label: "Cycle mode (manual / auto / plan)" },
+  { command: "session.toggle.activity", label: "Expand activity and full diffs", fallback: "ctrl+o" },
+  { command: "prompt.stash", label: "Stash or restore prompt", fallback: "ctrl+s" },
+  { command: "prompt.editor", label: "Write prompt in $EDITOR", fallback: "ctrl+g" },
+  { key: "tab", label: "Amend permission (in approval prompt)" },
   { command: "session.new", label: "Start a new session" },
   { command: "session.list", label: "Browse sessions" },
   { command: "input.newline", label: "Insert a newline", fallback: "shift+enter" },
   { command: "session.interrupt", label: "Stop the current turn", fallback: "esc" },
-  { command: "prompt.editor", label: "Write prompt in $EDITOR", fallback: "ctrl+g" },
-  { command: "help.show", label: "Show this help" },
 ]
 
 const TABS = ["General", "Commands", "Config"] as const
@@ -44,7 +48,10 @@ export function DialogHelp() {
   const { theme } = useTheme()
   const dimensions = useTerminalDimensions()
   const slashes = useCommandSlashes()
-  const shortcuts = KEYS.map((item) => ({ ...item, shortcut: useCommandShortcut(item.command) }))
+  const shortcuts = KEYS.map((item) => ({
+    ...item,
+    shortcut: item.command ? useCommandShortcut(item.command) : () => item.key ?? "",
+  }))
   const [tab, setTab] = createSignal<Tab>("General")
 
   onMount(() => dialog.setSize("large"))
@@ -104,6 +111,7 @@ export function DialogHelp() {
       { key: "left", desc: "Previous help tab", group: "Dialog", cmd: () => stepTab(-1) },
       { key: "right", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
       { key: "tab", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
+      { key: "?", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
       { key: "return", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
       { key: "escape", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
     ],
@@ -158,7 +166,8 @@ export function DialogHelp() {
               <box paddingLeft={2}>
                 <text fg={theme.textMuted} wrapMode="word">
                   Manual is the default: edits, commands and memory writes ask first (press 1 Allow once, 2 Allow
-                  session/project, or 3 Reject). Auto mode runs tools without asking. Switch with shift+tab or /mode.
+                  session/project, 3 Reject, or tab to amend). Auto mode runs tools without asking. Switch with
+                  shift+tab or /mode.
                 </text>
               </box>
             </box>

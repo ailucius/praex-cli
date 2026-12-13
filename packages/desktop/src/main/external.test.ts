@@ -54,6 +54,26 @@ describe("open-path", () => {
       cmd: "zed",
       args: ["/home/me/proj"],
     })
+    expect(await planOpenPath("/home/me/proj", "antigravity", "linux", where)).toEqual({
+      kind: "exec",
+      cmd: "antigravity",
+      args: ["/home/me/proj"],
+    })
+    expect(await planOpenPath("/home/me/proj", "ghostty", "linux", where)).toEqual({
+      kind: "exec",
+      cmd: "ghostty",
+      args: ["--working-directory=/home/me/proj"],
+    })
+    expect(await planOpenPath("/home/me/proj", "gnome-terminal", "linux", where)).toEqual({
+      kind: "exec",
+      cmd: "gnome-terminal",
+      args: ["--working-directory", "/home/me/proj"],
+    })
+    expect(await planOpenPath("/home/me/proj", "konsole", "linux", where)).toEqual({
+      kind: "exec",
+      cmd: "konsole",
+      args: ["--workdir", "/home/me/proj"],
+    })
     // Windows: resolved in the main process, not taken from the renderer
     expect(await planOpenPath("C:\\proj", "code", "win32", where)).toEqual({
       kind: "exec",
@@ -62,6 +82,7 @@ describe("open-path", () => {
     })
     // allowlisted but not installed: default opener, as the renderer did before
     expect(await planOpenPath("C:\\proj", "cursor", "win32", where)).toEqual({ kind: "default" })
+    expect(await planOpenPath("C:\\proj", "antigravity", "win32", where)).toEqual({ kind: "default" })
   })
 
   test("any other app is refused", async () => {
@@ -86,8 +107,18 @@ describe("open-path", () => {
   })
 
   test("the allowlist matches what the session header offers", () => {
-    expect(OPEN_WITH_APPS.linux).toEqual(["code", "cursor", "zed", "Sublime Text"])
-    expect(OPEN_WITH_APPS.win32).toContain("powershell")
+    expect(OPEN_WITH_APPS.linux).toEqual([
+      "code",
+      "cursor",
+      "zed",
+      "antigravity",
+      "ghostty",
+      "gnome-terminal",
+      "konsole",
+      "Sublime Text",
+    ])
+    expect(OPEN_WITH_APPS.win32).toEqual(["code", "cursor", "zed", "antigravity", "powershell", "Sublime Text"])
     expect(OPEN_WITH_APPS.darwin).toContain("Visual Studio Code")
+    expect(OPEN_WITH_APPS.darwin).toContain("Antigravity")
   })
 })

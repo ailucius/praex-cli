@@ -45,6 +45,7 @@ import { Locale } from "../../util/locale"
 import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util/status-line"
 import { queuedMessageIDs } from "../../util/queue"
 import { groupActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
+import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
 import { runReceipt } from "../../util/receipt"
 import { toolDenied, toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
@@ -2170,7 +2171,7 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
 
   return (
     <>
-      <Show when={head()}>{(line) => <ActivityLine group={line()} />}</Show>
+      <Show when={head()}>{(line) => <ActivityLine group={line()} part={props.part} />}</Show>
       <Show when={!shouldHide() && !folded()}>
         <Switch>
           <Match when={display() === "bash"}>
@@ -2239,18 +2240,56 @@ const ACTIVITY_ICON: Record<ActivityGroup["kind"], string> = {
 // "→ Explored 2 files (calc.py, test_calc.py)": a group of finished calls on one line. A click
 // opens this group's rows, the key opens every group. A failed call is named in the line and
 // its "Failed: …" line stays under it while the group is folded.
-function ActivityLine(props: { group: ActivityGroup }) {
+function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
   const ctx = use()
   const { theme } = useTheme()
   const renderer = useRenderer()
   const shortcut = useCommandShortcut("session.toggle.activity")
   const open = createMemo(() => ctx.groupOpen(props.group.id))
-  // The key is named once, on the last line.
+
+  // Compact inline diff preview directly beneath a finished single-file edit/apply_patch row
+  // while folded, so edits stay verifiable in the transcript after approval.
+  const diffPreview = createMemo(() => {
+    if (open()) return undefined
+    if (props.group.kind !== "edit") return undefined
+    if (props.group.items.length !== 1 || props.group.more > 0 || props.group.failures.length > 0) return undefined
+
+    let memberParts: ToolPart[]
+    if (props.group.members.length === 1) {
+      memberParts = [props.part]
+    } else {
+      const ids = new Set(props.group.members)
+      const byId = new Map<string, ToolPart>()
+      for (const message of ctx.sync.data.message[ctx.sessionID] ?? []) {
+        for (const p of ctx.sync.data.part[message.id] ?? []) {
+          if (p.type === "tool" && ids.has(p.id)) byId.set(p.id, p)
+        }
+      }
+      memberParts = props.group.members.flatMap((id) => {
+        const hit = byId.get(id)
+        return hit ? [hit] : []
+      })
+    }
+
+    if (memberParts.length === 0) return undefined
+    const diffs: string[] = []
+    for (const part of memberParts) {
+      const diff = extractToolDiff(part)
+      if (!diff) return undefined
+      diffs.push(diff)
+    }
+    return compactDiffPreview(diffs, 8)
+  })
+
+  // The key is named once, on the last line (unless the truncated diff preview already names it).
   const hint = createMemo(() => {
     if (!shortcut() || ctx.activity().last !== props.group.id) return ""
+    if (diffPreview()?.truncated) return ""
     return ` · ${shortcut()} to ${open() ? "fold" : "expand"}`
   })
   const separator = createMemo(() => (props.group.kind === "run" || props.group.kind === "websearch" ? " · " : ", "))
+  const maxPreviewChars = createMemo(() => Math.max(24, ctx.width - 10))
+
   return (
     <>
       <InlineToolRow
@@ -2276,8 +2315,58 @@ function ActivityLine(props: { group: ActivityGroup }) {
             </>
           )}
         </Index>
-        {props.group.more ? ` and ${props.group.more} more` : ""}){hint()}
+        {props.group.more ? ` and ${props.group.more} more` : ""})
+        <Show when={diffPreview()}>
+          {(preview) => (
+            <>
+              {" "}
+              <Show when={preview().added > 0}>
+                <span style={{ fg: theme.diffAdded }}>+{preview().added}</span>
+              </Show>
+              <Show when={preview().added > 0 && preview().removed > 0}>{" "}</Show>
+              <Show when={preview().removed > 0}>
+                <span style={{ fg: theme.diffRemoved }}>-{preview().removed}</span>
+              </Show>
+            </>
+          )}
+        </Show>
+        {hint()}
       </InlineToolRow>
+      <Show when={diffPreview()}>
+        {(preview) => (
+          <box
+            id={`tool-inline-group-diff-${props.group.id}`}
+            marginLeft={3}
+            border={["left"]}
+            customBorderChars={HairlineGutter}
+            borderColor={theme.borderSubtle}
+            paddingLeft={1}
+            flexDirection="column"
+            onMouseUp={() => {
+              if (renderer.getSelection()?.getSelectedText()) return
+              ctx.toggleGroup(props.group.id)
+            }}
+          >
+            <For each={preview().lines}>
+              {(line) => (
+                <text
+                  fg={line.kind === "add" ? theme.diffAdded : theme.diffRemoved}
+                  wrapMode="none"
+                >
+                  {line.kind === "add" ? "+ " : "- "}
+                  {Locale.truncate(line.text, maxPreviewChars())}
+                </text>
+              )}
+            </For>
+            <Show when={preview().truncated > 0}>
+              <text fg={theme.textMuted} wrapMode="none">
+                ... {preview().truncated} more {preview().truncated === 1 ? "line" : "lines"} ·{" "}
+                {shortcut() || "ctrl+o"} for full diff
+              </text>
+            </Show>
+          </box>
+        )}
+      </Show>
       <Show when={!open() && props.group.failures.length > 0}>
         <box id={`tool-inline-group-failures-${props.group.id}`} paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
           <Index each={props.group.failures}>{(line) => <text fg={theme.error}>{line()}</text>}</Index>

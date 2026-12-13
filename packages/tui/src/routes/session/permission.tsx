@@ -143,6 +143,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
   const sync = useSync()
   const [store, setStore] = createStore({
     stage: "permission" as PermissionStage,
+    amend: false,
   })
   const pathFormatter = usePathFormatter()
 
@@ -223,10 +224,15 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
       </Match>
       <Match when={store.stage === "reject"}>
         <RejectPrompt
+          amend={store.amend}
           hint={
-            session()?.parentID
-              ? undefined
-              : "Say what to do instead and Praex carries on. Leave it empty to stop the turn."
+            store.amend
+              ? session()?.parentID
+                ? "Send guidance to adjust this step."
+                : "Praex will adjust and carry on. Leave it empty to stop the turn."
+              : session()?.parentID
+                ? "Tell Praex what to do instead"
+                : "Tell Praex what to do instead and Praex carries on. Leave it empty to stop the turn."
           }
           onConfirm={(message) => {
             void sdk.client.permission.reply({
@@ -238,7 +244,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             })
           }}
           onCancel={() => {
-            setStore("stage", "permission")
+            setStore({ stage: "permission", amend: false })
           }}
         />
       </Match>
@@ -515,14 +521,17 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               }
               escapeKey="reject"
               fullscreen
+              onAmend={() => {
+                setStore({ stage: "reject", amend: true })
+              }}
               onSelect={(option) => {
                 if (option === "always") {
-                  setStore("stage", "always")
+                  setStore({ stage: "always", amend: false })
                   return
                 }
                 if (option === "reject") {
                   // Reject opens the note: with a note the model carries on with it, without one the turn stops
-                  setStore("stage", "reject")
+                  setStore({ stage: "reject", amend: false })
                   return
                 }
                 void sdk.client.permission.reply({
@@ -542,7 +551,12 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
   )
 }
 
-function RejectPrompt(props: { hint?: string; onConfirm: (message: string) => void; onCancel: () => void }) {
+function RejectPrompt(props: {
+  amend?: boolean
+  hint?: string
+  onConfirm: (message: string) => void
+  onCancel: () => void
+}) {
   let input: TextareaRenderable
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
@@ -550,6 +564,7 @@ function RejectPrompt(props: { hint?: string; onConfirm: (message: string) => vo
   const narrow = createMemo(() => dimensions().width < 80)
   useBindings(() => ({
     mode: OPENCODE_BASE_MODE,
+    priority: 10,
     commands: [
       {
         name: "app.exit",
@@ -576,16 +591,16 @@ function RejectPrompt(props: { hint?: string; onConfirm: (message: string) => vo
     <box
       backgroundColor={theme.backgroundPanel}
       border={["left"]}
-      borderColor={theme.error}
+      borderColor={props.amend ? theme.warning : theme.error}
       customBorderChars={SplitBorder.customBorderChars}
     >
       <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1}>
         <box flexDirection="row" gap={1} paddingLeft={1}>
-          <text fg={theme.error}>{"△"}</text>
-          <text fg={theme.text}>Reject permission</text>
+          <text fg={props.amend ? theme.warning : theme.error}>{"△"}</text>
+          <text fg={theme.text}>{props.amend ? "Tell Praex what to do instead" : "Reject permission"}</text>
         </box>
         <box paddingLeft={1}>
-          <text fg={theme.textMuted}>{props.hint ?? "Tell Praex what to do differently"}</text>
+          <text fg={theme.textMuted}>{props.hint ?? "Tell Praex what to do instead"}</text>
         </box>
       </box>
       <box
@@ -630,6 +645,7 @@ function Prompt<const T extends Record<string, string>>(props: {
   options: T
   escapeKey?: keyof T
   fullscreen?: boolean
+  onAmend?: () => void
   onSelect: (option: keyof T) => void
 }) {
   const { theme } = useTheme()
@@ -645,6 +661,7 @@ function Prompt<const T extends Record<string, string>>(props: {
 
   useBindings(() => ({
     mode: OPENCODE_BASE_MODE,
+    priority: 10,
     commands: [
       {
         name: "app.exit",
@@ -735,6 +752,16 @@ function Prompt<const T extends Record<string, string>>(props: {
         : keys.includes("cancel" as keyof T)
           ? [{ key: "n", desc: "Cancel", group: "Permission", cmd: () => props.onSelect("cancel" as keyof T) }]
           : []),
+      ...(props.onAmend
+        ? [
+            {
+              key: "tab",
+              desc: "Amend permission",
+              group: "Permission",
+              cmd: () => props.onAmend!(),
+            },
+          ]
+        : []),
       ...(props.escapeKey
         ? [
             {
@@ -824,12 +851,22 @@ function Prompt<const T extends Record<string, string>>(props: {
               {fullscreenHint()} <span style={{ fg: theme.textMuted }}>{hint()}</span>
             </text>
           </Show>
+          <Show when={props.onAmend}>
+            <text fg={theme.text}>
+              tab <span style={{ fg: theme.textMuted }}>amend</span>
+            </text>
+          </Show>
           <text fg={theme.text}>
             1-{keys.length} <span style={{ fg: theme.textMuted }}>pick</span>
           </text>
           <text fg={theme.text}>
             enter <span style={{ fg: theme.textMuted }}>confirm</span>
           </text>
+          <Show when={props.escapeKey}>
+            <text fg={theme.text}>
+              esc <span style={{ fg: theme.textMuted }}>{props.escapeKey === "cancel" ? "back" : "reject"}</span>
+            </text>
+          </Show>
         </box>
       </box>
     </box>

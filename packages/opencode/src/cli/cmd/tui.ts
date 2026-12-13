@@ -73,7 +73,7 @@ export const TuiThreadCommand = cmd({
   command: "$0 [project]",
   describe: "start Praex in the terminal",
   builder: (yargs) =>
-    withNetworkOptions(yargs)
+    withNetworkOptions(yargs, { hidden: true })
       .positional("project", {
         type: "string",
         describe: "path to start praex in",

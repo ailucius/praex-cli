@@ -202,3 +202,10 @@ test("session_interrupt defaults to single escape and slash aliases resolve with
     app.renderer.destroy()
   }
 })
+
+test("ctrl+g belongs exclusively to editor_open and ctrl+s defaults to prompt_stash", () => {
+  expect(TuiKeybind.defaultValue("editor_open")).toBe("ctrl+g,<leader>e")
+  expect(TuiKeybind.defaultValue("messages_first")).toBe("home,<leader>home")
+  expect(String(TuiKeybind.defaultValue("messages_first"))).not.toContain("ctrl+g")
+  expect(TuiKeybind.defaultValue("prompt_stash")).toBe("ctrl+s")
+})

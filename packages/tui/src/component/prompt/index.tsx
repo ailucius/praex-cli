@@ -38,7 +38,7 @@ import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
-import { DialogShortcuts } from "../dialog-shortcuts"
+import { DialogHelp } from "../../ui/dialog-help"
 import { type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import type { AssistantMessage, FilePart, UserMessage } from "@opencode-ai/sdk/v2"
@@ -191,6 +191,7 @@ export function Prompt(props: PromptProps) {
   const agentShortcut = useCommandShortcut("agent.cycle")
   const paletteShortcut = useCommandShortcut("command.palette.show")
   const modeShortcut = useCommandShortcut("permission.mode.cycle")
+  const variantShortcut = useCommandShortcut("variant.cycle")
   const interruptShortcut = useCommandShortcut("session.interrupt")
   const historyShortcut = useCommandShortcut("prompt.history.previous")
   const sessionListShortcut = useCommandShortcut("session.list")
@@ -894,21 +895,47 @@ export function Prompt(props: PromptProps) {
   const stashCommands = createMemo(() =>
     [
       {
-        title: "Stash prompt",
+        title: store.prompt.input ? "Stash prompt" : "Restore stashed prompt",
         name: "prompt.stash",
         category: "Prompt",
-        enabled: !!store.prompt.input,
+        enabled: Boolean(store.prompt.input) || stash.list().length > 0,
         run: () => {
-          if (!store.prompt.input) return
-          stash.push({
-            input: store.prompt.input,
-            parts: store.prompt.parts,
-          })
-          input.extmarks.clear()
-          input.clear()
-          setStore("prompt", { input: "", parts: [] })
-          setStore("extmarkToPartIndex", new Map())
-          dialog.clear()
+          if (props.disabled || !input || input.isDestroyed) return
+          const liveText = input.plainText
+          if (liveText !== store.prompt.input) {
+            setStore("prompt", "input", liveText)
+            syncExtmarksWithPromptParts()
+          }
+          if (liveText) {
+            stash.push({
+              input: liveText,
+              parts: store.prompt.parts,
+            })
+            input.extmarks.clear()
+            input.clear()
+            setStore("prompt", { input: "", parts: [] })
+            setStore("extmarkToPartIndex", new Map())
+            dialog.clear()
+            toast.show({
+              variant: "info",
+              message: "Prompt stashed · ctrl+s to restore",
+              duration: 2500,
+            })
+            return
+          }
+          const entry = stash.pop()
+          if (entry) {
+            input.setText(entry.input)
+            setStore("prompt", { input: entry.input, parts: entry.parts })
+            restoreExtmarksFromParts(entry.parts)
+            input.gotoBufferEnd()
+            dialog.clear()
+            toast.show({
+              variant: "info",
+              message: "Prompt restored",
+              duration: 2500,
+            })
+          }
         },
       },
       {
@@ -998,26 +1025,27 @@ export function Prompt(props: PromptProps) {
     }
   })
 
-  // `?` in an empty composer opens the shortcut sheet; with text in it, `?` is typed as usual.
+  // `?` in an empty composer opens /help; with text in it, `?` is typed as usual.
   useBindings(() => {
     return {
       target: inputTarget,
       enabled:
         inputTarget() !== undefined &&
         !props.disabled &&
+        dialog.stack.length === 0 &&
         store.mode === "normal" &&
         !auto()?.visible &&
         store.prompt.input === "",
       bindings: [
         {
           key: "?",
-          desc: "Shortcuts",
+          desc: "Help and shortcuts",
           group: "Prompt",
           // Keys that arrive in one burst (fast typing, a slow connection) reach this binding before
           // `enabled` has seen the text typed just before, so the live text is checked again here.
           cmd: () => {
             if (input && !input.isDestroyed && input.plainText !== "") return input.insertText("?")
-            dialog.replace(() => <DialogShortcuts />)
+            dialog.replace(() => <DialogHelp />)
           },
         },
       ],
@@ -1531,12 +1559,8 @@ export function Prompt(props: PromptProps) {
     return local.agent.color(agent.name)
   })
 
-  const showVariant = createMemo(() => {
-    const variants = local.model.variant.list()
-    if (variants.length === 0) return false
-    const current = local.model.variant.current()
-    return !!current
-  })
+  const showVariant = createMemo(() => local.model.variant.list().length > 0)
+  const variantLabel = createMemo(() => local.model.variant.current() ?? "default")
 
   const agentMetaAlpha = createFadeIn(() => !!local.agent.current(), animationsEnabled)
   const modelMetaAlpha = createFadeIn(() => !!local.agent.current() && store.mode === "normal", animationsEnabled)
@@ -1723,9 +1747,24 @@ export function Prompt(props: PromptProps) {
                           <Show when={showVariant()}>
                             <text fg={fadeColor(theme.textMuted, variantMetaAlpha())}>·</text>
                             <text>
-                              <span style={{ fg: fadeColor(theme.warning, variantMetaAlpha()), bold: true }}>
-                                {local.model.variant.current()}
+                              <span
+                                style={{
+                                  fg: fadeColor(
+                                    local.model.variant.current() ? theme.warning : theme.textMuted,
+                                    variantMetaAlpha(),
+                                  ),
+                                  bold: Boolean(local.model.variant.current()),
+                                }}
+                              >
+                                {variantLabel()}
                               </span>
+                              <Show when={shortKey(variantShortcut())}>
+                                {(key) => (
+                                  <span style={{ fg: fadeColor(theme.textMuted, variantMetaAlpha()) }}>
+                                    {` · ${key()}`}
+                                  </span>
+                                )}
+                              </Show>
                             </text>
                           </Show>
                         </box>

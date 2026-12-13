@@ -35,8 +35,8 @@ export const OPEN_WITH_APPS: Record<string, readonly string[]> = {
     "Android Studio",
     "Sublime Text",
   ],
-  win32: ["code", "cursor", "zed", "powershell", "Sublime Text"],
-  linux: ["code", "cursor", "zed", "Sublime Text"],
+  win32: ["code", "cursor", "zed", "antigravity", "powershell", "Sublime Text"],
+  linux: ["code", "cursor", "zed", "antigravity", "ghostty", "gnome-terminal", "konsole", "Sublime Text"],
 }
 
 export type OpenPlan =
@@ -66,5 +66,8 @@ export async function planOpenPath(
     if (!resolved) return { kind: "default" }
     return { kind: "exec", cmd: resolved, args: [path] }
   }
+  if (app === "ghostty") return { kind: "exec", cmd: app, args: [`--working-directory=${path}`] }
+  if (app === "gnome-terminal") return { kind: "exec", cmd: app, args: ["--working-directory", path] }
+  if (app === "konsole") return { kind: "exec", cmd: app, args: ["--workdir", path] }
   return { kind: "exec", cmd: app, args: [path] }
 }

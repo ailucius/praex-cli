@@ -46,6 +46,7 @@ function normalize(text: string): string {
 const TOP_LEVEL = [
   "acp",
   "mcp",
+  "doctor",
   "attach",
   "run",
   "debug",
@@ -102,6 +103,31 @@ describe("opencode CLI help-text snapshots", () => {
         const topLevel = yield* opencode.spawn(["--help"], { env: SNAPSHOT_ENV })
         expect(topLevel.exitCode).toBe(0)
         expect(topLevel.stderr.endsWith(EOL)).toBe(true)
+        for (const hiddenFlag of [
+          "--port",
+          "--hostname",
+          "--mdns",
+          "--mdns-domain",
+          "--cors",
+          "--print-logs",
+          "--log-level",
+          "--pure",
+          "--trust-workspace",
+        ]) {
+          expect(topLevel.stderr).not.toContain(hiddenFlag)
+        }
+        for (const visibleItem of [
+          "praex doctor",
+          "-m, --model",
+          "-c, --continue",
+          "-s, --session",
+          "--fork",
+          "--prompt",
+          "--agent",
+          "--rc",
+        ]) {
+          expect(topLevel.stderr).toContain(visibleItem)
+        }
 
         const argvs: Array<readonly string[]> = [...TOP_LEVEL.map((c) => [c] as const), ...SUBCOMMANDS]
 

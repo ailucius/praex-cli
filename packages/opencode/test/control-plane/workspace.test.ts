@@ -36,6 +36,7 @@ import { EventV2Bridge } from "@/event-v2-bridge"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 
 const originalEnv = {
+  PRAEX_AUTH_CONTENT: process.env.PRAEX_AUTH_CONTENT,
   OPENCODE_AUTH_CONTENT: process.env.OPENCODE_AUTH_CONTENT,
   OPENCODE_EXPERIMENTAL_WORKSPACES: process.env.OPENCODE_EXPERIMENTAL_WORKSPACES,
   OTEL_EXPORTER_OTLP_HEADERS: process.env.OTEL_EXPORTER_OTLP_HEADERS,
@@ -483,6 +484,9 @@ describe("workspace CRUD", () => {
           directory: targetDir,
           extra: { configured: true },
           projectID: instance.project.id,
+        })
+        expect(JSON.parse(recorded.calls.create[0].env.PRAEX_AUTH_CONTENT ?? "{}")).toEqual({
+          test: { type: "api", key: "secret" },
         })
         expect(JSON.parse(recorded.calls.create[0].env.OPENCODE_AUTH_CONTENT ?? "{}")).toEqual({
           test: { type: "api", key: "secret" },

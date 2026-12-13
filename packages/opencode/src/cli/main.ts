@@ -15,6 +15,7 @@ import { ServeCommand } from "./cmd/serve"
 import { DebugCommand } from "./cmd/debug"
 import { StatsCommand } from "./cmd/stats"
 import { McpCommand } from "./cmd/mcp"
+import { DoctorCommand } from "./cmd/doctor"
 import { ExportCommand } from "./cmd/export"
 import { ImportCommand } from "./cmd/import"
 import { AttachCommand } from "./cmd/attach"
@@ -79,19 +80,23 @@ const cli = yargs(args)
   .option("print-logs", {
     describe: "print logs to stderr",
     type: "boolean",
+    hidden: true,
   })
   .option("log-level", {
     describe: "log level",
     type: "string",
     choices: ["DEBUG", "INFO", "WARN", "ERROR"],
+    hidden: true,
   })
   .option("pure", {
     describe: "run without external plugins",
     type: "boolean",
+    hidden: true,
   })
   .option("trust-workspace", {
     describe: "trust this folder's own config for this run, for CI (not saved)",
     type: "boolean",
+    hidden: true,
   })
   .middleware(async (opts) => {
     if (opts.printLogs) process.env.OPENCODE_PRINT_LOGS = "1"
@@ -118,6 +123,7 @@ const cli = yargs(args)
   .command(ModelsCommand)
   .command(ProvidersCommand)
   .command(McpCommand)
+  .command(DoctorCommand)
   .command(UpgradeCommand)
   .command(UninstallCommand)
   .command(hidden(AgentCommand))

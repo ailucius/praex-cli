@@ -273,7 +273,7 @@ export function SessionComposerRegion(props: {
           "w-full pointer-events-auto": true,
           "px-3": props.placement !== "inline",
           [NEW_SESSION_CONTENT_WIDTH]: props.placement === "inline",
-          "md:max-w-200 md:mx-auto 2xl:max-w-[1000px]": props.centered && !home(),
+          "md:max-w-[780px] md:mx-auto": props.centered && !home(),
           "max-w-[784px] mx-auto pb-4": home(),
         }}
       >
@@ -291,9 +291,9 @@ export function SessionComposerRegion(props: {
               <SessionPermissionDock
                 request={request}
                 responding={props.state.permissionResponding()}
-                onDecide={(response) => {
+                onDecide={(response, message) => {
                   props.onResponseSubmit()
-                  props.state.decide(response)
+                  props.state.decide(response, message)
                 }}
               />
             </div>

@@ -7,14 +7,14 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event } from "electron"
-import { app, BrowserWindow, dialog } from "electron"
+import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron"
 
 import { Cause, Deferred, Effect, Fiber } from "effect"
 import contextMenu from "electron-context-menu"
 
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
-import { CHANNEL } from "./constants"
+import { CHANNEL, UPDATER_ENABLED } from "./constants"
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
 import { forwardInitializationFailure, optionalStartupStep } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
@@ -30,6 +30,7 @@ import {
   type SidecarListener,
 } from "./server"
 import { setupAutoUpdater, showUpdaterDialog } from "./updater"
+import { createAppTray, type AppTrayHandle } from "./tray"
 import {
   createMainWindow,
   guardNavigation,
@@ -57,6 +58,7 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 
 let logger: ReturnType<typeof initLogging>
 let mainWindow: BrowserWindow | null = null
+let appTray: AppTrayHandle | null = null
 let server: SidecarListener | null = null
 // Stage 2 item 14 part C (6 Dec): Remote Control of the local sidecar (never a custom or WSL server).
 const remote = createRemoteHub(() => app.getVersion())
@@ -76,6 +78,13 @@ function emitDeepLinks(urls: string[]) {
   if (urls.length === 0) return
   pendingDeepLinks.push(...urls)
   if (mainWindow) sendDeepLinks(mainWindow, urls)
+}
+
+function destroyTray() {
+  if (!appTray) return
+  const current = appTray
+  appTray = null
+  current.destroy()
 }
 
 async function killSidecar() {
@@ -165,6 +174,7 @@ const main = Effect.gen(function* () {
     },
   )
   const stopSidecars = async () => {
+    destroyTray()
     await killSidecar()
     wslServers.stopAll()
   }
@@ -219,12 +229,15 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
+  app.on("before-quit", destroyTray)
+
   app.on(
     "before-quit",
     createBeforeQuitHandler(stopSidecars, () => app.quit(), 3000),
   )
 
   app.on("will-quit", () => {
+    destroyTray()
     void stopSidecars()
   })
 
@@ -400,6 +413,49 @@ const main = Effect.gen(function* () {
       },
       relaunch: () => {
         relaunch()
+      },
+    })
+
+    const focusMainWindow = () => {
+      const existing =
+        mainWindow && !mainWindow.isDestroyed()
+          ? mainWindow
+          : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed())
+      if (existing) {
+        if (existing.isMinimized()) existing.restore()
+        existing.show()
+        existing.focus()
+        return existing
+      }
+      mainWindow = createMainWindow()
+      return mainWindow
+    }
+
+    const mainDir = dirname(fileURLToPath(import.meta.url))
+    appTray = createAppTray({
+      isPackaged: app.isPackaged,
+      testOnboarding: TEST_ONBOARDING,
+      env: process.env,
+      platform: process.platform,
+      updaterEnabled: UPDATER_ENABLED,
+      iconDirs: [join(process.resourcesPath, "icons"), join(mainDir, "../../resources/icons")],
+      electron: {
+        createTray: (icon) => new Tray(icon as Electron.NativeImage),
+        buildMenu: (template) => Menu.buildFromTemplate(template),
+        loadImage: (path) => nativeImage.createFromPath(path),
+      },
+      onOpen: () => {
+        focusMainWindow()
+      },
+      onNewSession: () => {
+        const win = focusMainWindow()
+        if (win && !win.isDestroyed()) sendMenuCommand(win, "session.new")
+      },
+      onCheckForUpdates: () => {
+        void showUpdaterDialog(updater, true)
+      },
+      onQuit: () => {
+        app.quit()
       },
     })
   }

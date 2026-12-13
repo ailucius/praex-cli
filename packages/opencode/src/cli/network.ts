@@ -34,8 +34,15 @@ const options = {
 
 export type NetworkOptions = InferredOptionTypes<typeof options>
 
-export function withNetworkOptions<T>(yargs: Argv<T>) {
-  return yargs.options(options)
+export function withNetworkOptions<T>(yargs: Argv<T>, opts?: { hidden?: boolean }) {
+  if (!opts?.hidden) return yargs.options(options)
+  return yargs.options({
+    port: { ...options.port, hidden: true },
+    hostname: { ...options.hostname, hidden: true },
+    mdns: { ...options.mdns, hidden: true },
+    "mdns-domain": { ...options["mdns-domain"], hidden: true },
+    cors: { ...options.cors, hidden: true },
+  })
 }
 export const resolveNetworkOptions = Effect.fn("Cli.resolveNetworkOptions")(function* (args: NetworkOptions) {
   const { Config } = yield* Effect.promise(() => import("@/config/config"))

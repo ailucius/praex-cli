@@ -8,7 +8,7 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { showToast } from "@/utils/toast"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { getFilename } from "@opencode-ai/core/util/path"
-import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
@@ -16,6 +16,7 @@ import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
+import { useServerSync } from "@/context/server-sync"
 import { useSettings } from "@/context/settings"
 import { useSync } from "@/context/sync"
 import { useTerminal } from "@/context/terminal"
@@ -24,6 +25,7 @@ import { useSessionLayout } from "@/pages/session/session-layout"
 import { messageAgentColor } from "@/utils/agent"
 import { decode64 } from "@/utils/base64"
 import { Persist, persisted } from "@/utils/persist"
+import { formatElapsedFocus, resolveLiveFocus } from "./session-live-focus"
 import { StatusPopover, StatusPopoverV2 } from "../status-popover"
 import {
   RemoteControlButton,
@@ -45,6 +47,8 @@ const OPEN_APPS = [
   "terminal",
   "iterm2",
   "ghostty",
+  "gnome-terminal",
+  "konsole",
   "warp",
   "xcode",
   "android-studio",
@@ -95,6 +99,12 @@ const WINDOWS_APPS = [
   { id: "cursor", label: "session.header.open.app.cursor", icon: "cursor", openWith: "cursor" },
   { id: "zed", label: "session.header.open.app.zed", icon: "zed", openWith: "zed" },
   {
+    id: "antigravity",
+    label: "session.header.open.app.antigravity",
+    icon: "antigravity",
+    openWith: "antigravity",
+  },
+  {
     id: "powershell",
     label: "session.header.open.app.powershell",
     icon: "powershell",
@@ -112,6 +122,20 @@ const LINUX_APPS = [
   { id: "vscode", label: "session.header.open.app.vscode", icon: "vscode", openWith: "code" },
   { id: "cursor", label: "session.header.open.app.cursor", icon: "cursor", openWith: "cursor" },
   { id: "zed", label: "session.header.open.app.zed", icon: "zed", openWith: "zed" },
+  {
+    id: "antigravity",
+    label: "session.header.open.app.antigravity",
+    icon: "antigravity",
+    openWith: "antigravity",
+  },
+  { id: "ghostty", label: "session.header.open.app.ghostty", icon: "ghostty", openWith: "ghostty" },
+  {
+    id: "gnome-terminal",
+    label: "session.header.open.app.gnomeTerminal",
+    icon: "terminal",
+    openWith: "gnome-terminal",
+  },
+  { id: "konsole", label: "session.header.open.app.konsole", icon: "terminal", openWith: "konsole" },
   {
     id: "sublime-text",
     label: "session.header.open.app.sublimeText",
@@ -144,6 +168,7 @@ export function SessionHeader() {
   const server = useServer()
   const platform = usePlatform()
   const language = useLanguage()
+  const serverSync = useServerSync()
   const settings = useSettings()
   const sync = useSync()
   const terminal = useTerminal()
@@ -162,9 +187,45 @@ export function SessionHeader() {
   })
   const hotkey = createMemo(() => command.keybind("file.open"))
   const os = createMemo(() => detectOS(platform))
+  const paletteShortcut = createMemo(() => hotkey() || (os() === "macos" ? "⌘K" : "Ctrl K"))
   const isV2 = settings.general.newLayoutDesigns
   const search = settings.visibility.search
   const status = settings.visibility.status
+
+  const liveFocus = createMemo(() => {
+    const id = params.id
+    if (!id) return undefined
+    const sessionStatus = sync().data.session_status[id]
+    const todos = serverSync().data.session_todo[id] ?? sync().data.todo[id]
+    const messages = sync().data.message[id]
+    return resolveLiveFocus({
+      status: sessionStatus,
+      todos,
+      messages,
+      partsByMessage: (messageID) => sync().data.part[messageID],
+    })
+  })
+  const [busySince, setBusySince] = createSignal<number | undefined>()
+  const [now, setNow] = createSignal(Date.now())
+  createEffect(() => {
+    if (!liveFocus()) {
+      setBusySince(undefined)
+      return
+    }
+    const current = Date.now()
+    setBusySince((prev) => prev ?? current)
+    setNow(current)
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    onCleanup(() => window.clearInterval(timer))
+  })
+  const focusPillState = createMemo<SessionLiveFocusState | undefined>(() => {
+    const current = liveFocus()
+    if (!current) return undefined
+    const label = current.label.kind === "todo" ? current.label.text : language.t(current.label.key)
+    const start = current.startedAt ?? busySince()
+    const elapsed = start !== undefined ? formatElapsedFocus(now() - start) : undefined
+    return { label, elapsed }
+  })
 
   const [exists, setExists] = createStore<Partial<Record<OpenApp, boolean>>>({
     finder: true,
@@ -252,6 +313,11 @@ export function SessionHeader() {
   })
 
   const v2ActionsState = createMemo<SessionHeaderV2ActionsState>(() => ({
+    focus: focusPillState(),
+    paletteLabel: language.t("command.palette"),
+    paletteShortcut: paletteShortcut(),
+    paletteAriaShortcut: os() === "macos" ? "Meta+K" : "Control+K",
+    onPaletteOpen: () => command.show(),
     remoteFolder: remoteFolder(),
     statusVisible: status(),
     statusLabel: language.t("status.popover.trigger"),
@@ -314,8 +380,9 @@ export function SessionHeader() {
               type="button"
               variant="ghost"
               size="small"
+              data-action="command-palette-search"
               class="hidden md:flex w-[240px] max-w-full min-w-0 items-center gap-2 justify-between rounded-md border border-border-weak-base bg-surface-panel shadow-none cursor-default"
-              onClick={() => command.trigger("file.open")}
+              onClick={() => command.show()}
               aria-label={language.t("session.header.searchFiles")}
             >
               <div class="flex min-w-0 flex-1 items-center overflow-visible">
@@ -326,7 +393,7 @@ export function SessionHeader() {
                 </span>
               </div>
 
-              <Show when={hotkey()}>
+              <Show when={paletteShortcut()}>
                 {(keybind) => (
                   <Keybind class="shrink-0 !border-0 !bg-transparent !shadow-none px-0 text-text-weaker">
                     {keybind()}
@@ -341,9 +408,19 @@ export function SessionHeader() {
         {(mount) => (
           <Portal mount={mount()}>
             <Show
-              when={isV2}
+              when={isV2()}
               fallback={
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <Show when={focusPillState()}>
+                    {(focus) => <SessionLiveFocusPill state={focus()} />}
+                  </Show>
+                  <CommandPalettePill
+                    label={language.t("command.palette")}
+                    shortcut={paletteShortcut()}
+                    ariaShortcut={os() === "macos" ? "Meta+K" : "Control+K"}
+                    onClick={() => command.show()}
+                    class={search() ? "md:hidden" : undefined}
+                  />
                   <Show when={projectDirectory()}>
                     <div class="hidden xl:flex items-center">
                       <Show
@@ -537,7 +614,71 @@ export function SessionHeader() {
   )
 }
 
+type SessionLiveFocusState = {
+  label: string
+  elapsed?: string
+}
+
+function SessionLiveFocusPill(props: { state: SessionLiveFocusState }) {
+  return (
+    <div
+      role="status"
+      aria-live="off"
+      data-component="session-live-focus"
+      class="hidden sm:inline-flex items-center gap-1.5 min-h-[24px] py-0.5 px-2.5 rounded-full border border-border-weak-base bg-surface-panel/80 text-12-regular text-text-base min-w-0 max-w-[260px] select-none"
+    >
+      <span
+        aria-hidden="true"
+        data-slot="session-live-focus-dot"
+        class="size-1.5 shrink-0 rounded-full bg-[var(--accent-base)] motion-safe:animate-[pulse-opacity_1.8s_ease-in-out_infinite]"
+      />
+      <span class="min-w-0 truncate text-text-strong">{props.state.label}</span>
+      <Show when={props.state.elapsed}>
+        {(elapsed) => (
+          <span class="shrink-0 tabular-nums text-text-weaker" aria-hidden="true">
+            {elapsed()}
+          </span>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function CommandPalettePill(props: {
+  label: string
+  shortcut: string
+  ariaShortcut: string
+  onClick: () => void
+  class?: string
+}) {
+  return (
+    <TooltipKeybind title={props.label} keybind={props.shortcut}>
+      <button
+        type="button"
+        data-action="command-palette"
+        classList={{
+          "inline-flex items-center gap-1.5 min-h-[24px] py-0.5 px-2 rounded-md border border-border-weak-base bg-surface-panel/80 text-12-regular text-text-weak transition-colors duration-150 hover:bg-surface-raised-base-hover hover:text-text-strong outline-none focus-visible:shadow-[var(--focus-ring)] cursor-pointer shrink-0": true,
+          [props.class ?? ""]: Boolean(props.class),
+        }}
+        onClick={props.onClick}
+        aria-label={props.label}
+        aria-keyshortcuts={props.ariaShortcut}
+      >
+        <Icon name="magnifying-glass" size="small" class="size-3.5 text-icon-weak shrink-0" />
+        <kbd class="font-mono text-[11px] leading-none text-text-weaker" aria-hidden="true">
+          {props.shortcut}
+        </kbd>
+      </button>
+    </TooltipKeybind>
+  )
+}
+
 type SessionHeaderV2ActionsState = {
+  focus?: SessionLiveFocusState
+  paletteLabel: string
+  paletteShortcut: string
+  paletteAriaShortcut: string
+  onPaletteOpen: () => void
   remoteFolder: string
   statusVisible: boolean
   statusLabel: string
@@ -549,7 +690,14 @@ type SessionHeaderV2ActionsState = {
 
 function SessionHeaderV2Actions(props: { state: SessionHeaderV2ActionsState }) {
   return (
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 min-w-0">
+      <Show when={props.state.focus}>{(focus) => <SessionLiveFocusPill state={focus()} />}</Show>
+      <CommandPalettePill
+        label={props.state.paletteLabel}
+        shortcut={props.state.paletteShortcut}
+        ariaShortcut={props.state.paletteAriaShortcut}
+        onClick={props.state.onPaletteOpen}
+      />
       <Show when={props.state.remoteFolder}>
         <RemoteControlButton folder={props.state.remoteFolder} v2 />
       </Show>

@@ -9,6 +9,7 @@ import { WorkingMark } from "@opencode-ai/ui/working-mark"
 import { useDirectoryPicker } from "@/components/directory-picker"
 import { type LocalProject, useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
+import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { useServerSync } from "@/context/server-sync"
@@ -18,6 +19,7 @@ import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, pickUpSessions } from "@/utils/session-attention"
 import { sessionTitle } from "@/utils/session-title"
+import { PROJECT_STARTERS } from "./project-starters"
 
 const PICK_UP_LIMIT = 4
 
@@ -126,11 +128,22 @@ export function ProjectPickerMenu(props: {
 export function ProjectHomeView() {
   const sdk = useSDK()
   const language = useLanguage()
+  const prompt = usePrompt()
   const serverSync = useServerSync()
   const home = useHomeProjects()
   const unseen = useUnseen()
   const unreviewed = useUnreviewed()
   const now = useMinuteClock()
+
+  const start = (text: string) => {
+    prompt.set([{ type: "text", content: text, start: 0, end: text.length }], text.length)
+    requestAnimationFrame(() => {
+      const editor = document.querySelector<HTMLElement>(
+        '[data-component="session-prompt-dock"] [contenteditable="true"]',
+      )
+      editor?.focus()
+    })
+  }
 
   // the folder's own store is open already; its sandboxes show what is loaded
   const directories = createMemo(() => {
@@ -197,6 +210,27 @@ export function ProjectHomeView() {
             </ProjectPickerMenu>
             {headline().after}
           </h1>
+
+          <div
+            class="flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label={language.t("home.project.starters")}
+            data-component="home-starters"
+          >
+            <For each={PROJECT_STARTERS}>
+              {(starter) => (
+                <button
+                  type="button"
+                  data-action="home-project-starter"
+                  data-starter={starter.id}
+                  class="min-h-8 py-1 px-3.5 rounded-full border border-border-weak-base bg-transparent text-[13px] text-text-weak transition-colors duration-150 hover:bg-surface-raised-base-hover hover:text-text-strong outline-none focus-visible:shadow-[var(--focus-ring)] cursor-pointer"
+                  onClick={() => start(starter.text)}
+                >
+                  {language.t(starter.key)}
+                </button>
+              )}
+            </For>
+          </div>
 
           <Show when={rows().length > 0}>
             <section class="flex flex-col" aria-labelledby="home-pickup-label" data-component="home-pickup">
