@@ -20,21 +20,26 @@ export function rendererOrigin(devUrl = process.env.ELECTRON_RENDERER_URL): stri
   return `${RENDERER_PROTOCOL}://${RENDERER_HOST}`
 }
 
+export const THEME_PRELOAD_SCRIPT_HASH = "sha256-OUr6p/6mjb5xbREGgVcWDAxL2hRHOqZbLJmRmxQsbs8="
+
 /**
  * Sensible Electron renderer Content Security Policy:
  * - Blocks remote scripts, plugins, base-uri hijacking, and framing
  * - Allows 'wasm-unsafe-eval' for Shiki WASM syntax highlighting
+ * - Allows only the exact SHA-256 hash of the inlined oc-theme-preload.js script in prod
  * - Allows 'unsafe-inline' scripts ONLY when running against Vite's dev server for HMR
  */
 export function rendererCsp(devUrl = process.env.ELECTRON_RENDERER_URL): string {
-  const scriptSrc = devUrl ? "'self' 'unsafe-inline' 'wasm-unsafe-eval'" : "'self' 'wasm-unsafe-eval'"
+  const scriptSrc = devUrl
+    ? "'self' 'unsafe-inline' 'wasm-unsafe-eval'"
+    : `'self' 'wasm-unsafe-eval' '${THEME_PRELOAD_SCRIPT_HASH}'`
   return [
     "default-src 'self'",
     `script-src ${scriptSrc}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:* http://[::1]:*",
+    "img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*",
     "font-src 'self' data:",
-    "media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* http://[::1]:*",
+    "media-src 'self' data: blob: http://127.0.0.1:* http://localhost:*",
     "worker-src 'self' blob:",
     "connect-src 'self' http: https: ws: wss: data: blob:",
     "object-src 'none'",

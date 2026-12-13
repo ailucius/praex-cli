@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import {
   applyResponseHeaders,
   CONTENT_TYPE_OPTIONS_HEADER,
@@ -7,6 +10,7 @@ import {
   isLocalSidecarUrl,
   JS_CALL_STACKS_DOCUMENT_POLICY,
   rendererCsp,
+  THEME_PRELOAD_SCRIPT_HASH,
 } from "./renderer-headers"
 
 describe("renderer response headers", () => {
@@ -38,11 +42,17 @@ describe("renderer response headers", () => {
     applyResponseHeaders("oc://renderer/index.html", prodHeaders, undefined)
     expect(prodHeaders[DOCUMENT_POLICY_HEADER]).toEqual([JS_CALL_STACKS_DOCUMENT_POLICY])
     expect(prodHeaders[CONTENT_TYPE_OPTIONS_HEADER]).toEqual(["nosniff"])
-    expect(prodHeaders[CSP_HEADER]?.[0]).toContain("script-src 'self' 'wasm-unsafe-eval'")
+    expect(prodHeaders[CSP_HEADER]?.[0]).toContain(`script-src 'self' 'wasm-unsafe-eval' '${THEME_PRELOAD_SCRIPT_HASH}'`)
     expect(prodHeaders[CSP_HEADER]?.[0]).not.toContain("script-src 'self' 'unsafe-inline'")
+    expect(prodHeaders[CSP_HEADER]?.[0]).not.toContain("http://[::1]:*")
     expect(prodHeaders[CSP_HEADER]?.[0]).toContain("object-src 'none'")
     expect(prodHeaders[CSP_HEADER]?.[0]).toContain("frame-ancestors 'none'")
     expect(prodHeaders["Access-Control-Allow-Origin"]).toBeUndefined()
+
+    const preloadPath = fileURLToPath(new URL("../../../app/public/oc-theme-preload.js", import.meta.url))
+    const preloadSource = readFileSync(preloadPath, "utf8").replaceAll("\r\n", "\n")
+    const expectedHash = `sha256-${createHash("sha256").update(preloadSource, "utf8").digest("base64")}`
+    expect(THEME_PRELOAD_SCRIPT_HASH).toBe(expectedHash)
 
     const devUrl = "http://localhost:5173/"
     const devHeaders: Record<string, string[]> = {}
