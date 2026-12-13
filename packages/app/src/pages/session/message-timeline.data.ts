@@ -3,7 +3,35 @@ import { AssistantMessage, Part, SessionStatus, SnapshotFileDiff, UserMessage } 
 import { groupParts, PartGroup, renderable } from "@opencode-ai/ui/message-part"
 import { runReceipt, type ReceiptLine } from "@opencode-ai/ui/util/run-receipt"
 import { shortThoughts, workCounts } from "@opencode-ai/ui/util/run-summary"
-import { Data, Equal } from "effect"
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false
+    return true
+  }
+  const keysA = Object.keys(a as Record<string, unknown>)
+  const keysB = Object.keys(b as Record<string, unknown>)
+  if (keysA.length !== keysB.length) return false
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false
+    if (!deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false
+  }
+  return true
+}
+
+function taggedClass<Tag extends string>(tag: Tag) {
+  return class<A extends Record<string, unknown> = Record<string, never>> {
+    readonly _tag: Tag = tag
+    constructor(props?: A) {
+      if (props) Object.assign(this, props)
+    }
+  } as unknown as new <A extends Record<string, unknown> = Record<string, never>>(
+    ...args: keyof A extends never ? [props?: A] : [props: A]
+  ) => { readonly _tag: Tag } & Readonly<A>
+}
 
 export type SummaryDiff = SnapshotFileDiff & { file: string }
 
@@ -96,41 +124,59 @@ type TimelineRunReceipt = {
 export type TurnView = { workOpen?: boolean; diffsOpen?: boolean }
 
 export namespace TimelineRow {
-  export class CommentStrip extends Data.TaggedClass("CommentStrip")<{
+  export class CommentStrip extends (taggedClass("CommentStrip") as new (props: {
     userMessageID: string
     previousUserMessage: boolean
-  }> {}
-  export class UserMessage extends Data.TaggedClass("UserMessage")<{
+  }) => { readonly _tag: "CommentStrip"; readonly userMessageID: string; readonly previousUserMessage: boolean }) {}
+  export class UserMessage extends (taggedClass("UserMessage") as new (props: {
     userMessageID: string
     anchor: boolean
     previousUserMessage: boolean
-  }> {}
-  export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
+  }) => {
+    readonly _tag: "UserMessage"
+    readonly userMessageID: string
+    readonly anchor: boolean
+    readonly previousUserMessage: boolean
+  }) {}
+  export class TurnDivider extends (taggedClass("TurnDivider") as new (props: {
     userMessageID: string
     label: "compaction" | "interrupted" | "cutoff"
-  }> {}
-  export class AssistantPart extends Data.TaggedClass("AssistantPart")<{
+  }) => {
+    readonly _tag: "TurnDivider"
+    readonly userMessageID: string
+    readonly label: "compaction" | "interrupted" | "cutoff"
+  }) {}
+  export class AssistantPart extends (taggedClass("AssistantPart") as new (props: {
     userMessageID: string
     group: PartGroup
     previousAssistantPart: boolean
-  }> {}
-  export class WorkSummary extends Data.TaggedClass("WorkSummary")<TimelineWorkSummary> {}
-  export class RunReceipt extends Data.TaggedClass("RunReceipt")<TimelineRunReceipt> {}
-  export class Thinking extends Data.TaggedClass("Thinking")<{
+  }) => {
+    readonly _tag: "AssistantPart"
+    readonly userMessageID: string
+    readonly group: PartGroup
+    readonly previousAssistantPart: boolean
+  }) {}
+  export class WorkSummary extends (taggedClass("WorkSummary") as new (
+    props: TimelineWorkSummary,
+  ) => { readonly _tag: "WorkSummary" } & Readonly<TimelineWorkSummary>) {}
+  export class RunReceipt extends (taggedClass("RunReceipt") as new (
+    props: TimelineRunReceipt,
+  ) => { readonly _tag: "RunReceipt" } & Readonly<TimelineRunReceipt>) {}
+  export class Thinking extends (taggedClass("Thinking") as new (props: {
     userMessageID: string
-  }> {}
-  export class DiffSummary extends Data.TaggedClass("DiffSummary")<{
+  }) => { readonly _tag: "Thinking"; readonly userMessageID: string }) {}
+  export class DiffSummary extends (taggedClass("DiffSummary") as new (props: {
     userMessageID: string
     diffs: SummaryDiff[]
-  }> {}
-  export class Error extends Data.TaggedClass("Error")<{
+  }) => { readonly _tag: "DiffSummary"; readonly userMessageID: string; readonly diffs: SummaryDiff[] }) {}
+  export class Error extends (taggedClass("Error") as new (props: {
     userMessageID: string
     text: string
-  }> {}
-  export class Retry extends Data.TaggedClass("Retry")<{
+  }) => { readonly _tag: "Error"; readonly userMessageID: string; readonly text: string }) {}
+  export class Retry extends (taggedClass("Retry") as new (props: {
     userMessageID: string
-  }> {}
-  export class BottomSpacer extends Data.TaggedClass("BottomSpacer")<{}> {}
+  }) => { readonly _tag: "Retry"; readonly userMessageID: string }) {}
+  export class BottomSpacer extends (taggedClass("BottomSpacer") as new () => { readonly _tag: "BottomSpacer" }) {}
 
   export type TimelineRow =
     | CommentStrip
@@ -173,7 +219,7 @@ export namespace TimelineRow {
   }
 
   export function equals(a: TimelineRow, b: TimelineRow) {
-    return Equal.equals(a, b)
+    return deepEqual(a, b)
   }
 }
 

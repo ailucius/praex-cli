@@ -51,6 +51,9 @@ const notarize = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_
 // only matters for notarization, so it stays off until there is a certificate.
 const macCert = Boolean(process.env.CSC_LINK || process.env.CSC_NAME)
 
+// Windows update signature verification turns on automatically whenever Azure Trusted Signing is wired in CI.
+const winCert = Boolean(process.env.AZURE_CLIENT_ID)
+
 // The macOS native helper (packages/desktop/native) is only built on macOS runners.
 const nativeDir = path.join(packageDir, "native")
 
@@ -111,9 +114,9 @@ const getBase = (appId: string): Configuration => ({
       sign: signWindows,
     },
     target: ["nsis"],
-    // Left off on purpose until there is a Windows code-signing certificate: with it on, unsigned
-    // updates would be refused. Turn it on (and pin publisherName) once releases are signed.
-    verifyUpdateCodeSignature: false,
+    // Auto-enabled when Azure Trusted Signing credentials (AZURE_CLIENT_ID) are set in CI;
+    // unsigned tester builds keep it off so updater checks do not reject unsigned local/test installers.
+    verifyUpdateCodeSignature: winCert,
   },
   nsis: {
     oneClick: true,

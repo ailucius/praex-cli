@@ -11,7 +11,6 @@ import { ThemeProvider } from "@opencode-ai/ui/theme/context"
 import { MetaProvider } from "@solidjs/meta"
 import { type BaseRouterProps, Navigate, Route, Router, useParams, useSearchParams } from "@solidjs/router"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import { Effect } from "effect"
 import {
   type Component,
   createEffect,
@@ -330,25 +329,29 @@ function ConnectionGate(props: ParentProps<{ disableHealthCheck?: boolean }>) {
 
   // performs repeated health check with a grace period for
   // non-http connections, otherwise fails instantly
-  const [startupHealthCheck, healthCheckActions] = createResource(() =>
-    props.disableHealthCheck
-      ? true
-      : Effect.gen(function* () {
-          if (!server.current) return true
-          const { http, type } = server.current
-
-          while (true) {
-            const res = yield* Effect.promise(() => checkServerHealth(http))
-            if (res.healthy) return true
-            if (checkMode() === "background" || type === "http") return false
-            yield* Effect.sleep("200 millis")
-          }
-        }).pipe(
-          Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(false) }),
-          Effect.ensuring(Effect.sync(() => setCheckMode("background"))),
-          Effect.runPromise,
-        ),
-  )
+  const [startupHealthCheck, healthCheckActions] = createResource(async () => {
+    if (props.disableHealthCheck) return true
+    try {
+      if (!server.current) return true
+      const { http, type } = server.current
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now()
+        const res = await Promise.race([
+          checkServerHealth(http),
+          new Promise<{ healthy: false }>((resolve) => setTimeout(() => resolve({ healthy: false }), Math.max(remaining, 0))),
+        ])
+        if (res.healthy) return true
+        if (checkMode() === "background" || type === "http") return false
+        const wait = Math.min(200, Math.max(deadline - Date.now(), 0))
+        if (wait <= 0) return false
+        await new Promise<void>((resolve) => setTimeout(resolve, wait))
+      }
+      return false
+    } finally {
+      setCheckMode("background")
+    }
+  })
   const checking = createMemo(
     () => checkMode() === "blocking" && ["unresolved", "pending"].includes(startupHealthCheck.state),
   )

@@ -49,3 +49,18 @@ test("ships the web build of the app for Remote Control, without source maps", a
   const config = await load("prod", "webui")
   expect(config.extraResources).toContainEqual({ from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] })
 })
+
+test("enables Windows update signature verification automatically when Azure signing is configured", async () => {
+  const prev = process.env.AZURE_CLIENT_ID
+  try {
+    delete process.env.AZURE_CLIENT_ID
+    const unsigned = await load("prod", "winsign-off")
+    expect(unsigned.win?.verifyUpdateCodeSignature).toBe(false)
+    process.env.AZURE_CLIENT_ID = "azure-client-id"
+    const signed = await load("prod", "winsign-on")
+    expect(signed.win?.verifyUpdateCodeSignature).toBe(true)
+  } finally {
+    if (prev === undefined) delete process.env.AZURE_CLIENT_ID
+    else process.env.AZURE_CLIENT_ID = prev
+  }
+})

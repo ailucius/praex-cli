@@ -1,15 +1,12 @@
 import { marked } from "marked"
-import markedKatex from "marked-katex-extension"
 import markedShiki from "marked-shiki"
-import katex from "katex"
-import { bundledLanguages, type BundledLanguage } from "shiki"
+import type { BundledLanguage } from "shiki"
+import type { ThemeRegistrationResolved } from "@pierre/diffs"
 import { createSimpleContext } from "./helper"
-import { getSharedHighlighter, registerCustomTheme, ThemeRegistrationResolved } from "@pierre/diffs"
 
-registerCustomTheme("OpenCode", () => {
-  return Promise.resolve({
-    name: "OpenCode",
-    colors: {
+const OPENCODE_THEME = {
+  name: "OpenCode",
+  colors: {
       "editor.background": "var(--color-background-stronger)",
       "editor.foreground": "var(--text-base)",
       "gitDecoration.addedResourceForeground": "var(--syntax-diff-add)",
@@ -373,10 +370,35 @@ registerCustomTheme("OpenCode", () => {
       "variable.constant": "var(--syntax-constant)",
       "variable.defaultLibrary": "var(--syntax-unknown)",
     },
-  } as unknown as ThemeRegistrationResolved)
-})
+  } as unknown as ThemeRegistrationResolved
 
-function renderMathInText(text: string): string {
+type KatexModule = typeof import("katex").default
+type ShikiBundle = {
+  highlighter: Awaited<ReturnType<typeof import("@pierre/diffs").getSharedHighlighter>>
+  bundledLanguages: typeof import("shiki").bundledLanguages
+}
+
+let katexPromise: Promise<KatexModule> | undefined
+function loadKatex(): Promise<KatexModule> {
+  return (katexPromise ??= import("katex").then((m) => m.default))
+}
+
+let shikiPromise: Promise<ShikiBundle> | undefined
+function loadShiki(): Promise<ShikiBundle> {
+  return (shikiPromise ??= Promise.all([import("@pierre/diffs"), import("shiki")]).then(
+    async ([diffs, shiki]) => {
+      diffs.registerCustomTheme("OpenCode", () => Promise.resolve(OPENCODE_THEME))
+      const highlighter = await diffs.getSharedHighlighter({
+        themes: ["OpenCode"],
+        langs: [],
+        preferredHighlighter: "shiki-wasm",
+      })
+      return { highlighter, bundledLanguages: shiki.bundledLanguages }
+    },
+  ))
+}
+
+function renderMathInText(text: string, katex: KatexModule): string {
   let result = text
 
   // Display math: $$...$$
@@ -408,17 +430,21 @@ function renderMathInText(text: string): string {
   return result
 }
 
-function renderMathExpressions(html: string): string {
+async function renderMathExpressions(html: string): Promise<string> {
+  if (!html.includes("$")) return html
   // Split on code/pre/kbd tags to avoid processing their contents
   const codeBlockPattern = /(<(?:pre|code|kbd)[^>]*>[\s\S]*?<\/(?:pre|code|kbd)>)/gi
   const parts = html.split(codeBlockPattern)
+  const hasMathOutsideCode = parts.some((part, i) => i % 2 === 0 && part.includes("$"))
+  if (!hasMathOutsideCode) return html
 
+  const katex = await loadKatex()
   return parts
     .map((part, i) => {
       // Odd indices are the captured code blocks - leave them alone
       if (i % 2 === 1) return part
       // Process math only in non-code parts
-      return renderMathInText(part)
+      return renderMathInText(part, katex)
     })
     .join("")
 }
@@ -428,11 +454,7 @@ async function highlightCodeBlocks(html: string): Promise<string> {
   const matches = [...html.matchAll(codeBlockRegex)]
   if (matches.length === 0) return html
 
-  const highlighter = await getSharedHighlighter({
-    themes: ["OpenCode"],
-    langs: [],
-    preferredHighlighter: "shiki-wasm",
-  })
+  const { highlighter, bundledLanguages } = await loadShiki()
 
   let result = html
   for (const match of matches) {
@@ -477,17 +499,9 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
           },
         },
       },
-      markedKatex({
-        throwOnError: false,
-        nonStandard: true,
-      }),
       markedShiki({
         async highlight(code, lang) {
-          const highlighter = await getSharedHighlighter({
-            themes: ["OpenCode"],
-            langs: [],
-            preferredHighlighter: "shiki-wasm",
-          })
+          const { highlighter, bundledLanguages } = await loadShiki()
           if (!(lang in bundledLanguages)) {
             lang = "text"
           }
@@ -508,12 +522,17 @@ export const { use: useMarked, provider: MarkedProvider } = createSimpleContext(
       return {
         async parse(markdown: string): Promise<string> {
           const html = await nativeParser(markdown)
-          const withMath = renderMathExpressions(html)
+          const withMath = await renderMathExpressions(html)
           return highlightCodeBlocks(withMath)
         },
       }
     }
 
-    return jsParser
+    return {
+      async parse(markdown: string): Promise<string> {
+        const html = await Promise.resolve(jsParser.parse(markdown))
+        return renderMathExpressions(html)
+      },
+    }
   },
 })

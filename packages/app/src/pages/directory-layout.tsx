@@ -9,7 +9,6 @@ import { SDKProvider } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { decode64 } from "@/utils/base64"
 import { WorkspaceTrustNotice } from "@/components/workspace-trust-notice"
-import { Schema } from "effect"
 
 export function DirectoryDataProvider(props: ParentProps<{ directory: string; draftID?: string }>) {
   const location = useLocation()
@@ -48,13 +47,12 @@ export function DirectoryDataProvider(props: ParentProps<{ directory: string; dr
   )
 }
 
-export const ProjectDirString = Schema.String.pipe(Schema.brand("ProjectDirString"))
-export type ProjectDirString = Schema.Schema.Type<typeof ProjectDirString>
+export type ProjectDirString = string & { readonly __brand: "ProjectDirString" }
 
 export function decodeDirectory(dir: string): ProjectDirString | undefined {
   const decoded = decode64(dir)
   if (!decoded) return
-  return ProjectDirString.make(decoded)
+  return decoded as ProjectDirString
 }
 
 export default function Layout(props: ParentProps) {
