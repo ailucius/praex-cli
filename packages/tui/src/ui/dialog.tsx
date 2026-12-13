@@ -25,6 +25,14 @@ export function Dialog(
     return 60
   }
 
+  const topPad = () => {
+    const h = dimensions().height
+    if (h <= 28) return 1
+    if (h >= 30) return 5
+    return Math.max(2, Math.min(4, Math.floor(h / 10)))
+  }
+  const panelMaxHeight = () => Math.max(8, dimensions().height - topPad() - 6)
+
   return (
     <box
       onMouseDown={() => {
@@ -42,7 +50,7 @@ export function Dialog(
       alignItems="center"
       position="absolute"
       zIndex={3000}
-      paddingTop={dimensions().height / 4}
+      paddingTop={topPad()}
       left={0}
       top={0}
       backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
@@ -54,6 +62,7 @@ export function Dialog(
         }}
         width={width()}
         maxWidth={dimensions().width - 2}
+        maxHeight={panelMaxHeight()}
         backgroundColor={theme.backgroundPanel}
         paddingTop={1}
       >

@@ -159,12 +159,56 @@ export const {
         .then((x) => (x.data ?? []).toSorted((a, b) => a.id.localeCompare(b.id)))
     }
 
+    // Exclude time spent paused waiting for human permission/question answers from the turn timer.
+    const waitIntervals = new Map<string, Array<{ start: number; end?: number }>>()
+    const activeWaits = new Map<string, { sessionID: string; start: number }>()
+    const recordWaitStart = (requestID: string, sessionID: string) => {
+      if (activeWaits.has(requestID)) return
+      const start = Date.now()
+      activeWaits.set(requestID, { sessionID, start })
+      const list = waitIntervals.get(sessionID) ?? []
+      list.push({ start })
+      waitIntervals.set(sessionID, list)
+    }
+    const recordWaitEnd = (requestID: string) => {
+      const entry = activeWaits.get(requestID)
+      if (!entry) return
+      activeWaits.delete(requestID)
+      const list = waitIntervals.get(entry.sessionID)
+      if (!list) return
+      const item = list.findLast((x) => x.start === entry.start && x.end === undefined)
+      if (item) item.end = Date.now()
+    }
+    const waitMsBetween = (sessionID: string, from: number, to: number) => {
+      const list = waitIntervals.get(sessionID)
+      if (!list || list.length === 0 || to <= from) return 0
+      const clipped = list
+        .map((x) => ({ s: Math.max(from, x.start), e: Math.min(to, x.end ?? to) }))
+        .filter((x) => x.e > x.s)
+        .sort((a, b) => a.s - b.s)
+      let total = 0
+      let curS = -1
+      let curE = -1
+      for (const iv of clipped) {
+        if (iv.s > curE) {
+          if (curE > curS) total += curE - curS
+          curS = iv.s
+          curE = iv.e
+        } else if (iv.e > curE) {
+          curE = iv.e
+        }
+      }
+      if (curE > curS) total += curE - curS
+      return total
+    }
+
     event.subscribe((event, { workspace }) => {
       switch (event.type) {
         case "server.instance.disposed":
           void bootstrap()
           break
         case "permission.replied": {
+          recordWaitEnd(event.properties.requestID)
           const requests = store.permission[event.properties.sessionID]
           if (!requests) break
           const match = search(requests, event.properties.requestID, (r) => r.id)
@@ -181,6 +225,7 @@ export const {
 
         case "permission.asked": {
           const request = event.properties
+          recordWaitStart(request.id, request.sessionID)
           const requests = store.permission[request.sessionID]
           if (!requests) {
             setStore("permission", request.sessionID, [request])
@@ -203,6 +248,7 @@ export const {
 
         case "question.replied":
         case "question.rejected": {
+          recordWaitEnd(event.properties.requestID)
           const requests = store.question[event.properties.sessionID]
           if (!requests) break
           const match = search(requests, event.properties.requestID, (r) => r.id)
@@ -219,6 +265,7 @@ export const {
 
         case "question.asked": {
           const request = event.properties
+          recordWaitStart(request.id, request.sessionID)
           const requests = store.question[request.sessionID]
           if (!requests) {
             setStore("question", request.sessionID, [request])
@@ -637,6 +684,7 @@ export const {
           return task
         },
       },
+      waitMsBetween,
       bootstrap,
     }
     return result

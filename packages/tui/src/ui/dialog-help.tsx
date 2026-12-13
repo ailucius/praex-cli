@@ -1,46 +1,36 @@
 import { TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createMemo, For, Show } from "solid-js"
-import { useTheme } from "../context/theme"
+import { createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { useTheme, selectedForeground } from "../context/theme"
 import { useDialog } from "./dialog"
 import { useBindings, useCommandShortcut, useCommandSlashes } from "../keymap"
 
 // Everything here is read from the live keymap and command registry, so the reference can
 // only describe keys and slash commands that exist in this build.
 const KEYS: { command: string; label: string; fallback?: string }[] = [
-  { command: "command.palette.show", label: "All commands" },
-  { command: "help.show", label: "This help" },
-  { command: "model.list", label: "Choose a model" },
+  { command: "command.palette.show", label: "Open command palette" },
+  { command: "model.list", label: "Switch model", fallback: "alt+p" },
   { command: "agent.cycle", label: "Switch agent (Build / Plan)" },
-  { command: "permission.mode.cycle", label: "Mode (manual / auto / plan)" },
-  { command: "provider.connect", label: "Connect your own provider" },
-  { command: "session.new", label: "New session" },
-  { command: "session.list", label: "Sessions" },
-  { command: "input.newline", label: "New line in the prompt", fallback: "shift+enter" },
-  { command: "session.interrupt", label: "Stop the response", fallback: "esc" },
-  { command: "prompt.editor", label: "Write the prompt in your editor" },
+  { command: "permission.mode.cycle", label: "Cycle mode (manual / auto / plan)" },
+  { command: "session.new", label: "Start a new session" },
+  { command: "session.list", label: "Browse sessions" },
+  { command: "input.newline", label: "Insert a newline", fallback: "shift+enter" },
+  { command: "session.interrupt", label: "Stop the current turn", fallback: "esc" },
+  { command: "prompt.editor", label: "Write prompt in $EDITOR", fallback: "ctrl+g" },
+  { command: "help.show", label: "Show this help" },
 ]
 
-function Section(props: { title: string; children: any }) {
-  const { theme } = useTheme()
-  return (
-    <box flexDirection="column" gap={0}>
-      <text attributes={TextAttributes.BOLD} fg={theme.text}>
-        {props.title}
-      </text>
-      <box flexDirection="column" paddingLeft={2}>
-        {props.children}
-      </box>
-    </box>
-  )
-}
+const TABS = ["General", "Commands", "Config"] as const
+type Tab = (typeof TABS)[number]
 
 function Row(props: { k: string; v: string; width: number }) {
   const { theme } = useTheme()
   return (
     <box flexDirection="row" gap={1}>
       <box width={props.width} flexShrink={0}>
-        <text fg={theme.text}>{props.k}</text>
+        <text fg={theme.text} wrapMode="none">
+          {props.k}
+        </text>
       </box>
       <text fg={theme.textMuted} wrapMode="word" flexShrink={1}>
         {props.v}
@@ -55,6 +45,14 @@ export function DialogHelp() {
   const dimensions = useTerminalDimensions()
   const slashes = useCommandSlashes()
   const shortcuts = KEYS.map((item) => ({ ...item, shortcut: useCommandShortcut(item.command) }))
+  const [tab, setTab] = createSignal<Tab>("General")
+
+  onMount(() => dialog.setSize("large"))
+
+  const stepTab = (dir: -1 | 1) => {
+    const idx = TABS.indexOf(tab())
+    setTab(TABS[(idx + dir + TABS.length) % TABS.length]!)
+  }
 
   const keys = createMemo(() =>
     shortcuts.flatMap((item) => {
@@ -62,75 +60,140 @@ export function DialogHelp() {
       return key ? [{ key, label: item.label }] : []
     }),
   )
+  const commandPriority = [
+    "/help",
+    "/models",
+    "/model",
+    "/mode",
+    "/compact",
+    "/diff",
+    "/undo",
+    "/redo",
+    "/new",
+    "/sessions",
+    "/context",
+    "/login",
+    "/keys",
+    "/connectors",
+    "/permissions",
+    "/trust",
+    "/status",
+    "/editor",
+    "/themes",
+    "/agents",
+    "/exit",
+  ]
   const commands = createMemo(() =>
     slashes()
-      .map((entry) => ({ key: entry.display, label: entry.description ?? "" }))
+      .map((entry) => ({ key: entry.display.trim(), label: entry.description ?? "" }))
       .filter((entry) => entry.key.startsWith("/"))
-      .sort((a, b) => a.key.localeCompare(b.key)),
+      .sort((a, b) => {
+        const ra = commandPriority.indexOf(a.key)
+        const rb = commandPriority.indexOf(b.key)
+        if (ra !== -1 && rb !== -1) return ra - rb
+        if (ra !== -1) return -1
+        if (rb !== -1) return 1
+        return a.key.localeCompare(b.key)
+      }),
   )
   const keyWidth = createMemo(() => Math.max(12, ...keys().map((item) => item.key.length)) + 1)
   const cmdWidth = createMemo(() => Math.max(12, ...commands().map((item) => item.key.length)) + 1)
 
   useBindings(() => ({
     bindings: [
+      { key: "left", desc: "Previous help tab", group: "Dialog", cmd: () => stepTab(-1) },
+      { key: "right", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
+      { key: "tab", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
       { key: "return", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
       { key: "escape", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
     ],
   }))
 
-  // The dialog opens a quarter of the way down the screen. Below that: the panel's top padding,
-  // the title row and its gap, the list, the bottom padding, and one spare row so the panel
-  // never touches the prompt.
-  const listHeight = createMemo(() => {
-    const height = dimensions().height
-    return Math.max(6, height - Math.floor(height / 4) - 6)
-  })
+  // Never overlap the prompt area at the bottom, even on 24-36 row terminals.
+  const listHeight = createMemo(() => Math.max(6, dimensions().height - 15))
 
   return (
     <box paddingLeft={2} paddingRight={2} paddingBottom={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between">
-        <text attributes={TextAttributes.BOLD} fg={theme.text}>
-          Keys and commands
-        </text>
+        <box flexDirection="row" gap={2}>
+          <text attributes={TextAttributes.BOLD} fg={theme.text}>
+            Help
+          </text>
+          <For each={TABS}>
+            {(name) => (
+              <box
+                paddingLeft={1}
+                paddingRight={1}
+                backgroundColor={tab() === name ? theme.primary : undefined}
+                onMouseUp={() => setTab(name)}
+              >
+                <text fg={tab() === name ? selectedForeground(theme, theme.primary) : theme.textMuted}>{name}</text>
+              </box>
+            )}
+          </For>
+        </box>
         <text fg={theme.textMuted} onMouseUp={() => dialog.clear()}>
-          esc
+          ←/→ tab · esc
         </text>
       </box>
-      {/* No flexDirection on the scrollbox itself: its root lays the viewport and the scrollbar
-          side by side, and "column" stacked the scrollbar under a clipped list. */}
       <scrollbox maxHeight={listHeight()}>
-        <box flexDirection="column" gap={1} paddingBottom={1}>
-          <Section title="Keys">
-            <For each={keys()}>{(item) => <Row k={item.key} v={item.label} width={keyWidth()} />}</For>
-          </Section>
-
-          <Show when={commands().length > 0}>
-            <Section title="Slash commands">
-              <For each={commands()}>{(item) => <Row k={item.key} v={item.label} width={cmdWidth()} />}</For>
-            </Section>
-          </Show>
-
-          <Section title="Permissions">
+        <Show when={tab() === "General"}>
+          <box flexDirection="column" gap={1} paddingBottom={1}>
             <text fg={theme.textMuted} wrapMode="word">
-              Manual is the default: file edits and shell commands ask first, with Allow once, Allow always or
-              Reject. Auto runs tools without asking and shows ⏵⏵ auto in the composer. Plan reads and plans and
-              makes no edits. Switch with /mode.
+              Praex reads, edits and runs code in your repository. Use ! for inline shell, / for commands, @ for files,
+              and ? on an empty prompt for all shortcuts.
             </text>
-          </Section>
-
-          <Section title="Account and models">
-            <Row k="/login" v="Sign in with Google for the hosted models. No card, no key." width={14} />
-            <Row k="/models" v="One hosted model is free with a Praex account; Pro and Max add the larger ones." width={14} />
-            <Row k="/keys" v="Use your own model key: OpenAI, Anthropic, Google, Ollama and more." width={14} />
-            <Row k="praex update" v="Update the CLI. Patch updates install themselves." width={14} />
-          </Section>
-
-          <Section title="Config">
-            <Row k="~/.config/praex/config.json" v="Global settings (providers, model, MCP servers)." width={30} />
-            <Row k="praex.json" v="Per-project settings, in the project root." width={30} />
-            <Row k="~/.config/praex/tui.json" v="Keybinds and theme for the TUI." width={30} />
-          </Section>
-        </box>
+            <box flexDirection="column" gap={0}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text}>
+                Shortcuts
+              </text>
+              <box flexDirection="column" paddingLeft={2}>
+                <For each={keys()}>{(item) => <Row k={item.key} v={item.label} width={keyWidth()} />}</For>
+              </box>
+            </box>
+            <box flexDirection="column" gap={0}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text}>
+                Permissions
+              </text>
+              <box paddingLeft={2}>
+                <text fg={theme.textMuted} wrapMode="word">
+                  Manual is the default: edits, commands and memory writes ask first (press 1 Allow once, 2 Allow
+                  session/project, or 3 Reject). Auto mode runs tools without asking. Switch with shift+tab or /mode.
+                </text>
+              </box>
+            </box>
+          </box>
+        </Show>
+        <Show when={tab() === "Commands"}>
+          <box flexDirection="column" paddingBottom={1}>
+            <For each={commands()}>{(item) => <Row k={item.key} v={item.label} width={cmdWidth()} />}</For>
+          </box>
+        </Show>
+        <Show when={tab() === "Config"}>
+          <box flexDirection="column" gap={1} paddingBottom={1}>
+            <box flexDirection="column" gap={0}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text}>
+                Account and models
+              </text>
+              <box flexDirection="column" paddingLeft={2}>
+                <Row k="/login" v="Sign in with Google for hosted Praex models." width={14} />
+                <Row k="/models" v="Switch between hosted, local Ollama/vLLM or BYOK models." width={14} />
+                <Row k="/keys" v="Add API keys for OpenAI, Anthropic, Google, OpenRouter and more." width={14} />
+                <Row k="praex update" v="Check for and install CLI updates." width={14} />
+              </box>
+            </box>
+            <box flexDirection="column" gap={0}>
+              <text attributes={TextAttributes.BOLD} fg={theme.text}>
+                Files
+              </text>
+              <box flexDirection="column" paddingLeft={2}>
+                <Row k="~/.config/praex/config.json" v="Global settings (providers, model, MCP servers)." width={30} />
+                <Row k="praex.json" v="Per-project settings in your repository root." width={30} />
+                <Row k="~/.config/praex/tui.json" v="TUI theme and custom keybindings." width={30} />
+              </box>
+            </box>
+          </box>
+        </Show>
       </scrollbox>
     </box>
   )

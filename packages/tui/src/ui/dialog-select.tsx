@@ -220,7 +220,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   })
 
   const dimensions = useTerminalDimensions()
-  const height = createMemo(() => Math.min(rows(), Math.floor(dimensions().height / 2) - 6))
+  // Leave the prompt area at the bottom completely uncovered even on 24-36 row terminals.
+  const height = createMemo(() => Math.max(4, Math.min(rows(), dimensions().height - 15)))
 
   const selected = createMemo(() => flat()[store.selected])
 

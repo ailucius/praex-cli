@@ -411,6 +411,33 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               }
             }
 
+            if (permission === "memory") {
+              const meta = props.request.metadata ?? {}
+              const action = typeof meta["action"] === "string" ? meta["action"] : "remember"
+              const titleText = typeof meta["title"] === "string" ? meta["title"] : ""
+              const slug = typeof meta["slug"] === "string" ? meta["slug"] : ""
+              const contentText = typeof meta["content"] === "string" ? meta["content"] : ""
+              const heading =
+                action === "forget"
+                  ? `Forget memory "${slug}"?`
+                  : action === "overwrite"
+                    ? `Overwrite existing memory "${titleText || slug}"?`
+                    : `Save memory "${titleText || slug}"?`
+              return {
+                icon: "◆",
+                title: heading,
+                body: (
+                  <Show when={contentText}>
+                    <box paddingLeft={1}>
+                      <text fg={theme.textMuted} wrapMode="word">
+                        {contentText.slice(0, 300)}
+                      </text>
+                    </box>
+                  </Show>
+                ),
+              }
+            }
+
             if (permission === "doom_loop") {
               return {
                 icon: "⟳",
@@ -436,18 +463,34 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
 
           const current = info()
 
+          const alwaysLabel = (() => {
+            if (props.request.permission === "edit") return "2 Allow edits (session)"
+            if (props.request.permission === "memory") return "2 Allow memory (project)"
+            const first = props.request.always[0]
+            if (first && first !== "*" && first.length <= 24) return `2 Allow "${first}" (project)`
+            return "2 Allow in project"
+          })()
+          const questionTitle = (() => {
+            if (props.request.permission === "edit") return `Do you want to ${current.title.charAt(0).toLowerCase()}${current.title.slice(1)}?`
+            if (props.request.permission === "bash") return "Do you want to run this command?"
+            if (props.request.permission === "memory") return current.title
+            return "Permission required"
+          })()
+
           const header = () => (
             <box flexDirection="column" gap={0}>
               <box flexDirection="row" gap={1} flexShrink={0}>
                 <text fg={theme.warning}>{"△"}</text>
-                <text fg={theme.text}>Permission required</text>
+                <text fg={theme.text}>{questionTitle}</text>
               </box>
-              <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
-                <text fg={theme.textMuted} flexShrink={0}>
-                  {current.icon}
-                </text>
-                <text fg={theme.text}>{current.title}</text>
-              </box>
+              <Show when={props.request.permission !== "memory"}>
+                <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
+                  <text fg={theme.textMuted} flexShrink={0}>
+                    {current.icon}
+                  </text>
+                  <text fg={theme.text}>{current.title}</text>
+                </box>
+              </Show>
               <Show when={guard()}>
                 <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
                   <text fg={theme.warning} flexShrink={0}>
@@ -461,14 +504,14 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
 
           const body = (
             <Prompt
-              title="Permission required"
+              title={questionTitle}
               header={header()}
               body={current.body}
               // 5 Dec: nothing to save (a web fetch of an unusual URL), so no "Allow always"
               options={
                 props.request.always.length
-                  ? { once: "Allow once", always: "Allow always", reject: "Reject" }
-                  : { once: "Allow once", reject: "Reject" }
+                  ? { once: "1 Allow once", always: alwaysLabel, reject: "3 Reject / tell Praex" }
+                  : { once: "1 Allow once", reject: "2 Reject / tell Praex" }
               }
               escapeKey="reject"
               fullscreen
@@ -669,6 +712,25 @@ function Prompt<const T extends Record<string, string>>(props: {
         group: "Permission",
         cmd: () => props.onSelect(store.selected),
       },
+      // Single-key numeric shortcuts (1/2/3) + y/a/n matching Claude Code's approval speed.
+      ...keys.map((k, index) => ({
+        key: String(index + 1),
+        desc: `Pick option ${index + 1}`,
+        group: "Permission",
+        cmd: () => {
+          setStore("selected", k)
+          props.onSelect(k)
+        },
+      })),
+      ...(keys.includes("once" as keyof T)
+        ? [{ key: "y", desc: "Allow once", group: "Permission", cmd: () => props.onSelect("once" as keyof T) }]
+        : []),
+      ...(keys.includes("always" as keyof T)
+        ? [{ key: "a", desc: "Allow always", group: "Permission", cmd: () => props.onSelect("always" as keyof T) }]
+        : []),
+      ...(keys.includes("reject" as keyof T)
+        ? [{ key: "n", desc: "Reject", group: "Permission", cmd: () => props.onSelect("reject" as keyof T) }]
+        : []),
       ...(props.escapeKey
         ? [
             {
@@ -759,7 +821,7 @@ function Prompt<const T extends Record<string, string>>(props: {
             </text>
           </Show>
           <text fg={theme.text}>
-            {"⇆"} <span style={{ fg: theme.textMuted }}>select</span>
+            1-{keys.length} <span style={{ fg: theme.textMuted }}>pick</span>
           </text>
           <text fg={theme.text}>
             enter <span style={{ fg: theme.textMuted }}>confirm</span>

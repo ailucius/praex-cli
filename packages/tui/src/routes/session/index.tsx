@@ -1616,6 +1616,7 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   const ctx = use()
   const { theme } = useTheme()
   const praex = usePraex()
+  const local = useLocal()
   const sync = useSync()
   const messages = createMemo(() => sync.data.message[props.message.sessionID] ?? [])
   const model = createMemo(() => Model.name(ctx.providers(), props.message.providerID, props.message.modelID))
@@ -1655,12 +1656,14 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   const duration = createMemo(() => {
     if (!final()) return 0
     if (!props.message.time.completed) return 0
-    // Measured from the turn's first step, so a prompt that waited in the queue is not
-    // charged for the wait.
+    // Measured from the turn's first step, minus time spent waiting on human approval/questions,
+    // so an 85-second approval pause on a 2-second task reports 2s instead of 1m 27s.
     const user = messages().find((x) => x.role === "user" && x.id === props.message.parentID)
     const start = firstStep()?.time.created ?? user?.time?.created
     if (!start) return 0
-    return props.message.time.completed - start
+    const end = props.message.time.completed
+    const waited = sync.waitMsBetween(props.message.sessionID, start, end)
+    return Math.max(0, end - start - waited)
   })
 
   const sessionStatus = createMemo(() => sync.data.session_status?.[props.message.sessionID]?.type ?? "idle")
@@ -1682,28 +1685,35 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     const name = model().split(" · ")[0]
     const agent =
       props.message.mode && props.message.mode !== "build" ? `${Locale.titlecase(props.message.mode)} · ` : ""
+    const activeModel = local.model.current()
+    const sameModel =
+      activeModel &&
+      activeModel.providerID === props.message.providerID &&
+      activeModel.modelID === props.message.modelID
+    const modelSuffix = sameModel ? "" : ` · ${name}`
     const took = (() => {
       const end = props.message.time.completed ?? (aborted || failed ? Date.now() : undefined)
       const start = firstStep()?.time.created ?? props.message.time.created
       if (!end || !start) return
-      return formatTook(end - start)
+      const waited = sync.waitMsBetween(props.message.sessionID, start, end)
+      return formatTook(Math.max(0, end - start - waited))
     })()
     if (aborted)
       return {
         glyph: "◼",
         color: theme.textMuted,
-        text: `${agent}Interrupted${took ? ` after ${took}` : ""} · ${name}`,
+        text: `${agent}Interrupted${took ? ` after ${took}` : ""}${modelSuffix}`,
       }
     if (failed)
-      return { glyph: "✕", color: theme.error, text: `${agent}Stopped${took ? ` after ${took}` : ""} · ${name}` }
-    if (stopped && !final()) return { glyph: "◼", color: theme.textMuted, text: `${agent}Stopped · ${name}` }
+      return { glyph: "✕", color: theme.error, text: `${agent}Stopped${took ? ` after ${took}` : ""}${modelSuffix}` }
+    if (stopped && !final()) return { glyph: "◼", color: theme.textMuted, text: `${agent}Stopped${modelSuffix}` }
     // 10-22: a reply that hit the output limit stops mid-sentence; it is not done.
     if (props.message.finish === "length")
-      return { glyph: "◼", color: theme.textMuted, text: `${agent}Cut off at the length limit · ${name}` }
+      return { glyph: "◼", color: theme.textMuted, text: `${agent}Cut off at the length limit${modelSuffix}` }
     // 10-27 (Tide design, founder's pick): a quick clean finish shows nothing, the reply's ∿ already marks it. A long
-    // turn gets "✓ 1m 12s · Velox III" with a laurel-gold check, the rest in grey.
+    // turn gets "✓ 1m 12s" (plus model only when it differs from the active composer model).
     if (duration() < DONE_LINE_MIN_MS) return
-    return { glyph: "✓", color: theme.accent, text: `${agent}${formatTook(duration())} · ${name}` }
+    return { glyph: "✓", color: theme.accent, text: `${agent}${formatTook(duration())}${modelSuffix}` }
   })
 
   // The subagent keys are offered while a task in this step works; a finished task row is
@@ -1736,8 +1746,9 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     )
   })
 
-  // The run receipt (util/receipt) under the closing reply of a finished turn: what the turn
-  // changed, ran, could not run and installed, worked out from its tool calls.
+  // The run receipt (util/receipt) under the closing reply of a finished turn: show it when a turn
+  // is substantial enough to need a rollup (multiple files/steps, failures, or installs) so tiny
+  // 1-2 tool turns do not repeat the exact tool lines sitting directly above.
   const receipt = createMemo(() => {
     if (!final() || props.message.error) return []
     const list = messages()
@@ -1745,8 +1756,16 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     const from = list.findLast((x) => x.role === "user" && x.id < first)?.id ?? first
     const turn = list.filter((x) => x.id >= from && x.id <= props.message.id)
     const parts = (role: string) => turn.flatMap((x) => (x.role === role ? (sync.data.part[x.id] ?? []) : []))
+    const assistantParts = parts("assistant")
     const asked = parts("user").flatMap((part) => (part.type === "text" && !part.synthetic ? part.text : []))
-    return runReceipt(parts("assistant"), asked.join("\n"))
+    const lines = runReceipt(assistantParts, asked.join("\n"))
+    if (lines.length === 0) return []
+    const toolCount = assistantParts.filter((p) => p.type === "tool").length
+    const hasNotable = lines.some(
+      (l) => l.label === "Could not run" || l.label === "Installed" || l.text.includes("failed") || l.text.includes(","),
+    )
+    if (toolCount <= 3 && !hasNotable) return []
+    return lines
   })
 
   return (
@@ -2193,6 +2212,9 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
           <Match when={display() === "skill"}>
             <Skill {...toolprops} />
           </Match>
+          <Match when={display() === "memory"}>
+            <MemoryToolRow {...toolprops} />
+          </Match>
           <Match when={display() === "invalid"}>
             <Invalid {...toolprops} />
           </Match>
@@ -2274,6 +2296,28 @@ type ToolProps = {
 }
 // The model asked for a tool that does not exist, or with arguments that could not be read. The harness has
 // already told the model; the screen says it in plain words instead of the raw `invalid [tool=…, error=…]` row.
+function MemoryToolRow(props: ToolProps) {
+  const action = createMemo(() => stringValue(props.input.action) || stringValue(props.metadata.action) || "recall")
+  const titleText = createMemo(() => stringValue(props.input.title) || stringValue(props.metadata.title))
+  const slug = createMemo(() => stringValue(props.input.slug) || stringValue(props.metadata.slug))
+  const label = createMemo(() => {
+    const a = action()
+    const name = titleText() || slug()
+    if (a === "remember") {
+      const updated = props.metadata.overwritten === true
+      return name ? `${updated ? "Updated" : "Remembered"} "${name}"` : "Saved memory"
+    }
+    if (a === "forget") return name ? `Forgot memory "${name}"` : "Forgot memory"
+    return name ? `Recalled memory "${name}"` : "Checked saved memories"
+  })
+  const icon = createMemo(() => (action() === "remember" ? "◆" : action() === "forget" ? "×" : "→"))
+  return (
+    <InlineTool icon={icon()} pending="Updating memory" complete={true} part={props.part}>
+      {label()}
+    </InlineTool>
+  )
+}
+
 function Invalid(props: ToolProps) {
   const name = createMemo(() => stringValue(props.input.tool) || "a tool")
   return (

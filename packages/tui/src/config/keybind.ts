@@ -73,7 +73,7 @@ export const Definitions = {
   diff_toggle_view: keybind("v", "Toggle diff viewer split or unified view"),
   diff_help: keybind("?", "Show more diff viewer shortcuts"),
 
-  editor_open: keybind("<leader>e", "Open external editor"),
+  editor_open: keybind("ctrl+g,<leader>e", "Open external editor"),
   theme_list: keybind("<leader>t", "List available themes"),
   theme_switch_mode: keybind("none", "Switch between light and dark theme mode"),
   theme_mode_lock: keybind("none", "Lock or unlock theme mode"),
@@ -116,7 +116,7 @@ export const Definitions = {
   stash_delete: keybind("ctrl+d", "Delete stash entry"),
   model_provider_list: keybind("ctrl+a", "Open provider list from model dialog"),
   model_favorite_toggle: keybind("ctrl+f", "Toggle model favorite status"),
-  model_list: keybind("<leader>m", "List available models"),
+  model_list: keybind("alt+p,<leader>m", "List available models"),
   model_cycle_recent: keybind("f2", "Next recently used model"),
   model_cycle_recent_reverse: keybind("shift+f2", "Previous recently used model"),
   model_cycle_favorite: keybind("none", "Next favorite model"),

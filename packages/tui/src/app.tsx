@@ -256,7 +256,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
       yield* Effect.tryPromise(async () => {
         // Prewarm palette before ThemeProvider mounts so `system` theme avoids a first-paint fallback flash.
         void renderer.getPalette({ size: 16 }).catch(() => undefined)
-        const mode = (await renderer.waitForThemeMode(1000)) ?? "dark"
+        const mode = (await renderer.waitForThemeMode(150)) ?? "dark"
         if (renderer.isDestroyed) return
 
         await render(() => {
@@ -713,7 +713,7 @@ function App(props: {
         category: "Agent",
         slashName: "models",
         // Bias /mo toward /models over /move without changing global fuzzy scoring.
-        slashAliases: ["mo"],
+        slashAliases: ["model", "mo"],
         run: () => {
           dialog.replace(() => <DialogModel />)
         },
@@ -766,7 +766,7 @@ function App(props: {
       {
         name: "mcp.list",
         // 28 Nov: named for what it is to the user; the old names stay as aliases.
-        title: "Connectors: tools Praex can use",
+        title: "Manage connectors and MCP tools",
         category: "Agent",
         slashName: "connectors",
         slashAliases: ["mcps", "mcp"],

@@ -452,7 +452,40 @@ export function Autocomplete(props: {
       })
     }
 
-    results.sort((a, b) => a.display.localeCompare(b.display))
+    // Order by likely everyday use (like Claude Code) rather than alphabetically opening on /agents.
+    const PRIORITY = [
+      "/help",
+      "/models",
+      "/mode",
+      "/compact",
+      "/diff",
+      "/undo",
+      "/new",
+      "/sessions",
+      "/keys",
+      "/login",
+      "/permissions",
+      "/context",
+      "/usage",
+      "/copy",
+      "/export",
+      "/editor",
+      "/fork",
+      "/share",
+      "/init",
+      "/connectors",
+      "/agents",
+      "/browser",
+      "/exit",
+    ]
+    const rank = (display: string) => {
+      const idx = PRIORITY.indexOf(display.trim())
+      return idx === -1 ? PRIORITY.length : idx
+    }
+    results.sort((a, b) => {
+      const diff = rank(a.display) - rank(b.display)
+      return diff !== 0 ? diff : a.display.localeCompare(b.display)
+    })
 
     const max = firstBy(results, [(x) => x.display.length, "desc"])?.display.length
     if (!max) return results
@@ -462,29 +495,28 @@ export function Autocomplete(props: {
     }))
   })
 
-  const options = createMemo((prev: AutocompleteOption[] | undefined) => {
+  function filterOptions(searchValue: string, mode: "@" | "/", prev?: AutocompleteOption[]): AutocompleteOption[] {
     const filesValue = files()
     const referenceMatchValue = referenceMatch()
     const agentsValue = agents()
     const referenceAliasesValue = referenceAliases()
     const commandsValue = commands()
-    const searchValue = search()
 
-    if (store.visible === "@" && referenceMatchValue) {
+    if (mode === "@" && referenceMatchValue) {
       return referenceAliasesValue.filter((item) => item.display === `@${referenceMatchValue.name}`)
     }
 
     // Files come from fff already fuzzy ranked and filtered
     // it shouldn't be additionally sorted by fuzzysort as it will loose the results
-    const fileOptions: AutocompleteOption[] = store.visible === "@" ? filesValue || [] : []
+    const fileOptions: AutocompleteOption[] = mode === "@" ? filesValue || [] : []
     const nonFileOptions: AutocompleteOption[] =
-      store.visible === "@" ? [...referenceAliasesValue, ...agentsValue, ...mcpResources()] : [...commandsValue]
+      mode === "@" ? [...referenceAliasesValue, ...agentsValue, ...mcpResources()] : [...commandsValue]
 
     if (!searchValue) {
       return [...nonFileOptions, ...fileOptions]
     }
 
-    if (files.loading && prev && prev.length > 0) {
+    if (mode === "@" && files.loading && prev && prev.length > 0) {
       return prev
     }
 
@@ -493,14 +525,14 @@ export function Autocomplete(props: {
         keys: [
           (obj) => removeLineRange((obj.value ?? obj.display).trimEnd()),
           // Match description for slash commands only; for "@" it surfaced unrelated items.
-          ...(store.visible === "/" ? ["description" as const] : []),
+          ...(mode === "/" ? ["description" as const] : []),
           (obj) => obj.aliases?.join(" ") ?? "",
         ],
         limit: 10,
         scoreFn: (objResults) => {
           const displayResult = objResults[0]
           let score = objResults.score
-          if (displayResult && displayResult.target.startsWith(store.visible + searchValue)) {
+          if (displayResult && displayResult.target.startsWith(mode + searchValue)) {
             score *= 2
           }
           const frecencyScore = objResults.obj.path ? frecency.getFrecency(objResults.obj.path) : 0
@@ -510,6 +542,12 @@ export function Autocomplete(props: {
       .map((arr) => arr.obj)
 
     return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
+  }
+
+  const options = createMemo((prev: AutocompleteOption[] | undefined) => {
+    const mode = store.visible
+    if (!mode) return []
+    return filterOptions(search(), mode, prev)
   })
 
   createEffect(() => {
@@ -539,7 +577,29 @@ export function Autocomplete(props: {
   }
 
   function select() {
-    const selected = options()[store.selected]
+    const mode = store.visible
+    let selected: AutocompleteOption | undefined
+    if (mode === "/") {
+      // Read live text directly so fast bursts like `/help<Enter>` never select a stale unfiltered item
+      // before Solid's async search effect flushes.
+      const input = props.input()
+      const liveQuery = input.getTextRange(store.index + 1, input.cursorOffset).trim()
+      if (liveQuery) {
+        const lower = liveQuery.toLowerCase()
+        const exact = commands().find((opt) => {
+          const name = (opt.value ?? opt.display).trim().toLowerCase()
+          if (name === "/" + lower) return true
+          return Boolean(opt.aliases?.some((a) => a.toLowerCase() === lower))
+        })
+        if (exact) {
+          selected = exact
+        } else {
+          const liveList = filterOptions(liveQuery, "/")
+          selected = liveList[0]
+        }
+      }
+    }
+    selected ??= options()[store.selected]
     if (!selected) return
     hide()
     selected.onSelect?.()
@@ -672,7 +732,9 @@ export function Autocomplete(props: {
             (store.visible === "/" && value.match(/^\S+\s+\S+\s*$/))
           ) {
             hide()
+            return
           }
+          setSearch(props.input().getTextRange(store.index + 1, props.input().cursorOffset) || "")
           return
         }
 
@@ -684,6 +746,7 @@ export function Autocomplete(props: {
         if (value.startsWith("/") && !value.slice(0, offset).match(/\s/)) {
           show("/")
           setStore("index", 0)
+          setSearch(value.slice(1, offset))
           return
         }
 
@@ -692,6 +755,7 @@ export function Autocomplete(props: {
         if (idx !== undefined) {
           show("@")
           setStore("index", idx)
+          setSearch(value.slice(idx + 1, offset))
         }
       },
     })
@@ -701,8 +765,10 @@ export function Autocomplete(props: {
     const count = options().length || 1
     if (!store.visible) return Math.min(10, count)
     positionTick()
-    return Math.min(10, count, Math.max(1, props.anchor().y))
+    return Math.min(10, count, Math.max(1, props.anchor().y - 2))
   })
+  const hasHeader = createMemo(() => store.visible !== false && options().length > 0)
+  const totalHeight = createMemo(() => height() + (hasHeader() ? 1 : 0))
 
   let scroll: ScrollBoxRenderable
   const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
@@ -711,11 +777,27 @@ export function Autocomplete(props: {
     <box
       visible={store.visible !== false}
       position="absolute"
-      top={position().y - height()}
+      top={position().y - totalHeight()}
       left={position().x}
       width={position().width}
+      height={totalHeight()}
+      flexDirection="column"
       zIndex={100}
     >
+      <Show when={hasHeader()}>
+        <box
+          backgroundColor={theme.backgroundMenu}
+          paddingLeft={2}
+          paddingRight={2}
+          flexDirection="row"
+          justifyContent="space-between"
+        >
+          <text fg={theme.textMuted}>
+            {store.visible === "/" ? "Commands" : "References"} · {store.selected + 1}/{options().length}
+          </text>
+          <text fg={theme.textMuted}>↑↓ · enter · esc</text>
+        </box>
+      </Show>
       <scrollbox
         ref={(r: ScrollBoxRenderable) => (scroll = r)}
         backgroundColor={theme.backgroundMenu}

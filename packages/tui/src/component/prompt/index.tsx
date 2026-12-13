@@ -54,7 +54,14 @@ import { createFadeIn } from "../../util/signal"
 import { DialogSkill } from "../dialog-skill"
 import { DialogWorkspaceUnavailable } from "../dialog-workspace-unavailable"
 import { useArgs } from "../../context/args"
-import { OPENCODE_BASE_MODE, useBindings, useCommandShortcut, useLeaderActive, useOpencodeKeymap } from "../../keymap"
+import {
+  OPENCODE_BASE_MODE,
+  useBindings,
+  useCommandShortcut,
+  useCommandSlashes,
+  useLeaderActive,
+  useOpencodeKeymap,
+} from "../../keymap"
 import { useTuiConfig } from "../../config"
 import { isDefaultTitle } from "../../util/session"
 import { installedUpdate } from "../../context/status-items"
@@ -180,6 +187,7 @@ export function Prompt(props: PromptProps) {
   const history = usePromptHistory()
   const stash = usePromptStash()
   const keymap = useOpencodeKeymap()
+  const commandSlashes = useCommandSlashes()
   const agentShortcut = useCommandShortcut("agent.cycle")
   const paletteShortcut = useCommandShortcut("command.palette.show")
   const modeShortcut = useCommandShortcut("permission.mode.cycle")
@@ -541,13 +549,9 @@ export function Prompt(props: PromptProps) {
           }
           if (!props.sessionID) return
 
-          setStore("interrupt", store.interrupt + 1)
-
-          setTimeout(() => {
-            setStore("interrupt", 0)
-          }, 5000)
-
-          if (store.interrupt >= 2) {
+          // Single Esc aborts immediately when the session is actively working (matches Pi & Claude Code).
+          const busy = status().type !== "idle"
+          if (busy || store.interrupt >= 1) {
             const sessionID = props.sessionID
             setStore("interrupt", 0)
             // Queued messages come back to the composer first, so interrupting never sends them
@@ -564,7 +568,14 @@ export function Prompt(props: PromptProps) {
                 duration: 4000,
               })
             })
+            dialog.clear()
+            return
           }
+
+          setStore("interrupt", store.interrupt + 1)
+          setTimeout(() => {
+            setStore("interrupt", 0)
+          }, 5000)
           dialog.clear()
         },
       },
@@ -1156,6 +1167,22 @@ export function Prompt(props: PromptProps) {
     }
     if (props.disabled) return false
     if (workspace.creating() || move.creating()) return false
+    // Fast burst typing (e.g. `/help` + Enter arriving in one packet) can reach submitInner()
+    // before autocomplete opens or flushes its filter. Match exact TUI slash commands directly.
+    const rawTrimmed = store.prompt.input.trim()
+    if (rawTrimmed.startsWith("/") && !/\s/.test(rawTrimmed)) {
+      const cmdLower = rawTrimmed.slice(1).toLowerCase()
+      const slashMatch = commandSlashes().find((entry) => {
+        const name = entry.display.trim().toLowerCase()
+        if (name === "/" + cmdLower) return true
+        return Boolean(entry.aliases?.some((a) => a.toLowerCase() === cmdLower))
+      })
+      if (slashMatch) {
+        ref.reset()
+        slashMatch.onSelect?.()
+        return true
+      }
+    }
     if (auto()?.visible) return false
     if (!store.prompt.input) return false
     const agent = local.agent.current()
