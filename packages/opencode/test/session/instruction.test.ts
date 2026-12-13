@@ -22,9 +22,13 @@ const it = testEffect(Layer.mergeAll(CrossSpawnSpawner.defaultLayer, NodeFileSys
 
 const configLayer = TestConfig.layer()
 
-const instructionLayer = (global: Partial<Global.Interface>, flags: Partial<RuntimeFlags.Info> = {}) =>
+const instructionLayer = (
+  global: Partial<Global.Interface>,
+  flags: Partial<RuntimeFlags.Info> = {},
+  cfg = configLayer,
+) =>
   Instruction.layer.pipe(
-    Layer.provide(configLayer),
+    Layer.provide(cfg),
     Layer.provide(FSUtil.defaultLayer),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Global.layerWith(global)),
@@ -32,9 +36,9 @@ const instructionLayer = (global: Partial<Global.Interface>, flags: Partial<Runt
   )
 
 const provideInstruction =
-  (global: Partial<Global.Interface>, flags?: Partial<RuntimeFlags.Info>) =>
+  (global: Partial<Global.Interface>, flags?: Partial<RuntimeFlags.Info>, cfg = configLayer) =>
   <A, E, R>(self: Effect.Effect<A, E, R>) =>
-    self.pipe(Effect.provide(instructionLayer(global, flags)))
+    self.pipe(Effect.provide(instructionLayer(global, flags, cfg)))
 
 const write = (filepath: string, content: string) =>
   Effect.gen(function* () {
@@ -198,7 +202,36 @@ describe("Instruction.resolve", () => {
     ),
   )
 
-  test.todo("fetches remote instructions from config URLs via HttpClient", () => {})
+  it.live("caches remote http(s) instructions across repeated system() calls", () =>
+    Effect.gen(function* () {
+      let hits = 0
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            fetch: () => {
+              hits++
+              return new Response(`# Remote Rules v${hits}`, { status: 200, headers: { "content-type": "text/plain" } })
+            },
+          }),
+        ),
+        (srv) => Effect.sync(() => srv.stop(true)),
+      )
+      const remoteUrl = new URL("/rules.md", server.url).toString()
+      const projectTmp = yield* tmpdirScoped()
+      const globalTmp = yield* tmpdirScoped()
+      const cfg = TestConfig.layer({ get: () => Effect.succeed({ instructions: [remoteUrl] }) })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* Instruction.Service
+        const first = yield* svc.system()
+        const second = yield* svc.system()
+        expect(hits).toBe(1)
+        expect(first).toEqual([`Instructions from: ${remoteUrl}\n# Remote Rules v1`])
+        expect(second).toEqual(first)
+      }).pipe(provideInstance(projectTmp), provideInstruction({ home: globalTmp, config: globalTmp }, {}, cfg))
+    }),
+  )
 })
 
 describe("Instruction.system", () => {

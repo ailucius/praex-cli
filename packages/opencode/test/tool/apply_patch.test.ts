@@ -530,4 +530,40 @@ EOF`
       expect(yield* readText(target)).toBe(`He said "hi"\nsome${emDash}dash\nend\n`)
     }),
   )
+
+  it.instance(
+    "includes movePath in edit permission patterns and checks external_directory for movePath",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const { ctx, calls } = makeCtx()
+        const src = path.join(test.directory, "src.txt")
+        yield* writeText(src, "alpha\n")
+
+        const outsideDest = path.resolve(test.directory, "..", `moved-${Date.now()}.txt`)
+        const relOutside = path.relative(test.directory, outsideDest)
+        const patchText = [
+          "*** Begin Patch",
+          "*** Update File: src.txt",
+          `*** Move to: ${relOutside}`,
+          "@@",
+          "-alpha",
+          "+beta",
+          "*** End Patch",
+        ].join("\n")
+
+        try {
+          yield* execute({ patchText }, ctx)
+          const extCalls = calls.filter((c) => c.permission === "external_directory")
+          expect(extCalls.length).toBeGreaterThanOrEqual(1)
+          const editCall = calls.find((c) => c.permission === "edit")
+          expect(editCall).toBeDefined()
+          expect(editCall?.patterns).toContain("src.txt")
+          expect(editCall?.patterns).toContain(relOutside.replaceAll("\\", "/"))
+        } finally {
+          yield* Effect.promise(() => fs.rm(outsideDest, { force: true }))
+        }
+      }),
+    { git: true },
+  )
 })

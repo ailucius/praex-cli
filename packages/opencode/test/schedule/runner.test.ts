@@ -95,13 +95,19 @@ describe("pure helpers", () => {
 
   test("runArgs", () => {
     const s = sched("/r")
-    expect(runArgs(s, "/w", false)).toEqual(["run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "fix the flaky test\nand more"])
+    expect(runArgs(s, "/w", false)).toEqual(["run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--", "fix the flaky test\nand more"])
     expect(runArgs({ ...s, model: "praex/faber" }, "/w", true)).toEqual([
       "run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--model", "praex/faber", "--trust-workspace",
-      "fix the flaky test\nand more",
+      "--", "fix the flaky test\nand more",
+    ])
+    expect(runArgs({ ...s, prompt: "--flag-looking prompt" }, "/w", false)).toEqual([
+      "run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--", "--flag-looking prompt",
     ])
     expect(runArgs({ ...s, prompt: "/review src lib" }, "/w", false)).toEqual([
-      "run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--command", "review", "src", "lib",
+      "run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--command", "review", "--", "src", "lib",
+    ])
+    expect(runArgs({ ...s, prompt: "/review" }, "/w", false)).toEqual([
+      "run", "--dir", "/w", "--format", "json", "--title", "Scheduled: nightly", "--command", "review",
     ])
   })
 
@@ -772,6 +778,73 @@ describe("runSchedule save step and branches", () => {
     expect(r3.branch).toBe("praex/schedule/nightly/20261210-0905-3")
     expect(git(repo, "show", `${r1.branch}:a.txt`)).toBe("first")
     expect(git(repo, "show", `${r2.branch}:a.txt`)).toBe("second")
+  })
+
+  test("24h HUNG_LOCK_MS takeover is reachable even while an earlier run is still hung", async () => {
+    const repo = makeRepo()
+    let starts = 0
+    const hung = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    let clock = NOW
+    const { deps } = setup(
+      async () => {
+        starts++
+        if (starts === 1) {
+          entered.resolve()
+          await hung.promise
+        }
+        return { code: 0, timedOut: false }
+      },
+      { now: () => clock },
+    )
+    const first = runSchedule(sched(repo), deps)
+    await entered.promise
+    // Still under 24h -> skipped
+    clock = NOW + 60_000
+    expect((await runSchedule(sched(repo), deps)).result).toBe("skipped")
+    expect(starts).toBe(1)
+    // Past 24h HUNG_LOCK_MS -> SQLite lock was not held across the run, so takeover succeeds
+    clock = NOW + HUNG_LOCK_MS + 1000
+    const second = await runSchedule(sched(repo), deps)
+    expect(second.result).toBe("no-changes")
+    expect(starts).toBe(2)
+    hung.resolve()
+    await first
+  })
+
+  test("never unlinks main repo .git/index.lock when worktree path resolves to the main repository", async () => {
+    const repo = makeRepo()
+    const indexLock = path.join(repo, ".git", "index.lock")
+    fs.writeFileSync(indexLock, "active-main-lock")
+    const { deps } = setup(async () => ({ code: 0, timedOut: false }))
+    // Point worktrees/<name> directly at the main repo via its parent dir + basename
+    deps.paths.worktrees = path.dirname(repo)
+    const rec = await runSchedule(sched(repo, { name: path.basename(repo) }), deps)
+    expect(rec.result).toBe("failed")
+    expect(rec.reason).toContain("Expected a linked working copy")
+    expect(fs.existsSync(indexLock)).toBe(true)
+    expect(fs.readFileSync(indexLock, "utf8")).toBe("active-main-lock")
+  })
+
+  test("MERGE_HEAD and REBASE_HEAD preserve the working copy and stop the run", async () => {
+    for (const marker of ["MERGE_HEAD", "REBASE_HEAD"]) {
+      const repo = makeRepo()
+      let starts = 0
+      const { deps, root } = setup(async () => {
+        starts++
+        return { code: 0, timedOut: false }
+      })
+      expect((await runSchedule(sched(repo), deps)).result).toBe("no-changes")
+      const wt = path.join(root, "worktrees", "nightly")
+      const markerPath = path.join(wtGitDir(wt), marker)
+      fs.writeFileSync(markerPath, git(repo, "rev-parse", "HEAD"))
+      deps.now = () => NOW + 120_000
+      const next = await runSchedule(sched(repo), deps)
+      expect(next.result).toBe("failed")
+      expect(next.reason).toContain(marker)
+      expect(starts).toBe(1)
+      expect(fs.existsSync(markerPath)).toBe(true)
+    }
   })
 })
 

@@ -144,11 +144,41 @@ export function slugName(prompt: string, taken: readonly string[]): string {
   }
 }
 
-// A separate SQLite writer lock protects each schedule and the shared JSONL history.
-// No user data lives in these files. The OS releases the lock on process exit, even after a crash.
+export const IN_PROGRESS_GIT_FILES = [
+  "MERGE_HEAD",
+  "REBASE_HEAD",
+  "rebase-merge",
+  "rebase-apply",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+] as const
+
+export type ScheduleLease = {
+  owner: string
+  pid: number
+  started: number
+}
+
+// Tracks schedule run owners currently executing inside this process so same-process
+// concurrent triggers serialize without holding a SQLite BEGIN IMMEDIATE lock for hours.
+export const activeRunOwners = new Map<string, number>()
+
+export function guardDbPath(file: string) {
+  return `${file}.guard.sqlite`
+}
+
+export function removeGuardDb(file: string) {
+  const base = guardDbPath(file)
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    fs.rmSync(base + suffix, { force: true })
+  }
+}
+
+// A separate SQLite writer lock protects short-lived critical sections (claiming/releasing a schedule lease
+// and appending to the shared JSONL history). No user data lives in these files.
 export function scheduleLock(file: string, waitMs = 0) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const db = new Database(file + ".guard.sqlite")
+  const db = new Database(guardDbPath(file))
   try {
     db.run("PRAGMA busy_timeout = " + waitMs)
     db.run("BEGIN IMMEDIATE")
@@ -157,6 +187,46 @@ export function scheduleLock(file: string, waitMs = 0) {
     db.close()
     if (DatabaseBusy.isBusy(error)) return
     throw error
+  }
+}
+
+export function ensureLeaseTable(db: Database) {
+  db.run(
+    "CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, pid INTEGER NOT NULL, started INTEGER NOT NULL)",
+  )
+}
+
+export function readLease(db: Database): ScheduleLease | undefined {
+  ensureLeaseTable(db)
+  const row = db.query("SELECT owner, pid, started FROM lease WHERE id = 1").get() as
+    | { owner?: unknown; pid?: unknown; started?: unknown }
+    | null
+  if (!row || typeof row.owner !== "string" || typeof row.pid !== "number" || typeof row.started !== "number") {
+    return undefined
+  }
+  return { owner: row.owner, pid: row.pid, started: row.started }
+}
+
+export function writeLease(db: Database, lease: ScheduleLease) {
+  ensureLeaseTable(db)
+  db.run("INSERT OR REPLACE INTO lease (id, owner, pid, started) VALUES (1, ?, ?, ?)", [
+    lease.owner,
+    lease.pid,
+    lease.started,
+  ])
+  db.run("COMMIT")
+}
+
+export function clearLease(file: string, owner: string) {
+  if (!fs.existsSync(guardDbPath(file))) return
+  const db = scheduleLock(file, 5000)
+  if (!db) return
+  try {
+    ensureLeaseTable(db)
+    db.run("DELETE FROM lease WHERE id = 1 AND owner = ?", [owner])
+    db.run("COMMIT")
+  } finally {
+    db.close()
   }
 }
 

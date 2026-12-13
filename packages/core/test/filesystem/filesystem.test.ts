@@ -203,6 +203,39 @@ describe("FSUtil", () => {
         expect(new Uint8Array(result)).toEqual(content)
       }),
     )
+
+    it(
+      "overwrites atomically without leaving sibling temp files behind",
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const file = path.join(tmp, "atomic.txt")
+
+        yield* fs.writeWithDirs(file, "first")
+        yield* fs.writeWithDirs(file, "second")
+
+        expect(yield* filesys.readFileString(file)).toBe("second")
+        const entries = yield* fs.readDirectoryEntries(tmp)
+        expect(entries.map((e) => e.name)).toEqual(["atomic.txt"])
+      }),
+    )
+
+    it(
+      "cleans up sibling temp file when rename fails",
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const targetDir = path.join(tmp, "existing-dir")
+        yield* filesys.makeDirectory(targetDir)
+
+        const exit = yield* fs.writeWithDirs(targetDir, "cannot overwrite dir").pipe(Effect.exit)
+        expect(exit._tag).toBe("Failure")
+        const entries = yield* fs.readDirectoryEntries(tmp)
+        expect(entries.map((e) => e.name)).toEqual(["existing-dir"])
+      }),
+    )
   })
 
   describe("findUp", () => {

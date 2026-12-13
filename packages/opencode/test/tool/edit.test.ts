@@ -661,5 +661,40 @@ describe("tool.edit", () => {
         expect(err.message).toContain(`The working folder is ${test.directory}.`)
       }),
     )
+
+    it.instance("replaceAll preserves $&, $$, $1 replacement tokens literally", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const filepath = path.join(test.directory, "dollars.ts")
+        yield* put(filepath, "const a = TOKEN\nconst b = TOKEN\n")
+
+        yield* run({
+          filePath: filepath,
+          oldString: "TOKEN",
+          newString: "prefix($&, $$, $1, $`, $')",
+          replaceAll: true,
+        })
+
+        expect(yield* load(filepath)).toBe(
+          "const a = prefix($&, $$, $1, $`, $')\nconst b = prefix($&, $$, $1, $`, $')\n",
+        )
+      }),
+    )
+
+    it.instance("handles huge minified middle lines in block anchor matching without hanging or OOM", () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const filepath = path.join(test.directory, "minified.js")
+        const huge = "x".repeat(5000)
+        yield* put(filepath, `function start() {\n${huge}\n}\n`)
+
+        const err = yield* fail({
+          filePath: filepath,
+          oldString: `function start() {\n${"y".repeat(5000)}\n}`,
+          newString: "function start() {\nreturn 2;\n}",
+        })
+        expect(err.message).toContain("Could not find oldString")
+      }),
+    )
   })
 })

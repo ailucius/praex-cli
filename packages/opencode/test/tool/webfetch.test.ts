@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
@@ -128,6 +128,88 @@ describe("tool.webfetch", () => {
           expect(asked).toHaveLength(1)
           expect(asked[0].permission).toBe("webfetch")
           expect(asked[0].always).toEqual([url.origin, `${url.origin}/*`])
+        }),
+    ),
+  )
+
+  it.instance("follows safe HTTP redirects manually", () =>
+    withFetch(
+      (req) => {
+        const pathname = new URL(req.url).pathname
+        if (pathname === "/start") {
+          return new Response(null, { status: 302, headers: { location: "/final" } })
+        }
+        return new Response("redirected ok", { status: 200, headers: { "content-type": "text/plain" } })
+      },
+      (url) =>
+        Effect.gen(function* () {
+          const result = yield* exec({ url: new URL("/start", url).toString(), format: "text" })
+          expect(result.output).toBe("redirected ok")
+        }),
+    ),
+  )
+
+  it.instance("blocks redirects targeting cloud metadata / SSRF addresses", () =>
+    withFetch(
+      () => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } }),
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: new URL("/ssrf", url).toString(), format: "text" }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Blocked fetch")
+        }),
+    ),
+  )
+
+  it.instance("blocks redirects to non-HTTP schemes", () =>
+    withFetch(
+      () => new Response(null, { status: 302, headers: { location: "file:///etc/passwd" } }),
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: new URL("/scheme", url).toString(), format: "text" }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Blocked redirect")
+        }),
+    ),
+  )
+
+  it.instance("stops after exceeding the maximum of 5 redirect hops", () =>
+    withFetch(
+      (req) => {
+        const hop = Number(new URL(req.url).pathname.replace("/hop/", "")) || 0
+        return new Response(null, { status: 302, headers: { location: `/hop/${hop + 1}` } })
+      },
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: new URL("/hop/0", url).toString(), format: "text" }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Too many redirects")
+        }),
+    ),
+  )
+
+  it.instance("aborts streaming responses that exceed the 5MB cap without Content-Length", () =>
+    withFetch(
+      () => {
+        const chunk = new Uint8Array(256 * 1024).fill(65)
+        let sent = 0
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent >= 30) {
+              controller.close()
+              return
+            }
+            sent++
+            controller.enqueue(chunk)
+          },
+        })
+        return new Response(body, { status: 200, headers: { "content-type": "text/plain" } })
+      },
+      (url) =>
+        Effect.gen(function* () {
+          const exit = yield* exec({ url: new URL("/stream-large", url).toString(), format: "text" }).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Response too large")
         }),
     ),
   )

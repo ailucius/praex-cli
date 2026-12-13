@@ -4,6 +4,6 @@ OS: ${os}, Shell: ${shell}. ${workdirSection} Temp dir (pre-approved): `${tmp}`.
 ${commandSection}
 
 Git/GitHub:
-- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked.
+- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked; never use interactive `-i` flags (stdin is non-interactive).
 - Inspect `git status` and `git diff` before committing; never commit secrets; create a new commit if hooks reject one.
 - Use `gh` for GitHub operations and return PR URLs when created.

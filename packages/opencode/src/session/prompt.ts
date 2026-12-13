@@ -1204,6 +1204,10 @@ export const layer = Layer.effect(
         // 12-12: assistant message ID right after which microcompaction already pruned stale tool outputs and
         // reasoning, so the next loop pass executes with the freed context instead of re-checking stale tokens.
         let microcompactedAfter: MessageID | undefined
+        // Track whether an overflow already ran microcompaction without a successful step since, so repeated
+        // overflow escalates to full compaction instead of repeating microcompaction or tripping emptySteps.
+        let overflowMicrocompacted = false
+        let compactedMessageID: MessageID | undefined
         let session = yield* sessions.get(sessionID).pipe(Effect.orDie)
 
         while (true) {
@@ -1354,6 +1358,8 @@ export const layer = Layer.effect(
           // (observed live: 16 consecutive empty steps on faber-i until manual abort).
           const assistantEmpty =
             lastAssistant !== undefined &&
+            lastAssistant.id !== compactedMessageID &&
+            !tasks.some((t) => t.type === "compaction") &&
             lastUser.id < lastAssistant.id &&
             !hasToolCalls &&
             !(lastAssistantMsg?.parts.some((part) => part.type === "text" && part.text.trim().length > 0) ?? false)
@@ -1384,6 +1390,8 @@ export const layer = Layer.effect(
           }
 
           if (task?.type === "compaction") {
+            overflowMicrocompacted = false
+            compactedMessageID = undefined
             const result = yield* compaction.process({
               messages: msgs,
               parentID: lastUser.id,
@@ -1415,6 +1423,7 @@ export const layer = Layer.effect(
             const micro = yield* compaction.microcompact({ sessionID, messages: msgs, model })
             if (micro.compacted) {
               microcompactedAfter = lastFinished.id
+              overflowMicrocompacted = true
               msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
                 Effect.provideService(Database.Service, database),
               )
@@ -1517,21 +1526,37 @@ export const layer = Layer.effect(
             if (step === 1)
               yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
+            // Mark mid-turn steering parts once in metadata so every subsequent step (and future turn)
+            // renders them identically in <system-reminder>, preserving KV-cache prefixes instead of
+            // wrapping on step N and unwrapping on step N+1.
             if (step > 1 && lastFinished) {
               for (const m of msgs) {
                 if (m.info.role !== "user" || m.info.id <= lastFinished.id) continue
                 for (const p of m.parts) {
                   if (p.type !== "text" || p.ignored || p.synthetic) continue
                   if (!p.text.trim()) continue
-                  p.text = [
-                    "<system-reminder>",
-                    "The user sent the following message:",
-                    p.text,
-                    "",
-                    "Please address this message and continue with your tasks.",
-                    "</system-reminder>",
-                  ].join("\n")
+                  if (!p.metadata?.steering) {
+                    const nextMeta = { ...p.metadata, steering: true }
+                    yield* sessions.updatePart({ ...p, metadata: nextMeta })
+                    p.metadata = nextMeta
+                  }
                 }
+              }
+            }
+
+            for (const m of msgs) {
+              if (m.info.role !== "user") continue
+              for (const p of m.parts) {
+                if (p.type !== "text" || p.ignored || p.synthetic) continue
+                if (!p.metadata?.steering || !p.text.trim()) continue
+                p.text = [
+                  "<system-reminder>",
+                  "The user sent the following message:",
+                  p.text,
+                  "",
+                  "Please address this message and continue with your tasks.",
+                  "</system-reminder>",
+                ].join("\n")
               }
             }
 
@@ -1604,11 +1629,16 @@ export const layer = Layer.effect(
             if (result === "stop") return "break" as const
             if (result === "compact") {
               const overflowed = !handle.message.finish
-              const micro = yield* compaction.microcompact({ sessionID, messages: msgs, model })
-              if (micro.compacted) {
-                microcompactedAfter = handle.message.finish ? handle.message.id : lastFinished?.id
-                return "continue" as const
+              compactedMessageID = handle.message.id
+              if (!overflowMicrocompacted) {
+                const micro = yield* compaction.microcompact({ sessionID, messages: msgs, model })
+                if (micro.compacted) {
+                  overflowMicrocompacted = true
+                  microcompactedAfter = handle.message.finish ? handle.message.id : lastFinished?.id
+                  return "continue" as const
+                }
               }
+              overflowMicrocompacted = false
               const plan = yield* compaction.plan({ messages: msgs, tokens: handle.message.tokens, model })
               if (!plan.worthwhile) {
                 if (overflowed) {
@@ -1632,7 +1662,10 @@ export const layer = Layer.effect(
                 auto: true,
                 overflow: !handle.message.finish,
               })
+              return "continue" as const
             }
+            overflowMicrocompacted = false
+            compactedMessageID = undefined
             return "continue" as const
           }).pipe(
             Effect.ensuring(instruction.clear(handle.message.id)),

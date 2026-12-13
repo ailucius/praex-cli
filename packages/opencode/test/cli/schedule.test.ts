@@ -236,6 +236,7 @@ describe("removeSchedule", () => {
     expect(calls.remove).toEqual(["nightly"])
     expect(fs.existsSync(wt)).toBe(false)
     expect(fs.existsSync(path.join(paths.locks, "nightly.lock"))).toBe(false)
+    expect(fs.existsSync(path.join(paths.locks, "nightly.lock.guard.sqlite"))).toBe(false)
     expect(loadSchedules(file)).toEqual([])
     expect(git(repo, "branch", "--list", "praex/schedule/nightly/x")).toContain("praex/schedule/nightly/x")
     expect(fs.existsSync(runs)).toBe(true)
@@ -263,6 +264,23 @@ describe("removeSchedule", () => {
     expect(lines.join("\n")).toContain(wt)
     expect(fs.readFileSync(path.join(wt, "unsaved.txt"), "utf8")).toBe("keep this")
     expect(loadSchedules(file)).toEqual([])
+  })
+
+  test("removing a schedule preserves a worktree with MERGE_HEAD or REBASE_HEAD", () => {
+    for (const marker of ["MERGE_HEAD", "REBASE_HEAD"]) {
+      const { repo, file, backend } = setup()
+      const sub = path.join(tmp, marker)
+      const paths = { worktrees: path.join(sub, "wt"), locks: path.join(sub, "locks") }
+      const wt = path.join(paths.worktrees, "nightly")
+      fs.mkdirSync(paths.worktrees, { recursive: true })
+      git(repo, "worktree", "add", "--detach", wt)
+      const wtGit = git(wt, "rev-parse", "--absolute-git-dir").trim()
+      fs.writeFileSync(path.join(wtGit, marker), git(repo, "rev-parse", "HEAD"))
+      const lines = removeSchedule("nightly", { backend, file, git: realGit, paths })
+      expect(lines.join("\n")).toContain("Working copy kept")
+      expect(fs.existsSync(wt)).toBe(true)
+      expect(fs.existsSync(path.join(paths.locks, "nightly.lock.guard.sqlite"))).toBe(false)
+    }
   })
 
   test("scheduled removal preserves a detached commit even if the working tree is clean", () => {

@@ -724,13 +724,17 @@ function Prompt<const T extends Record<string, string>>(props: {
       })),
       ...(keys.includes("once" as keyof T)
         ? [{ key: "y", desc: "Allow once", group: "Permission", cmd: () => props.onSelect("once" as keyof T) }]
-        : []),
+        : keys.includes("confirm" as keyof T)
+          ? [{ key: "y", desc: "Confirm", group: "Permission", cmd: () => props.onSelect("confirm" as keyof T) }]
+          : []),
       ...(keys.includes("always" as keyof T)
         ? [{ key: "a", desc: "Allow always", group: "Permission", cmd: () => props.onSelect("always" as keyof T) }]
         : []),
       ...(keys.includes("reject" as keyof T)
         ? [{ key: "n", desc: "Reject", group: "Permission", cmd: () => props.onSelect("reject" as keyof T) }]
-        : []),
+        : keys.includes("cancel" as keyof T)
+          ? [{ key: "n", desc: "Cancel", group: "Permission", cmd: () => props.onSelect("cancel" as keyof T) }]
+          : []),
       ...(props.escapeKey
         ? [
             {

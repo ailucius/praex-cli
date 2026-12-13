@@ -48,6 +48,35 @@ const TOOL_AS_TEXT =
 // 10-24 (audit C10): tool-call markup quoted in a code block or `inline code` is an explanation, not a call.
 const withoutCode = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
 
+// Strip fenced and inline code from the last `limit` characters while preserving fence parity
+// across the slice boundary so an opening ``` before the tail does not invert parity inside it.
+function tailWithoutCode(text: string, limit = 4000): string {
+  if (text.length <= limit) return withoutCode(text)
+  let cut = text.length - limit
+  while (cut > 0 && text[cut - 1] === "`") cut--
+  const prefix = text.slice(0, cut)
+  let insideFence = false
+  let i = 0
+  while (i < prefix.length) {
+    if (prefix.startsWith("```", i)) {
+      insideFence = !insideFence
+      i += 3
+      continue
+    }
+    if (!insideFence && prefix[i] === "`") {
+      const end = prefix.indexOf("`", i + 1)
+      const nl = prefix.indexOf("\n", i + 1)
+      if (end !== -1 && (nl === -1 || end < nl)) {
+        i = end + 1
+        continue
+      }
+    }
+    i++
+  }
+  const tail = text.slice(cut)
+  return withoutCode(insideFence ? "```" + tail : tail)
+}
+
 // Why a step that ended the turn should get a nudge, or undefined when it really looks finished.
 // 12-08: ctx.usedTools says the turn made at least one tool call; ctx.headless says nobody can answer a question
 // (a headless top-level run). An empty reply gets "empty" after tool use, a closing question gets "question"
@@ -62,7 +91,7 @@ export function nudgeReason(
   if (finish !== "stop") return
   // An empty reply with no tool use in the turn (a bare chat answer) still ends the turn.
   if (!t) return ctx?.usedTools ? "empty" : undefined
-  if (TOOL_AS_TEXT.test(withoutCode(t.slice(-4000)))) return "tool-as-text"
+  if (TOOL_AS_TEXT.test(tailWithoutCode(t))) return "tool-as-text"
   if (t.endsWith("```")) return
   const lines = t.split("\n").map((l) => l.trim()).filter(Boolean)
   const last = (lines.at(-1) ?? "").replace(/^[\s>*_#-]+|[\s*_]+$/g, "")

@@ -54,6 +54,26 @@ describe("nudgeReason", () => {
     ).toBeUndefined()
   })
 
+  test("preserves code-fence parity when a fence opens more than 4000 chars before the end", () => {
+    const padding = "x".repeat(4500)
+    // Tool-call markup inside a >4000-char code block must stay ignored (no false positive).
+    expect(
+      nudgeReason("stop", `\`\`\`xml\n${padding}\n<tool_call>{"name":"bash"}</tool_call>\n\`\`\`\nDone.`),
+    ).toBeUndefined()
+    // Real leaked tool-call markup AFTER a >4000-char code block must still be caught (no false negative).
+    expect(
+      nudgeReason("stop", `\`\`\`txt\n${padding}\n\`\`\`\n<tool_call>{"name":"bash"}</tool_call>`),
+    ).toBe("tool-as-text")
+    // A closed code block before the 4000-char boundary must not invert parity in the tail.
+    expect(
+      nudgeReason("stop", `\`\`\`txt\nshort\n\`\`\`\n${padding}\n<tool_call>{"name":"bash"}</tool_call>`),
+    ).toBe("tool-as-text")
+    // A fence sitting directly across the 4000-char slice boundary keeps its parity.
+    const prefix = "a".repeat(200) + "```"
+    const body = "b".repeat(3999) + "\n```\n<tool_call>bash</tool_call>"
+    expect(nudgeReason("stop", prefix + body)).toBe("tool-as-text")
+  })
+
   test("12-08: an empty reply after tool use gets a nudge", () => {
     expect(nudgeReason("stop", "", { usedTools: true })).toBe("empty")
     expect(nudgeReason("stop", "  \n", { usedTools: true })).toBe("empty")

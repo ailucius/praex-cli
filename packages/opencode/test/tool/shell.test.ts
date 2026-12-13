@@ -1390,4 +1390,16 @@ describe("tool.shell truncation", () => {
       }),
     ),
   )
+
+  it.live("shell tool description omits false persistent-session claim and warns against interactive -i flags", () =>
+    runIn(
+      projectRoot,
+      Effect.gen(function* () {
+        const tool = yield* initShell()
+        expect(tool.description.toLowerCase()).not.toContain("persistent shell session")
+        expect(tool.description).toContain("-i")
+        expect(tool.description.toLowerCase()).toContain("non-interactive")
+      }),
+    ),
+  )
 })

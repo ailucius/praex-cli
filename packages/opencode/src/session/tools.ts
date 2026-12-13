@@ -94,8 +94,48 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     ? input.permission.pipe(Effect.catchCause(() => Effect.succeed(input.session.permission)))
     : Effect.succeed(input.session.permission)
 
-  const lastMetaFlush = new Map<string, number>()
   const META_THROTTLE_MS = 150
+  const metaState = new Map<
+    string,
+    {
+      lastFlush: number
+      pending?: { title?: string; metadata?: Record<string, any> }
+      timer?: ReturnType<typeof setTimeout>
+      args: Record<string, unknown>
+    }
+  >()
+
+  const applyMeta = (
+    toolCallId: string,
+    args: Record<string, unknown>,
+    val: { title?: string; metadata?: Record<string, any> },
+    now: number,
+  ) =>
+    input.processor.updateToolCall(toolCallId, (match) => {
+      if (!["running", "pending"].includes(match.state.status)) return match
+      const start = match.state.status === "running" ? match.state.time.start : now
+      return {
+        ...match,
+        state: {
+          title: val.title ?? (match.state.status === "running" ? match.state.title : undefined),
+          metadata: val.metadata,
+          status: "running",
+          input: args,
+          time: { start },
+        },
+      }
+    })
+
+  const clearPendingMeta = (toolCallId: string) => {
+    const entry = metaState.get(toolCallId)
+    if (!entry) return
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
+    }
+    entry.pending = undefined
+    metaState.delete(toolCallId)
+  }
 
   const context = (args: Record<string, unknown>, options: ToolExecutionOptions): Tool.Context => ({
     sessionID: input.session.id,
@@ -105,26 +145,43 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps: input.promptOps },
     agent: input.agent.name,
     messages: input.messages,
-    metadata: (val) => {
-      const now = Date.now()
-      const prev = lastMetaFlush.get(options.toolCallId) ?? 0
-      if (now - prev < META_THROTTLE_MS) return Effect.void
-      lastMetaFlush.set(options.toolCallId, now)
-      return input.processor.updateToolCall(options.toolCallId, (match) => {
-        if (!["running", "pending"].includes(match.state.status)) return match
-        const start = match.state.status === "running" ? match.state.time.start : now
-        return {
-          ...match,
-          state: {
-            title: val.title,
-            metadata: val.metadata,
-            status: "running",
-            input: args,
-            time: { start },
-          },
+    metadata: (val) =>
+      Effect.suspend(() => {
+        const now = Date.now()
+        let entry = metaState.get(options.toolCallId)
+        if (!entry) {
+          entry = { lastFlush: 0, args }
+          metaState.set(options.toolCallId, entry)
         }
-      })
-    },
+        entry.args = args
+        const elapsed = now - entry.lastFlush
+        if (elapsed >= META_THROTTLE_MS) {
+          if (entry.timer !== undefined) {
+            clearTimeout(entry.timer)
+            entry.timer = undefined
+          }
+          entry.pending = undefined
+          entry.lastFlush = now
+          return applyMeta(options.toolCallId, args, val, now)
+        }
+        entry.pending = val
+        if (entry.timer === undefined) {
+          const wait = META_THROTTLE_MS - elapsed
+          entry.timer = setTimeout(() => {
+            const current = metaState.get(options.toolCallId)
+            if (!current) return
+            current.timer = undefined
+            const next = current.pending
+            current.pending = undefined
+            if (!next) return
+            const ts = Date.now()
+            current.lastFlush = ts
+            run.fork(applyMeta(options.toolCallId, current.args, next, ts).pipe(Effect.ignore))
+          }, wait)
+          entry.timer.unref?.()
+        }
+        return Effect.void
+      }),
     ask: (req) =>
       rules.pipe(
         Effect.flatMap((current) =>
@@ -161,7 +218,9 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
               { args },
             )
             // the question tool touches no files: it runs where its question can be seen and answered
-            const result = yield* (item.id === "question" ? inWorkspace : inScope)(item.execute(args, ctx))
+            const result = yield* (item.id === "question" ? inWorkspace : inScope)(item.execute(args, ctx)).pipe(
+              Effect.ensuring(Effect.sync(() => clearPendingMeta(options.toolCallId))),
+            )
             const output = {
               ...result,
               attachments: result.attachments?.map((attachment) => ({
@@ -206,6 +265,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
             yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
             return yield* Effect.promise(() => execute(args, opts))
           }).pipe(
+            Effect.ensuring(Effect.sync(() => clearPendingMeta(opts.toolCallId))),
             Effect.withSpan("Tool.execute", {
               attributes: {
                 "tool.name": key,

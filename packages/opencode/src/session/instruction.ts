@@ -67,13 +67,14 @@ export const layer: Layer.Layer<
       "CONTEXT.md", // deprecated
     ]
 
+    const REMOTE_CACHE_TTL_MS = 15 * 60 * 1000
     const state = yield* InstanceState.make(
       Effect.fn("Instruction.state")(() =>
         Effect.succeed({
           // Track which instruction files have already been attached for a given assistant message.
           claims: new Map<MessageID, Set<string>>(),
-          // Cache remote instruction URLs per instance so every LLM step doesn't refetch & bust KV cache.
-          remoteCache: new Map<string, string>(),
+          // Cache remote instruction URLs per instance/TTL so every LLM step doesn't refetch & bust KV cache.
+          remoteCache: new Map<string, { content: string; expiresAt: number }>(),
         }),
       ),
     )
@@ -96,8 +97,9 @@ export const layer: Layer.Layer<
 
     const fetch = Effect.fnUntraced(function* (url: string) {
       const s = yield* InstanceState.get(state)
+      const now = Date.now()
       const cached = s.remoteCache.get(url)
-      if (cached !== undefined) return cached
+      if (cached !== undefined && cached.expiresAt > now) return cached.content
       const res = yield* http.execute(HttpClientRequest.get(url)).pipe(
         Effect.timeout(5000),
         Effect.catch(() => Effect.succeed(null)),
@@ -105,7 +107,7 @@ export const layer: Layer.Layer<
       if (!res) return ""
       const body = yield* res.arrayBuffer.pipe(Effect.catch(() => Effect.succeed(new ArrayBuffer(0))))
       const decoded = new TextDecoder().decode(body)
-      if (decoded) s.remoteCache.set(url, decoded)
+      if (decoded) s.remoteCache.set(url, { content: decoded, expiresAt: now + REMOTE_CACHE_TTL_MS })
       return decoded
     })
 

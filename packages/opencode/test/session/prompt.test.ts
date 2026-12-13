@@ -3777,3 +3777,185 @@ it.instance(
     }),
   30_000,
 )
+
+it.instance(
+  "mid-turn user steering <system-reminder> formatting stays byte-identical across subsequent steps",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const file = path.join(dir, "steer.txt")
+      yield* writeText(file, "hello steering\n")
+      const chat = yield* sessions.create({
+        title: "Steering KV cache",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+
+      const gate = yield* Deferred.make<void>()
+      yield* llm.hold("step1", deferredAsPromise(gate))
+      yield* llm.tool("read", { filePath: file })
+      yield* llm.text("all done")
+
+      const turnA = yield* prompt
+        .prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: ref,
+          parts: [{ type: "text", text: "first task" }],
+        })
+        .pipe(Effect.forkChild)
+
+      yield* llm.wait(1)
+
+      const steerID = MessageID.ascending()
+      const turnB = yield* prompt
+        .prompt({
+          sessionID: chat.id,
+          messageID: steerID,
+          agent: "build",
+          model: ref,
+          parts: [{ type: "text", text: "also check steer.txt" }],
+        })
+        .pipe(Effect.forkChild)
+
+      yield* pollWithTimeout(
+        sessions
+          .messages({ sessionID: chat.id })
+          .pipe(
+            Effect.map((msgs) =>
+              msgs.some((msg) => msg.info.role === "user" && msg.info.id === steerID) ? true : undefined,
+            ),
+          ),
+        "timed out waiting for steering message to save",
+      )
+
+      yield* Deferred.succeed(gate, void 0)
+      const [ea, eb] = yield* Effect.all([Fiber.await(turnA), Fiber.await(turnB)])
+      expect(Exit.isSuccess(ea)).toBe(true)
+      expect(Exit.isSuccess(eb)).toBe(true)
+
+      const calls = (yield* llm.inputs).filter((body) => Array.isArray(body.tools))
+      expect(calls).toHaveLength(3)
+      const step2Messages = (calls[1].messages as unknown[]).map((m) => JSON.stringify(m))
+      const step3Messages = (calls[2].messages as unknown[]).map((m) => JSON.stringify(m))
+
+      // Step 2 wraps the steering message in <system-reminder>.
+      expect(step2Messages.some((m) => m.includes("<system-reminder>") && m.includes("also check steer.txt"))).toBe(true)
+      // Step 3 must preserve Step 2's prefix byte-for-byte (never unwrap <system-reminder> on step N+1).
+      expect(step3Messages.slice(0, step2Messages.length)).toEqual(step2Messages)
+
+      // Stored user text in SQLite remains clean without <system-reminder> wrapper.
+      const stored = yield* sessions.messages({ sessionID: chat.id })
+      const steerMsg = stored.find((m) => m.info.id === steerID)
+      const steerPart = steerMsg?.parts.find((p): p is SessionV1.TextPart => p.type === "text")
+      expect(steerPart?.text).toBe("also check steer.txt")
+      expect(steerPart?.metadata?.steering).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "repeated provider overflow escalates to full compaction after 1 microcompact instead of silently exiting",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(reasoningProviderCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ title: "Repeated overflow escalation" })
+
+      // Seed 3 turns of substantial history so both microcompact and full compaction plan are worthwhile.
+      const u1 = yield* user(chat.id, "Turn 1: " + "a".repeat(20_000))
+      const a1: SessionV1.Assistant = {
+        id: MessageID.ascending(),
+        role: "assistant",
+        parentID: u1.id,
+        sessionID: chat.id,
+        mode: "build",
+        agent: "build",
+        cost: 0,
+        path: { cwd: dir, root: dir },
+        tokens: { input: 20_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        modelID: ref.modelID,
+        providerID: ref.providerID,
+        time: { created: Date.now() },
+        finish: "stop",
+      }
+      yield* sessions.updateMessage(a1)
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a1.id,
+        sessionID: chat.id,
+        type: "tool",
+        callID: "call-big-1",
+        tool: "bash",
+        state: {
+          status: "completed",
+          input: { command: "cat log1" },
+          output: "STALE_LOG_1_" + "x".repeat(120_000),
+          title: "log1",
+          metadata: {},
+          time: { start: Date.now(), end: Date.now() },
+        },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a1.id,
+        sessionID: chat.id,
+        type: "text",
+        text: "Analysis 1: " + "b".repeat(20_000),
+      })
+
+      const u2 = yield* user(chat.id, "Turn 2: " + "c".repeat(20_000))
+      const a2: SessionV1.Assistant = {
+        ...a1,
+        id: MessageID.ascending(),
+        parentID: u2.id,
+        tokens: { input: 40_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: Date.now() + 1 },
+      }
+      yield* sessions.updateMessage(a2)
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a2.id,
+        sessionID: chat.id,
+        type: "tool",
+        callID: "call-big-2",
+        tool: "bash",
+        state: {
+          status: "completed",
+          input: { command: "cat log2" },
+          output: "STALE_LOG_2_" + "y".repeat(120_000),
+          title: "log2",
+          metadata: {},
+          time: { start: Date.now() + 1, end: Date.now() + 1 },
+        },
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: a2.id,
+        sessionID: chat.id,
+        type: "text",
+        text: "Analysis 2: " + "d".repeat(20_000),
+      })
+
+      yield* user(chat.id, "Turn 3: finish the work")
+
+      // 1st attempt overflows -> triggers 1 microcompact
+      yield* llm.error(413, { error: { message: "request entity too large" } })
+      // 2nd attempt overflows again -> must escalate directly to full compaction (not exit silently!)
+      yield* llm.error(413, { error: { message: "request entity too large" } })
+      // 3rd call is the full compaction summary
+      yield* llm.text("## Summary\nCompacted earlier turns cleanly.")
+      // 4th call completes the user's turn
+      yield* llm.text("Finished after full compaction.")
+
+      const result = yield* prompt.loop({ sessionID: chat.id })
+      expect(result.info.role).toBe("assistant")
+      expect(result.parts.some((p) => p.type === "text" && p.text === "Finished after full compaction.")).toBe(true)
+
+      const all = yield* sessions.messages({ sessionID: chat.id })
+      expect(all.some((m) => m.info.role === "assistant" && m.info.summary === true)).toBe(true)
+    }),
+  30_000,
+)

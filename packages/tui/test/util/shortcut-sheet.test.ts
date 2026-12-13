@@ -21,7 +21,7 @@ describe("shortcut sheet", () => {
     expect(row(groups, "Stop the response")?.key).toBe("esc")
     expect(row(groups, "Scroll up")?.key).toBe("pgup")
     expect(row(groups, "Next agent")?.key).toBe("tab")
-    expect(row(groups, "Models")?.key).toBe("ctrl+x m")
+    expect(row(groups, "Models")?.key).toBe("alt+p")
     expect(row(groups, "Commands")?.key).toBe("/")
   })
 

@@ -1175,7 +1175,7 @@ export function Prompt(props: PromptProps) {
       const slashMatch = commandSlashes().find((entry) => {
         const name = entry.display.trim().toLowerCase()
         if (name === "/" + cmdLower) return true
-        return Boolean(entry.aliases?.some((a) => a.toLowerCase() === cmdLower))
+        return Boolean(entry.aliases?.some((a) => a.replace(/^\//, "").toLowerCase() === cmdLower))
       })
       if (slashMatch) {
         ref.reset()

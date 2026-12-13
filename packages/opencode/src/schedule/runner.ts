@@ -2,7 +2,17 @@ import fs from "node:fs"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
-import { appendRun, scheduleLock, type RunRecord, type Schedule } from "./store"
+import {
+  activeRunOwners,
+  appendRun,
+  clearLease,
+  IN_PROGRESS_GIT_FILES,
+  readLease,
+  scheduleLock,
+  writeLease,
+  type RunRecord,
+  type Schedule,
+} from "./store"
 
 // 10 Dec: signal, error (the child could not start) and stderrLine (its last non-empty stderr line) are optional, set
 // only when there is something to report.
@@ -60,9 +70,10 @@ export function runArgs(s: Schedule, worktree: string, trusted: boolean): string
   if (trusted) args.push("--trust-workspace")
   if (s.prompt.startsWith("/")) {
     const [cmd, ...rest] = s.prompt.slice(1).split(/\s+/).filter(Boolean)
-    args.push("--command", cmd ?? "", ...rest)
+    args.push("--command", cmd ?? "")
+    if (rest.length > 0) args.push("--", ...rest)
   } else {
-    args.push(s.prompt)
+    args.push("--", s.prompt)
   }
   return args
 }
@@ -283,69 +294,96 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
   }
 
   const lock = path.join(deps.paths.locks, `${s.name}.lock`)
-  let guard: ReturnType<typeof scheduleLock>
+  const owner = `${process.pid}:${started}:${Math.random().toString(36).slice(2)}`
   let tookLock = false
   // 10 Dec: any error ends as a failed run with a history line and a notice, never silently.
   try {
-    // Keep the old PID record for interrupted-run history and older CLI versions.
-    guard = scheduleLock(lock)
-    if (!guard) {
+    // Acquire the SQLite mutex ONLY for the short check-and-claim critical section, then close it
+    // immediately so a hung run never blocks SQLite BEGIN IMMEDIATE past HUNG_LOCK_MS (24h).
+    const claim = () => {
+      const tx = scheduleLock(lock, 5000)
+      try {
+        let held: { pid?: unknown; started?: unknown; owner?: unknown } | undefined
+        try {
+          const data = JSON.parse(fs.readFileSync(lock, "utf8"))
+          held = data && typeof data === "object" ? data : {}
+        } catch (err) {
+          // missing: no earlier run; unreadable: an earlier run left it, take it over
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") held = {}
+        }
+        const lease = tx ? readLease(tx) : undefined
+        if (!held && lease) held = lease
+        else if (held && lease && held.pid === lease.pid && held.started === lease.started && held.owner === undefined) {
+          held = { ...held, owner: lease.owner }
+        }
+
+        // If another process (e.g. an older CLI) is holding BEGIN IMMEDIATE, still allow 24h hung takeover.
+        if (!tx) {
+          const since = typeof held?.started === "number" ? held.started : undefined
+          const age = since === undefined ? undefined : started - since
+          if (!(age !== undefined && age > HUNG_LOCK_MS)) return "skipped" as const
+        }
+
+        if (held) {
+          const since = typeof held.started === "number" ? held.started : undefined
+          const age = since === undefined ? undefined : started - since
+          let going = false
+          const heldOwner = typeof held.owner === "string" ? held.owner : undefined
+          if (heldOwner && activeRunOwners.has(heldOwner)) {
+            going = !(age !== undefined && age > HUNG_LOCK_MS)
+          } else {
+            // Our own pid or our parent's (an npm shim) in the lock is a reused pid: the run that wrote it is gone.
+            const pid =
+              typeof held.pid === "number" && held.pid !== process.pid && held.pid !== process.ppid
+                ? held.pid
+                : undefined
+            if (pid !== undefined && deps.isAlive(pid)) {
+              // 10 Dec: a live pid is our run only if its command line says so (pids are reused). Without a command line
+              // (Windows) an old lock is stale; a live, recent one means a run is going.
+              const cmd = deps.cmdline?.(pid)
+              going =
+                cmd === undefined
+                  ? !(age !== undefined && age > STALE_LOCK_MS)
+                  : isScheduleRun(cmd, s.name) && !(age !== undefined && age > HUNG_LOCK_MS)
+            }
+          }
+          if (going) return "skipped" as const
+          // The run that held it never finished: give it its history line.
+          try {
+            appendRun(
+              {
+                name: s.name,
+                started: since ?? started,
+                ended: since ?? started,
+                result: "failed",
+                exitCode: null,
+                sessionID: null,
+                branch: null,
+                filesChanged: 0,
+                refused: 0,
+                summary: "",
+                reason: "interrupted",
+              },
+              deps.paths.runs,
+            )
+          } catch (err) {
+            throw new Fail(`Could not record interrupted run in history at ${deps.paths.runs}. ${firstLine(String(err))}`)
+          }
+        }
+        if (tx) writeLease(tx, { owner, pid: process.pid, started })
+        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started, owner }))
+        activeRunOwners.set(owner, started)
+        tookLock = true
+        return "claimed" as const
+      } finally {
+        tx?.close()
+      }
+    }
+    if (claim() === "skipped") {
       rec.result = "skipped"
       rec.reason = "previous run still going"
       return finish()
     }
-    let held: { pid?: unknown; started?: unknown } | undefined
-    try {
-      const data = JSON.parse(fs.readFileSync(lock, "utf8"))
-      held = data && typeof data === "object" ? data : {}
-    } catch (err) {
-      // missing: no earlier run; unreadable: an earlier run left it, take it over
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") held = {}
-    }
-    if (held) {
-      const since = typeof held.started === "number" ? held.started : undefined
-      const age = since === undefined ? undefined : started - since
-      let going = false
-      // Our own pid or our parent's (an npm shim) in the lock is a reused pid: the run that wrote it is gone.
-      const pid = typeof held.pid === "number" && held.pid !== process.pid && held.pid !== process.ppid ? held.pid : undefined
-      if (pid !== undefined && deps.isAlive(pid)) {
-        // 10 Dec: a live pid is our run only if its command line says so (pids are reused). Without a command line
-        // (Windows) an old lock is stale; a live, recent one means a run is going.
-        const cmd = deps.cmdline?.(pid)
-        going =
-          cmd === undefined
-            ? !(age !== undefined && age > STALE_LOCK_MS)
-            : isScheduleRun(cmd, s.name) && !(age !== undefined && age > HUNG_LOCK_MS)
-      }
-      if (going) {
-        rec.result = "skipped"
-        rec.reason = "previous run still going"
-        return finish()
-      }
-      // The run that held it never finished: give it its history line.
-      try {
-        appendRun(
-          {
-            name: s.name,
-            started: since ?? started,
-            ended: since ?? started,
-            result: "failed",
-            exitCode: null,
-            sessionID: null,
-            branch: null,
-            filesChanged: 0,
-            refused: 0,
-            summary: "",
-            reason: "interrupted",
-          },
-          deps.paths.runs,
-        )
-      } catch (err) {
-        throw new Fail(`Could not record interrupted run in history at ${deps.paths.runs}. ${firstLine(String(err))}`)
-      }
-    }
-    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, started }))
-    tookLock = true
 
     const wt = path.join(deps.paths.worktrees, s.name)
     let runBranch = ""
@@ -374,6 +412,9 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       // ours uses this copy, and removing the lock file touches no edits: the status check below still stops the run
       // (and keeps the work) if anything is pending.
       fs.rmSync(path.join(gitDir.out, "index.lock"), { force: true })
+      const inProgress = IN_PROGRESS_GIT_FILES.find((file) => fs.existsSync(path.join(gitDir.out, file)))
+      if (inProgress)
+        throw new Fail(`Working copy preserved at ${wt}. Finish or abort the in-progress Git operation (${inProgress}) before retrying.`)
       const status = git(wt, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
       if (!status.ok || status.out)
         throw new Fail(`Working copy preserved at ${wt}. ${status.ok ? "Save the pending changes before retrying." : firstLine(status.err)}`)
@@ -505,13 +546,16 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     rec.reason = firstLine(String((err as Error)?.message ?? err))
     return finish()
   } finally {
+    activeRunOwners.delete(owner)
     // 10 Dec: only our own lock: a run that took the lock over meanwhile keeps its lock.
     if (tookLock) {
       try {
         const held = JSON.parse(fs.readFileSync(lock, "utf8"))
         if (held?.pid === process.pid && held?.started === started) fs.rmSync(lock, { force: true })
       } catch {}
+      try {
+        clearLease(lock, owner)
+      } catch {}
     }
-    guard?.close()
   }
 }

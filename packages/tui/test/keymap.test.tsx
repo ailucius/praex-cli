@@ -5,7 +5,13 @@ import { testRender, useRenderer } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onCleanup } from "solid-js"
 import { TuiKeybind } from "../src/config/keybind"
-import { getOpencodeModeStack, OPENCODE_BASE_MODE, OpencodeKeymapProvider, registerOpencodeKeymap } from "../src/keymap"
+import {
+  getOpencodeModeStack,
+  OPENCODE_BASE_MODE,
+  OpencodeKeymapProvider,
+  registerOpencodeKeymap,
+  useCommandSlashes,
+} from "../src/keymap"
 
 function createResolvedKeymapConfig(input: TuiKeybind.KeybindOverrides = {}) {
   const keybinds = TuiKeybind.parse(input)
@@ -135,6 +141,63 @@ test("mode-less bindings stay active when opencode mode changes", async () => {
         "model.list": 0,
       },
     })
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("session_interrupt defaults to single escape and slash aliases resolve without leading-slash mismatch", async () => {
+  expect(TuiKeybind.defaultValue("session_interrupt")).toBe("escape")
+
+  let aliases: Record<string, string[] | undefined> = {}
+  const ran: string[] = []
+
+  function Harness() {
+    const renderer = useRenderer()
+    const keymap = createDefaultOpenTuiKeymap(renderer)
+    const config = createResolvedKeymapConfig()
+    const offKeymap = registerOpencodeKeymap(keymap, renderer, config)
+    const offLayer = keymap.registerLayer({
+      commands: [
+        { namespace: "palette", name: "model.list", slashName: "models", slashAliases: ["model", "mo"], run: () => { ran.push("model") } },
+        { namespace: "palette", name: "session.list", slashName: "sessions", slashAliases: ["resume", "continue"], run: () => { ran.push("resume") } },
+        { namespace: "palette", name: "mcp.list", slashName: "connectors", slashAliases: ["mcps", "mcp"], run: () => { ran.push("mcp") } },
+        { namespace: "palette", name: "session.new", slashName: "new", slashAliases: ["clear"], run: () => { ran.push("clear") } },
+        { namespace: "palette", name: "session.usage", slashName: "usage", slashAliases: ["cost"], run: () => { ran.push("cost") } },
+        { namespace: "palette", name: "opencode.status", slashName: "status", slashAliases: ["doctor"], run: () => { ran.push("doctor") } },
+      ],
+    })
+    onCleanup(() => {
+      offLayer()
+      offKeymap()
+    })
+
+    function Probe() {
+      const slashes = useCommandSlashes()
+      aliases = Object.fromEntries(slashes().map((entry) => [entry.display, entry.aliases]))
+      for (const query of ["model", "resume", "mcp", "clear", "cost", "doctor"]) {
+        const hit = slashes().find(
+          (entry) =>
+            entry.display.trim().toLowerCase() === "/" + query ||
+            Boolean(entry.aliases?.some((a) => a.replace(/^\//, "").toLowerCase() === query)),
+        )
+        hit?.onSelect?.()
+      }
+      return <box />
+    }
+
+    return (
+      <OpencodeKeymapProvider keymap={keymap}>
+        <Probe />
+      </OpencodeKeymapProvider>
+    )
+  }
+
+  const app = await testRender(() => <Harness />)
+  try {
+    expect(aliases["/usage"]).toEqual(["/cost"])
+    expect(aliases["/status"]).toEqual(["/doctor"])
+    expect(ran).toEqual(["model", "resume", "mcp", "clear", "cost", "doctor"])
   } finally {
     app.renderer.destroy()
   }

@@ -1,5 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
-import { dirname, isAbsolute, join, relative, resolve as pathResolve, sep } from "path"
+import { basename, dirname, isAbsolute, join, relative, resolve as pathResolve, sep } from "path"
+import { randomUUID } from "crypto"
 import { realpathSync } from "fs"
 import * as NFS from "fs/promises"
 import { lookup } from "mime-types"
@@ -107,19 +108,36 @@ export namespace FSUtil {
         content: string | Uint8Array,
         mode?: number,
       ) {
-        const write = typeof content === "string" ? fs.writeFileString(path, content) : fs.writeFile(path, content)
+        const dir = dirname(path)
+        const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
+        const writeTmp = typeof content === "string" ? fs.writeFileString(tmp, content) : fs.writeFile(tmp, content)
+        const existingMode =
+          mode === undefined && process.platform !== "win32"
+            ? yield* fs.stat(path).pipe(
+                Effect.map((info) => (info.type === "File" ? info.mode & 0o7777 : undefined)),
+                Effect.catch(() => Effect.succeed(undefined)),
+              )
+            : undefined
 
-        yield* write.pipe(
-          Effect.catchIf(
-            (e) => e.reason._tag === "NotFound",
-            () =>
-              Effect.gen(function* () {
-                yield* fs.makeDirectory(dirname(path), { recursive: true })
-                yield* write
-              }),
+        yield* Effect.gen(function* () {
+          yield* writeTmp.pipe(
+            Effect.catchIf(
+              (e) => e.reason._tag === "NotFound",
+              () =>
+                Effect.gen(function* () {
+                  yield* fs.makeDirectory(dir, { recursive: true })
+                  yield* writeTmp
+                }),
+            ),
+          )
+          const targetMode = mode ?? existingMode
+          if (targetMode !== undefined) yield* fs.chmod(tmp, targetMode)
+          yield* fs.rename(tmp, path)
+        }).pipe(
+          Effect.onExit((exit) =>
+            exit._tag === "Failure" ? fs.remove(tmp, { force: true }).pipe(Effect.ignore) : Effect.void,
           ),
         )
-        if (mode) yield* fs.chmod(path, mode)
       })
 
       const glob = Effect.fn("FileSystem.glob")(function* (pattern: string, options?: Glob.Options) {

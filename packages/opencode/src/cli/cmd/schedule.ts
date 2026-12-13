@@ -6,10 +6,14 @@ import type { Argv } from "yargs"
 import { cmd } from "./cmd"
 import { describeWhen, nextRun, parseWhen, ScheduleError } from "../../schedule/grammar"
 import {
+  activeRunOwners,
   dropSchedule,
+  IN_PROGRESS_GIT_FILES,
   loadSchedules,
   NAME_RE,
+  readLease,
   readRuns,
+  removeGuardDb,
   saveSchedules,
   SchedulePaths,
   scheduleLock,
@@ -18,6 +22,7 @@ import {
   type RunRecord,
   type Schedule,
 } from "../../schedule/store"
+import { HUNG_LOCK_MS, isScheduleRun, STALE_LOCK_MS } from "../../schedule/runner"
 import { backendFor, realExec, type Backend } from "../../schedule/backend"
 
 // 10 Dec: same compiled-binary check as hands.ts. A scheduler entry must point at a binary that stays put.
@@ -175,8 +180,43 @@ export function removeSchedule(
   const lines: string[] = []
 
   const lock = path.join(paths.locks, `${name}.lock`)
-  using guard = scheduleLock(lock)
-  if (!guard) throw new ScheduleError(`Schedule ${name} is running. Wait for it to finish before removing it.`)
+  const guard = scheduleLock(lock)
+  try {
+    if (!guard) throw new ScheduleError(`Schedule ${name} is running. Wait for it to finish before removing it.`)
+    let held: { pid?: unknown; started?: unknown; owner?: unknown } | undefined
+    try {
+      const data = JSON.parse(fs.readFileSync(lock, "utf8"))
+      held = data && typeof data === "object" ? data : undefined
+    } catch {}
+    const lease = readLease(guard)
+    if (!held && lease) held = lease
+    else if (held && lease && held.pid === lease.pid && held.started === lease.started && held.owner === undefined) {
+      held = { ...held, owner: lease.owner }
+    }
+    if (held) {
+      const now = Date.now()
+      const since = typeof held.started === "number" ? held.started : undefined
+      const age = since === undefined ? undefined : now - since
+      let going = false
+      const heldOwner = typeof held.owner === "string" ? held.owner : undefined
+      if (heldOwner && activeRunOwners.has(heldOwner)) {
+        going = !(age !== undefined && age > HUNG_LOCK_MS)
+      } else {
+        const pid =
+          typeof held.pid === "number" && held.pid !== process.pid && held.pid !== process.ppid ? held.pid : undefined
+        if (pid !== undefined && isAlive(pid)) {
+          const cmd = cmdline(pid)
+          going =
+            cmd === undefined
+              ? !(age !== undefined && age > STALE_LOCK_MS)
+              : isScheduleRun(cmd, name) && !(age !== undefined && age > HUNG_LOCK_MS)
+        }
+      }
+      if (going) throw new ScheduleError(`Schedule ${name} is running. Wait for it to finish before removing it.`)
+    }
+  } finally {
+    guard?.close()
+  }
 
   // A failing OS removal throws: the schedule stays so the person can try again.
   deps.backend.remove(name)
@@ -197,11 +237,13 @@ export function removeSchedule(
       !!refs.stdout.trim() &&
       gitDir.code === 0 &&
       !!gitDir.stdout.trim() &&
-      !fs.existsSync(path.join(gitDir.stdout.trim(), "index.lock"))
+      !fs.existsSync(path.join(gitDir.stdout.trim(), "index.lock")) &&
+      !IN_PROGRESS_GIT_FILES.some((file) => fs.existsSync(path.join(gitDir.stdout.trim(), file)))
     if (!safe || deps.git(found.dir, ["worktree", "remove", worktree]).code !== 0)
       lines.push(`Working copy kept at ${worktree}. Inspect it for pending changes, ignored files or detached commits.`)
   }
   fs.rmSync(lock, { force: true })
+  removeGuardDb(lock)
 
   // 10 Dec: only this entry goes; an entry uninstall skipped for its invalid name stays in the file as written.
   dropSchedule(name, deps.file)

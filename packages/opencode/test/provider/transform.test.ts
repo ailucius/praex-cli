@@ -401,6 +401,54 @@ describe("ProviderTransform.options - gpt-5 textVerbosity", () => {
     expect(result.params.options.include).toBeUndefined()
   })
 
+  test("LLMRequestPrep.prepare isolates static base prompt in system[0] from dynamic memory/date in system[1]", async () => {
+    const model = createGpt5Model("gpt-5.4")
+    const run = (dynamic: string[]) =>
+      Effect.runPromise(
+        LLMRequestPrep.prepare({
+          user: {
+            id: "msg_user-cache",
+            sessionID,
+            role: "user",
+            time: { created: Date.now() },
+            agent: "build",
+            model: { providerID: "openai", modelID: "gpt-5.4" },
+          } as any,
+          sessionID,
+          model,
+          agent: {
+            name: "build",
+            mode: "primary",
+            prompt: "STATIC BASE PROMPT",
+            options: {},
+            permission: [],
+          } as any,
+          system: dynamic,
+          messages: [{ role: "user", content: "Hello" }],
+          tools: {},
+          provider: { id: "openai", options: {} } as any,
+          auth: undefined,
+          plugin: {
+            trigger: (_name: string, _input: unknown, output: unknown) => Effect.succeed(output),
+            list: () => Effect.succeed([]),
+            init: () => Effect.void,
+          } as any,
+          flags: { outputTokenMax: 32_000, client: "test" } as any,
+          isWorkflow: false,
+        }),
+      )
+
+    const first = await run(["<memory-index>\n- item 1\n</memory-index>", "Today's date: Sun Dec 13 2026"])
+    const second = await run(["<memory-index>\n- item 1\n- item 2\n</memory-index>", "Today's date: Mon Dec 14 2026"])
+
+    expect(first.system).toHaveLength(2)
+    expect(second.system).toHaveLength(2)
+    expect(first.system[0]).toBe("STATIC BASE PROMPT")
+    expect(second.system[0]).toBe(first.system[0])
+    expect(first.system[1]).toContain("Sun Dec 13 2026")
+    expect(second.system[1]).toContain("Mon Dec 14 2026")
+  })
+
   test("gpt-5.1 should have textVerbosity set to low", () => {
     const model = createGpt5Model("gpt-5.1")
     const result = ProviderTransform.options({ model, sessionID, providerOptions: {} })

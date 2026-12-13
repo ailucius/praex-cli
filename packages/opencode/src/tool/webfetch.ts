@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
-import { Effect, Schema } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/unstable/http"
+import { Effect, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { Parser } from "htmlparser2"
 import * as Tool from "./tool"
 import TurndownService from "turndown"
@@ -9,6 +9,8 @@ import DESCRIPTION from "./webfetch.txt"
 import { isImageAttachment } from "@/util/media"
 
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const DEFAULT_TIMEOUT = 30 * 1000 // 30 seconds
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 
@@ -81,7 +83,6 @@ export const WebFetchTool = Tool.define(
   "webfetch",
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
-    const httpOk = HttpClient.filterStatusOk(http)
 
     return {
       description: DESCRIPTION,
@@ -133,42 +134,95 @@ export const WebFetchTool = Tool.define(
             "Accept-Language": "en-US,en;q=0.9",
           }
 
-          const request = HttpClientRequest.get(params.url).pipe(HttpClientRequest.setHeaders(headers))
+          const fetchOnce = (url: string, hdrs: Record<string, string>) =>
+            http
+              .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(hdrs)))
+              .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }))
 
-          // Retry with honest UA if blocked by Cloudflare bot detection (TLS fingerprint mismatch)
-          const response = yield* httpOk.execute(request).pipe(
-            Effect.catchIf(
-              (err) =>
-                err.reason._tag === "StatusCodeError" &&
-                err.reason.response.status === 403 &&
-                err.reason.response.headers["cf-mitigated"] === "challenge",
-              () =>
-                httpOk.execute(
-                  HttpClientRequest.get(params.url).pipe(
-                    HttpClientRequest.setHeaders({ ...headers, "User-Agent": "opencode" }),
-                  ),
-                ),
-            ),
+          const fetchAndRead = Effect.gen(function* () {
+            let currentUrl = params.url
+            let response: HttpClientResponse.HttpClientResponse | undefined
+            for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+              let res = yield* fetchOnce(currentUrl, headers)
+              // Retry with honest UA if blocked by Cloudflare bot detection (TLS fingerprint mismatch)
+              if (res.status === 403 && res.headers["cf-mitigated"] === "challenge") {
+                res = yield* fetchOnce(currentUrl, { ...headers, "User-Agent": "opencode" })
+              }
+              if (REDIRECT_STATUSES.has(res.status)) {
+                const location = res.headers["location"]
+                if (!location) {
+                  return yield* Effect.fail(new Error(`Redirect response (${res.status}) missing Location header`))
+                }
+                if (hop >= MAX_REDIRECTS) {
+                  return yield* Effect.fail(new Error(`Too many redirects (exceeded maximum of ${MAX_REDIRECTS})`))
+                }
+                let nextUrl: string
+                try {
+                  nextUrl = new URL(location, currentUrl).toString()
+                } catch {
+                  return yield* Effect.fail(new Error(`Invalid redirect Location URL: ${location}`))
+                }
+                if (!nextUrl.startsWith("http://") && !nextUrl.startsWith("https://")) {
+                  return yield* Effect.fail(new Error(`Blocked redirect to non-HTTP URL: ${nextUrl}`))
+                }
+                yield* Effect.tryPromise({
+                  try: () => assertSafeFetchTarget(nextUrl),
+                  catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+                })
+                currentUrl = nextUrl
+                continue
+              }
+              response = yield* HttpClientResponse.filterStatusOk(res)
+              break
+            }
+            if (!response) {
+              return yield* Effect.fail(new Error(`Too many redirects (exceeded maximum of ${MAX_REDIRECTS})`))
+            }
+
+            // Reject oversized responses up front when Content-Length is declared
+            const contentLength = response.headers["content-length"]
+            if (contentLength && parseInt(contentLength, 10) > MAX_RESPONSE_SIZE) {
+              return yield* Effect.fail(new Error("Response too large (exceeds 5MB limit)"))
+            }
+
+            // Stream response bytes with a hard cap so chunked/unbounded bodies cannot OOM the process
+            const chunks: Uint8Array[] = []
+            let total = 0
+            yield* Stream.runForEach(response.stream, (chunk) =>
+              Effect.suspend(() => {
+                total += chunk.byteLength
+                if (total > MAX_RESPONSE_SIZE) {
+                  return Effect.fail(new Error("Response too large (exceeds 5MB limit)"))
+                }
+                chunks.push(chunk)
+                return Effect.void
+              }),
+            ).pipe(
+              Effect.catchIf(
+                (err): err is HttpClientError.HttpClientError =>
+                  HttpClientError.isHttpClientError(err) && err.reason._tag === "EmptyBodyError",
+                () => Effect.void,
+              ),
+            )
+            const bytes = new Uint8Array(total)
+            let offset = 0
+            for (const chunk of chunks) {
+              bytes.set(chunk, offset)
+              offset += chunk.byteLength
+            }
+            return { response, bytes }
+          })
+
+          const { response, bytes } = yield* fetchAndRead.pipe(
             Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }),
           )
-
-          // Check content length
-          const contentLength = response.headers["content-length"]
-          if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
-
-          const arrayBuffer = yield* response.arrayBuffer
-          if (arrayBuffer.byteLength > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
 
           const contentType = response.headers["content-type"] || ""
           const mime = contentType.split(";")[0]?.trim().toLowerCase() || ""
           const title = `${params.url} (${contentType})`
 
           if (isImageAttachment(mime)) {
-            const base64Content = Buffer.from(arrayBuffer).toString("base64")
+            const base64Content = Buffer.from(bytes).toString("base64")
             return {
               title,
               output: "Image fetched successfully",
@@ -183,7 +237,7 @@ export const WebFetchTool = Tool.define(
             }
           }
 
-          const content = new TextDecoder().decode(arrayBuffer)
+          const content = new TextDecoder().decode(bytes)
 
           // Handle content based on requested format and actual content type
           switch (params.format) {

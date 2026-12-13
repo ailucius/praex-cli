@@ -902,6 +902,7 @@ function App(props: {
         name: "opencode.status",
         title: "View status",
         slashName: "status",
+        slashAliases: ["doctor"],
         run: () => {
           dialog.replace(() => <DialogStatus />)
         },
@@ -1001,6 +1002,7 @@ function App(props: {
         name: "session.usage",
         title: "Usage and today's allowance",
         slashName: "usage",
+        slashAliases: ["cost"],
         category: "Session",
         run: () => {
           const sessionID = route.data.type === "session" ? route.data.sessionID : undefined

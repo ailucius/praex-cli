@@ -241,7 +241,7 @@ function profile(name: string, platform: NodeJS.Platform, limits: Limits, defaul
   }
   return {
     intro:
-      "Executes a given bash command in a persistent shell session with optional timeout, ensuring proper handling and security measures.",
+      "Executes a given bash command with optional timeout, ensuring proper handling and security measures.",
     workdirSection: "Use `workdir` instead of `cd` to run in another directory.",
     commandSection: bashCommandSection(chain, limits, defaultTimeoutMs),
     gitCommands: "bash commands",

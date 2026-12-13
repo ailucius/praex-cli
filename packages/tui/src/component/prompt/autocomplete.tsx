@@ -589,7 +589,7 @@ export function Autocomplete(props: {
         const exact = commands().find((opt) => {
           const name = (opt.value ?? opt.display).trim().toLowerCase()
           if (name === "/" + lower) return true
-          return Boolean(opt.aliases?.some((a) => a.toLowerCase() === lower))
+          return Boolean(opt.aliases?.some((a) => a.replace(/^\//, "").toLowerCase() === lower))
         })
         if (exact) {
           selected = exact
