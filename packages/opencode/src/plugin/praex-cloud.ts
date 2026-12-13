@@ -269,7 +269,7 @@ function waitForCallback(state: string, verifier: string): Promise<TokenResponse
 // on disk so offline starts still work, and falls back to the baked-in list as a last resort.
 // A user block may still override the endpoint (options.baseURL, e.g. a staging gateway) and
 // the display name — nothing else. Retiring or adding a model is now a gateway deploy only.
-const GATEWAY_BASE_URL = "https://praex-gateway-384599766402.us-central1.run.app/v1"
+const GATEWAY_BASE_URL = "https://api.praex.ai/v1"
 const TIER_LIMITS = { context: 32768, output: 8192 }
 // input: what the model reads (gateway /v1/models since 10-22); "image" turns on image attachments for it.
 // levels (gateway /v1/models since 16 Nov): the thinking levels the model takes, offered as variants (reasoning_effort).
