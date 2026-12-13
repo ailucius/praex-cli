@@ -131,4 +131,12 @@ describe("first workspace", () => {
     expect(selectedProject({ kind: "chat", server: "local" }, "local", true)).toBeUndefined()
     expect(selectedProject(undefined, "local", true)).toBeUndefined()
   })
+
+  test("clicking Not now after picking a folder preserves the chosen folder", () => {
+    const target = pickedFolder("/tmp/already-picked", "local", "local")
+    const skipped = true
+    const connected = false
+    expect(onboardingView({ ...base, returning: true, skipped })).toBe("chat")
+    expect(selectedProject(target, "local", connected || skipped)).toBe("/tmp/already-picked")
+  })
 })

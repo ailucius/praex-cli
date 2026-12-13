@@ -458,7 +458,7 @@ export const dict = {
   "home.welcome.finish.description": "モデルがまだ接続されていません。Praex にログインするか、自分のモデルキーを追加してください。",
   "home.welcome.finish.later": "後で",
   "praex.signin.title": "Sign in to use Praex models",
-  "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
+  "praex.signin.description": "Velox IV is free every day. Sign in with Google to continue where you left off.",
   "praex.signin.action": "Sign in to Praex",
   "home.empty.title": "最近のプロジェクトはありません",
   "home.empty.description": "ローカルプロジェクトを開いて始めましょう",

@@ -54,7 +54,7 @@ export function HomeComposerStart() {
   const place = createMemo(() => {
     const conn = server.current
     if (!conn) return ""
-    if (!conn.displayName && ServerConnection.local(conn)) return "Local"
+    if (ServerConnection.local(conn) && server.list.length <= 1) return ""
     return serverName(conn)
   })
   const branch = createMemo(() => (sync().project?.vcs === "git" ? sync().data.vcs?.branch : undefined))

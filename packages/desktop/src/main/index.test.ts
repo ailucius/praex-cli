@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
 import { forwardInitializationFailure, optionalStartupStep } from "./initialization"
+import { createBeforeQuitHandler } from "./quit"
 
 describe("optional start-up steps", () => {
   const refused = new Error("net::ERR_INSUFFICIENT_RESOURCES")
@@ -82,5 +83,59 @@ describe("desktop initialization", () => {
     )
 
     expectFailure(exit)
+  })
+})
+
+describe("before-quit lifecycle", () => {
+  test("prevents quit until sidecars finish stopping, blocks duplicate quits in flight, then allows re-entered quit", async () => {
+    let release!: () => void
+    let stopCalls = 0
+    let quitCalls = 0
+    const handler = createBeforeQuitHandler(
+      () => {
+        stopCalls++
+        return new Promise<void>((resolve) => {
+          release = resolve
+        })
+      },
+      () => {
+        quitCalls++
+        handler({ preventDefault: () => { throw new Error("should not prevent re-entered quit") } })
+      },
+      1000,
+    )
+
+    let firstPrevented = false
+    handler({ preventDefault: () => (firstPrevented = true) })
+    expect(firstPrevented).toBe(true)
+    expect(stopCalls).toBe(1)
+    expect(quitCalls).toBe(0)
+
+    // Duplicate Cmd+Q while cleanup is still in progress must also preventDefault without starting a second stop
+    let secondPrevented = false
+    handler({ preventDefault: () => (secondPrevented = true) })
+    expect(secondPrevented).toBe(true)
+    expect(stopCalls).toBe(1)
+
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(quitCalls).toBe(1)
+  })
+
+  test("enforces the hard deadline if sidecar cleanup hangs", async () => {
+    let quitCalls = 0
+    const handler = createBeforeQuitHandler(
+      () => new Promise<void>(() => undefined),
+      () => {
+        quitCalls++
+      },
+      25,
+    )
+
+    let prevented = false
+    handler({ preventDefault: () => (prevented = true) })
+    expect(prevented).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(quitCalls).toBe(1)
   })
 })

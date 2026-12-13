@@ -456,7 +456,7 @@ export const dict = {
   "home.welcome.finish.description": "아직 연결된 모델이 없습니다. Praex에 로그인하거나 내 모델 키를 추가하세요.",
   "home.welcome.finish.later": "나중에",
   "praex.signin.title": "Sign in to use Praex models",
-  "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
+  "praex.signin.description": "Velox IV is free every day. Sign in with Google to continue where you left off.",
   "praex.signin.action": "Sign in to Praex",
   "home.empty.title": "최근 프로젝트 없음",
   "home.empty.description": "로컬 프로젝트를 열어 시작하세요",

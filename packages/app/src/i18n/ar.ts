@@ -456,7 +456,7 @@ export const dict = {
   "home.welcome.finish.description": "لم يتم ربط نموذج بعد. سجّل الدخول إلى Praex أو أضف مفتاح النموذج الخاص بك.",
   "home.welcome.finish.later": "ليس الآن",
   "praex.signin.title": "Sign in to use Praex models",
-  "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
+  "praex.signin.description": "Velox IV is free every day. Sign in with Google to continue where you left off.",
   "praex.signin.action": "Sign in to Praex",
   "home.empty.title": "لا توجد مشاريع حديثة",
   "home.empty.description": "ابدأ بفتح مشروع محلي",

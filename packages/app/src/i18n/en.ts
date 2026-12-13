@@ -759,11 +759,11 @@ export const dict = {
   "praex.account.resetsSoon": "resets soon",
   "praex.account.reading": "Reading your plan",
   "praex.account.signedOut": "Sign in with Google to use {{model}} for free every day.",
-  "praex.account.upgrade": "Praex Pro ($20/month) adds Faber II and a bigger daily allowance.",
+  "praex.account.upgrade": "Praex Pro ($20/month) adds Faber III and a bigger daily allowance.",
   "praex.account.upgrade.action": "Upgrade at praex.ai",
   "praex.signin.title": "Sign in to use Praex models",
 
-  "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
+  "praex.signin.description": "Velox IV is free every day. Sign in with Google to continue where you left off.",
 
   "praex.signin.action": "Sign in to Praex",
   // Remote Control in the desktop (Stage 2 item 14 part C, 6 Dec)

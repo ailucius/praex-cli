@@ -4,7 +4,7 @@ import { I18nProvider } from "@opencode-ai/ui/context"
 import { DialogProvider } from "@opencode-ai/ui/context/dialog"
 import { FileComponentProvider } from "@opencode-ai/ui/context/file"
 import { MarkedProvider } from "@opencode-ai/ui/context/marked"
-import { File } from "@opencode-ai/ui/file"
+import type { FileProps } from "@opencode-ai/ui/file"
 import { Font } from "@opencode-ai/ui/font"
 import { Splash } from "@opencode-ai/ui/logo"
 import { ThemeProvider } from "@opencode-ai/ui/theme/context"
@@ -25,6 +25,7 @@ import {
   onMount,
   type ParentProps,
   Show,
+  Suspense,
 } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { CommandProvider } from "@/context/command"
@@ -63,6 +64,19 @@ import { useCheckServerHealth } from "./utils/server-health"
 import HomeRoute from "@/pages/home"
 import Session from "@/pages/session"
 import NewSession from "@/pages/new-session"
+
+const LazyFile = lazy(() =>
+  import("@opencode-ai/ui/file").then((m) => ({ default: m.File as Component<FileProps<any>> })),
+)
+const FileComponent: Component<FileProps<any>> = (props) => (
+  <Suspense
+    fallback={
+      <div class="rounded-lg border border-border-weak-base bg-background-stronger/40 min-h-24 animate-pulse" />
+    }
+  >
+    <LazyFile {...props} />
+  </Suspense>
+)
 
 const SessionRoute = () => {
   const settings = useSettings()
@@ -222,9 +236,9 @@ function BodyDesignClass() {
     if (typeof document === "undefined") return
 
     const enabled = settings.general.newLayoutDesigns()
-    document.body.classList.toggle("text-12-regular", !enabled)
+    document.body.classList.toggle("text-14-regular", !enabled)
     document.body.classList.toggle("font-(family-name:--font-family-text)", enabled)
-    document.body.classList.toggle("text-[13px]", enabled)
+    document.body.classList.toggle("text-[14px]", enabled)
     document.body.classList.toggle("font-[440]", enabled)
   })
 
@@ -308,7 +322,7 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
                 <WslServersProvider>
                   <DialogProvider>
                     <MarkedProvider>
-                      <FileComponentProvider component={File}>{props.children}</FileComponentProvider>
+                      <FileComponentProvider component={FileComponent}>{props.children}</FileComponentProvider>
                     </MarkedProvider>
                   </DialogProvider>
                 </WslServersProvider>

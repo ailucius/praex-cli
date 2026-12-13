@@ -11,7 +11,7 @@ import {
   Show,
 } from "solid-js"
 import { useLanguage } from "@/context/language"
-import { type ServerConnection, serverName } from "@/context/server"
+import { ServerConnection, serverName } from "@/context/server"
 import type { ServerHealth } from "@/utils/server-health"
 
 interface ServerRowProps extends ParentProps {
@@ -51,9 +51,11 @@ export function ServerRow(props: ServerRowProps) {
     check()
   })
 
+  const isLocal = createMemo(() => ServerConnection.local(props.conn))
+
   const tooltipValue = () => (
     <span class="flex items-center gap-2">
-      <span>{serverName(props.conn, true)}</span>
+      <span>{isLocal() ? name() : serverName(props.conn, true)}</span>
       <Show when={props.status?.version}>
         <span class="text-text-invert-weak">v{props.status?.version}</span>
       </Show>
@@ -68,7 +70,7 @@ export function ServerRow(props: ServerRowProps) {
       value={tooltipValue()}
       contentStyle={{ "max-width": "none", "white-space": "nowrap" }}
       placement="top-start"
-      inactive={!truncated() && !props.conn.displayName}
+      inactive={!truncated() && (!props.conn.displayName || isLocal())}
     >
       <div class={props.class} classList={{ "opacity-50": props.dimmed }}>
         <div class="flex flex-col items-start min-w-0 w-full">

@@ -467,7 +467,7 @@ export const dict = {
   "home.welcome.finish.description": "Noch kein Modell verbunden. Melde dich bei Praex an oder gib deinen eigenen Modellschlüssel ein.",
   "home.welcome.finish.later": "Jetzt nicht",
   "praex.signin.title": "Sign in to use Praex models",
-  "praex.signin.description": "Velox III is free every day. Sign in with Google to continue where you left off.",
+  "praex.signin.description": "Velox IV is free every day. Sign in with Google to continue where you left off.",
   "praex.signin.action": "Sign in to Praex",
   "home.empty.title": "Keine letzten Projekte",
   "home.empty.description": "Starten Sie, indem Sie ein lokales Projekt öffnen",

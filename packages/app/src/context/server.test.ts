@@ -6,6 +6,7 @@ import {
   migrateCanonicalLocalServerState,
   nextServerAfterRemoval,
   resolveServerList,
+  serverName,
   ServerConnection,
 } from "./server"
 import { ServerScope } from "@/utils/server-scope"
@@ -74,7 +75,24 @@ test("treats WSL sidecars as remote server connections", () => {
     true,
   )
   expect(ServerConnection.local({ type: "http", http: { url: "http://localhost:4096" } })).toBe(true)
+  expect(ServerConnection.local({ type: "http", http: { url: "http://[::1]:4096" } })).toBe(true)
   expect(ServerConnection.local({ type: "http", http: { url: "https://server.example.test" } })).toBe(false)
+})
+
+test("hides raw loopback URLs behind Local when no displayName is set", () => {
+  expect(serverName({ type: "sidecar", variant: "base", http: { url: "http://127.0.0.1:19643" } })).toBe("Local")
+  expect(
+    serverName({
+      type: "sidecar",
+      variant: "base",
+      displayName: "This computer",
+      http: { url: "http://127.0.0.1:19643" },
+    }),
+  ).toBe("This computer")
+  expect(serverName({ type: "http", http: { url: "http://127.0.0.1:19643" } })).toBe("Local")
+  expect(serverName({ type: "http", http: { url: "http://localhost:4096/" } })).toBe("Local")
+  expect(serverName({ type: "http", http: { url: "https://server.example.test/" } })).toBe("server.example.test")
+  expect(serverName({ type: "http", http: { url: "http://127.0.0.1:19643" } }, true)).toBe("127.0.0.1:19643")
 })
 
 test("active server removal falls back across built-in and persisted servers", () => {

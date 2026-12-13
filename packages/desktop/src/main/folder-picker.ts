@@ -11,3 +11,21 @@ export function createFolderPickerStart(home: () => string) {
     },
   }
 }
+
+/** Prevents concurrent native OS file/folder dialogs on the same window from stacking or racing. */
+export function createDialogGate() {
+  const active = new Set<number>()
+
+  return {
+    isOpen: (senderId: number) => active.has(senderId),
+    async run<T>(senderId: number, task: () => Promise<T>): Promise<T | null> {
+      if (active.has(senderId)) return null
+      active.add(senderId)
+      try {
+        return await task()
+      } finally {
+        active.delete(senderId)
+      }
+    },
+  }
+}

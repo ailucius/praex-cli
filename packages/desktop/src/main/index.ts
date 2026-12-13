@@ -20,6 +20,7 @@ import { forwardInitializationFailure, optionalStartupStep } from "./initializat
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
 import { createMenu } from "./menu"
+import { createBeforeQuitHandler, stopWithDeadline } from "./quit"
 import { createRemoteHub } from "./remote-hub"
 import {
   getDefaultServerUrl,
@@ -168,7 +169,7 @@ const main = Effect.gen(function* () {
     wslServers.stopAll()
   }
   const relaunch = () => {
-    void stopSidecars().finally(() => {
+    void stopWithDeadline(stopSidecars, 3000).finally(() => {
       app.relaunch()
       app.exit(0)
     })
@@ -218,18 +219,10 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
-  let stoppingSidecars = false
-  app.on("before-quit", (event) => {
-    if (stoppingSidecars) return
-    stoppingSidecars = true
-    event.preventDefault()
-    void Promise.race([
-      stopSidecars(),
-      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-    ]).finally(() => {
-      app.quit()
-    })
-  })
+  app.on(
+    "before-quit",
+    createBeforeQuitHandler(stopSidecars, () => app.quit(), 3000),
+  )
 
   app.on("will-quit", () => {
     void stopSidecars()
@@ -255,7 +248,7 @@ const main = Effect.gen(function* () {
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {
-      void stopSidecars().finally(() => app.exit(0))
+      void stopWithDeadline(stopSidecars, 3000).finally(() => app.exit(0))
     })
   }
 

@@ -20,7 +20,7 @@ import type { FatalRendererError, ServerReadyData, TitlebarTheme } from "../prel
 import { runDesktopMenuAction } from "./desktop-menu-actions"
 import { assertAttachmentBudget, createPickedFileAuthorizations } from "./attachment-picker"
 import { planOpenPath, safeExternalUrl } from "./external"
-import { createFolderPickerStart } from "./folder-picker"
+import { createDialogGate, createFolderPickerStart } from "./folder-picker"
 import { guardIpc } from "./ipc-trust"
 import { write as writeLog } from "./logging"
 import { getStore } from "./store"
@@ -36,6 +36,7 @@ const pickerFilters = (ext?: string[]) => {
 
 const pickedFiles = createPickedFileAuthorizations()
 const folderPickerStart = createFolderPickerStart(() => app.getPath("home"))
+const dialogGate = createDialogGate()
 
 type Deps = {
   killSidecar: () => Promise<void> | void
@@ -147,20 +148,23 @@ export function registerIpcHandlers(deps: Deps) {
   ipc.handle(
     "open-directory-picker",
     async (event: IpcMainInvokeEvent, opts?: { multiple?: boolean; title?: string; defaultPath?: string }) => {
-      const parent = BrowserWindow.fromWebContents(event.sender)
-      const options = {
-        properties: ["openDirectory", ...(opts?.multiple ? ["multiSelections" as const] : []), "createDirectory"] as (
-          | "openDirectory"
-          | "multiSelections"
-          | "createDirectory"
-        )[],
-        title: opts?.title ?? "Choose a folder",
-        defaultPath: folderPickerStart.path(opts?.defaultPath),
-      }
-      const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
-      if (result.canceled) return null
-      folderPickerStart.picked(result.filePaths)
-      return opts?.multiple ? result.filePaths : result.filePaths[0]
+      return dialogGate.run(event.sender.id, async () => {
+        const parent = BrowserWindow.fromWebContents(event.sender)
+        const win = parent && !parent.isDestroyed() ? parent : undefined
+        const options = {
+          properties: ["openDirectory", ...(opts?.multiple ? ["multiSelections" as const] : []), "createDirectory"] as (
+            | "openDirectory"
+            | "multiSelections"
+            | "createDirectory"
+          )[],
+          title: opts?.title ?? "Choose a folder",
+          defaultPath: folderPickerStart.path(opts?.defaultPath),
+        }
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        if (result.canceled) return null
+        folderPickerStart.picked(result.filePaths)
+        return opts?.multiple ? result.filePaths : result.filePaths[0]
+      })
     },
   )
 
@@ -170,28 +174,31 @@ export function registerIpcHandlers(deps: Deps) {
       event: IpcMainInvokeEvent,
       opts?: { multiple?: boolean; title?: string; defaultPath?: string; extensions?: string[] },
     ) => {
-      const parent = BrowserWindow.fromWebContents(event.sender)
-      const options = {
-        properties: ["openFile", ...(opts?.multiple ? ["multiSelections" as const] : [])] as (
-          | "openFile"
-          | "multiSelections"
-        )[],
-        title: opts?.title ?? "Choose a file",
-        defaultPath: opts?.defaultPath,
-        filters: pickerFilters(opts?.extensions),
-      }
-      const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
-      if (result.canceled) return null
-      const files = await Promise.all(
-        result.filePaths.map(async (filePath) => ({
-          path: filePath,
-          name: basename(filePath),
-          size: (await stat(filePath)).size,
-        })),
-      )
-      assertAttachmentBudget(files)
-      const token = pickedFiles.add(event.sender.id, result.filePaths)
-      return { token, files }
+      return dialogGate.run(event.sender.id, async () => {
+        const parent = BrowserWindow.fromWebContents(event.sender)
+        const win = parent && !parent.isDestroyed() ? parent : undefined
+        const options = {
+          properties: ["openFile", ...(opts?.multiple ? ["multiSelections" as const] : [])] as (
+            | "openFile"
+            | "multiSelections"
+          )[],
+          title: opts?.title ?? "Choose a file",
+          defaultPath: opts?.defaultPath,
+          filters: pickerFilters(opts?.extensions),
+        }
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        if (result.canceled) return null
+        const files = await Promise.all(
+          result.filePaths.map(async (filePath) => ({
+            path: filePath,
+            name: basename(filePath),
+            size: (await stat(filePath)).size,
+          })),
+        )
+        assertAttachmentBudget(files)
+        const token = pickedFiles.add(event.sender.id, result.filePaths)
+        return { token, files }
+      })
     },
   )
 
@@ -206,14 +213,17 @@ export function registerIpcHandlers(deps: Deps) {
   ipc.handle(
     "save-file-picker",
     async (event: IpcMainInvokeEvent, opts?: { title?: string; defaultPath?: string }) => {
-      const parent = BrowserWindow.fromWebContents(event.sender)
-      const options = {
-        title: opts?.title ?? "Save file",
-        defaultPath: opts?.defaultPath,
-      }
-      const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
-      if (result.canceled) return null
-      return result.filePath ?? null
+      return dialogGate.run(event.sender.id, async () => {
+        const parent = BrowserWindow.fromWebContents(event.sender)
+        const win = parent && !parent.isDestroyed() ? parent : undefined
+        const options = {
+          title: opts?.title ?? "Save file",
+          defaultPath: opts?.defaultPath,
+        }
+        const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+        if (result.canceled) return null
+        return result.filePath ?? null
+      })
     },
   )
 

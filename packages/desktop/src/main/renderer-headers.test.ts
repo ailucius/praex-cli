@@ -1,0 +1,55 @@
+import { describe, expect, test } from "bun:test"
+import {
+  applyResponseHeaders,
+  CONTENT_TYPE_OPTIONS_HEADER,
+  CSP_HEADER,
+  DOCUMENT_POLICY_HEADER,
+  isLocalSidecarUrl,
+  JS_CALL_STACKS_DOCUMENT_POLICY,
+  rendererCsp,
+} from "./renderer-headers"
+
+describe("renderer response headers", () => {
+  test("recognizes only loopback http(s) URLs as local sidecars", () => {
+    expect(isLocalSidecarUrl("http://127.0.0.1:19643/session")).toBe(true)
+    expect(isLocalSidecarUrl("http://localhost:4096/global/health")).toBe(true)
+    expect(isLocalSidecarUrl("http://[::1]:4096/event")).toBe(true)
+    expect(isLocalSidecarUrl("https://api.praex.ai/v1/chat")).toBe(false)
+    expect(isLocalSidecarUrl("https://127.0.0.1.evil.example/foo")).toBe(false)
+    expect(isLocalSidecarUrl("oc://renderer/index.html")).toBe(false)
+    expect(isLocalSidecarUrl("file:///etc/passwd")).toBe(false)
+  })
+
+  test("scopes CORS headers strictly to local sidecar responses and uses renderer origin", () => {
+    const sidecarHeaders: Record<string, string[]> = {}
+    applyResponseHeaders("http://127.0.0.1:19643/session", sidecarHeaders, undefined)
+    expect(sidecarHeaders["Access-Control-Allow-Origin"]).toEqual(["oc://renderer"])
+    expect(sidecarHeaders["Access-Control-Allow-Headers"]).toEqual(["*, Authorization"])
+    expect(sidecarHeaders["Access-Control-Allow-Credentials"]).toEqual(["true"])
+
+    const externalHeaders: Record<string, string[]> = {}
+    applyResponseHeaders("https://api.praex.ai/v1/models", externalHeaders, undefined)
+    expect(externalHeaders["Access-Control-Allow-Origin"]).toBeUndefined()
+    expect(externalHeaders["Access-Control-Allow-Headers"]).toBeUndefined()
+  })
+
+  test("adds strict CSP and Document-Policy on renderer HTML documents without unsafe-inline in prod", () => {
+    const prodHeaders: Record<string, string[]> = {}
+    applyResponseHeaders("oc://renderer/index.html", prodHeaders, undefined)
+    expect(prodHeaders[DOCUMENT_POLICY_HEADER]).toEqual([JS_CALL_STACKS_DOCUMENT_POLICY])
+    expect(prodHeaders[CONTENT_TYPE_OPTIONS_HEADER]).toEqual(["nosniff"])
+    expect(prodHeaders[CSP_HEADER]?.[0]).toContain("script-src 'self' 'wasm-unsafe-eval'")
+    expect(prodHeaders[CSP_HEADER]?.[0]).not.toContain("script-src 'self' 'unsafe-inline'")
+    expect(prodHeaders[CSP_HEADER]?.[0]).toContain("object-src 'none'")
+    expect(prodHeaders[CSP_HEADER]?.[0]).toContain("frame-ancestors 'none'")
+    expect(prodHeaders["Access-Control-Allow-Origin"]).toBeUndefined()
+
+    const devUrl = "http://localhost:5173/"
+    const devHeaders: Record<string, string[]> = {}
+    applyResponseHeaders("http://localhost:5173/index.html", devHeaders, devUrl)
+    expect(devHeaders[CSP_HEADER]?.[0]).toBe(rendererCsp(devUrl))
+    expect(devHeaders[CSP_HEADER]?.[0]).toContain("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'")
+    // Dev renderer itself should not receive sidecar CORS headers
+    expect(devHeaders["Access-Control-Allow-Origin"]).toBeUndefined()
+  })
+})

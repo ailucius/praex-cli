@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { stream } from "./markdown-stream"
+import { openCodeFence, stream } from "./markdown-stream"
 
 describe("markdown stream", () => {
   test("heals incomplete emphasis while streaming", () => {
@@ -35,5 +35,13 @@ describe("markdown stream", () => {
       { raw: "first paragraph\n\n", src: "first paragraph\n\n", mode: "live" },
       { raw: "second **streaming", src: "second **streaming**", mode: "live" },
     ])
+  })
+
+  test("detects open code fences so streaming skips Shiki until the fence closes", () => {
+    expect(openCodeFence("```ts\nconst x = 1")).toEqual({ lang: "ts", code: "const x = 1" })
+    expect(openCodeFence("~~~python\ndef hi():\n  pass")).toEqual({ lang: "python", code: "def hi():\n  pass" })
+    expect(openCodeFence("```")).toEqual({ lang: "", code: "" })
+    expect(openCodeFence("```ts\nconst x = 1\n```")).toBeUndefined()
+    expect(openCodeFence("plain paragraph")).toBeUndefined()
   })
 })

@@ -24,6 +24,15 @@ import { cloneSelectedLineRange, previewSelectedLines } from "../pierre/selectio
 import { createLineCommentController } from "./line-comment-annotations"
 import type { LineCommentEditorProps } from "./line-comment"
 import { normalize, text, type ViewDiff } from "./session-diff"
+import {
+  buildReversePatch,
+  buildReviewProvenance,
+  formatFileDiffPatch,
+  summarizeDiffCounts,
+  type SessionReviewProvenance,
+} from "./session-review-helpers"
+
+export { buildReversePatch, buildReviewProvenance, formatFileDiffPatch, summarizeDiffCounts, type SessionReviewProvenance }
 
 const MAX_DIFF_CHANGED_LINES = 500
 const REVIEW_MOUNT_MARGIN = 300
@@ -114,7 +123,9 @@ export interface SessionReviewProps {
   classes?: { root?: string; header?: string; container?: string }
   actions?: JSX.Element
   diffs: RawReviewDiff[]
+  provenance?: SessionReviewProvenance
   onViewFile?: (file: string) => void
+  onRevertFile?: (file: string, reversePatch: string) => void | Promise<void>
   readFile?: (path: string) => Promise<FileContent | undefined>
   lineCommentMention?: LineCommentEditorProps["mention"]
 }
@@ -165,6 +176,9 @@ export const SessionReview = (props: SessionReviewProps) => {
   let scroll: HTMLDivElement | undefined
   let focusToken = 0
   let frame: number | undefined
+  let copyFileTimer: ReturnType<typeof setTimeout> | undefined
+  let copyAllTimer: ReturnType<typeof setTimeout> | undefined
+  let revertConfirmTimer: ReturnType<typeof setTimeout> | undefined
   const i18n = useI18n()
   const fileComponent = useFileComponent()
   const anchors = new Map<string, HTMLElement>()
@@ -176,16 +190,23 @@ export const SessionReview = (props: SessionReviewProps) => {
     selection: null as SessionReviewSelection | null,
     commenting: null as SessionReviewSelection | null,
     opened: null as SessionReviewFocus | null,
+    copiedFile: null as string | null,
+    copiedAll: false,
+    confirmRevert: null as string | null,
+    revertingFile: null as string | null,
   })
   const selection = () => store.selection
   const commenting = () => store.commenting
   const opened = () => store.opened
 
   const open = () => props.open ?? store.open
+  const rawDiffs = createMemo(() => list(props.diffs))
+  const rawItemsMap = createMemo(() => Object.fromEntries(rawDiffs().map((item) => [item.file, item])))
   const itemsMap = createMemo(() =>
-    Object.fromEntries(list(props.diffs).map((diff) => [diff.file, { ...normalize(diff), preloaded: diff.preloaded }])),
+    Object.fromEntries(rawDiffs().map((diff) => [diff.file, { ...normalize(diff), preloaded: diff.preloaded }])),
   )
-  const files = createMemo(() => props.diffs.map((diff) => diff.file!))
+  const files = createMemo(() => rawDiffs().map((diff) => diff.file))
+  const totals = createMemo(() => summarizeDiffCounts(rawDiffs()))
   const grouped = createMemo(() => {
     const next = new Map<string, SessionReviewComment[]>()
     for (const comment of props.comments ?? []) {
@@ -250,8 +271,10 @@ export const SessionReview = (props: SessionReviewProps) => {
   }
 
   onCleanup(() => {
-    if (frame === undefined) return
-    cancelAnimationFrame(frame)
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    if (copyFileTimer !== undefined) clearTimeout(copyFileTimer)
+    if (copyAllTimer !== undefined) clearTimeout(copyAllTimer)
+    if (revertConfirmTimer !== undefined) clearTimeout(revertConfirmTimer)
   })
 
   createEffect(() => {
@@ -272,6 +295,47 @@ export const SessionReview = (props: SessionReviewProps) => {
   }
 
   const openFileLabel = () => i18n.t("ui.sessionReview.openFile")
+
+  const copyFileDiff = async (file: string) => {
+    const raw = rawItemsMap()[file]
+    if (!raw || !navigator?.clipboard) return
+    const patch = formatFileDiffPatch(raw)
+    await navigator.clipboard.writeText(patch).catch(() => {})
+    setStore("copiedFile", file)
+    if (copyFileTimer !== undefined) clearTimeout(copyFileTimer)
+    copyFileTimer = setTimeout(() => setStore("copiedFile", null), 1800)
+  }
+
+  const copyAllDiffs = async () => {
+    const diffs = rawDiffs()
+    if (!diffs.length || !navigator?.clipboard) return
+    const patch = diffs.map((item) => formatFileDiffPatch(item)).join("\n")
+    await navigator.clipboard.writeText(patch).catch(() => {})
+    setStore("copiedAll", true)
+    if (copyAllTimer !== undefined) clearTimeout(copyAllTimer)
+    copyAllTimer = setTimeout(() => setStore("copiedAll", false), 1800)
+  }
+
+  const requestRevertFile = async (file: string) => {
+    if (!props.onRevertFile || store.revertingFile) return
+    const raw = rawItemsMap()[file]
+    if (!raw) return
+    const patch = buildReversePatch(raw)
+    if (!patch) return
+    if (store.confirmRevert !== file) {
+      setStore("confirmRevert", file)
+      if (revertConfirmTimer !== undefined) clearTimeout(revertConfirmTimer)
+      revertConfirmTimer = setTimeout(() => setStore("confirmRevert", null), 3500)
+      return
+    }
+    if (revertConfirmTimer !== undefined) clearTimeout(revertConfirmTimer)
+    setStore({ confirmRevert: null, revertingFile: file })
+    try {
+      await props.onRevertFile(file, patch)
+    } finally {
+      setStore("revertingFile", null)
+    }
+  }
 
   const selectionSide = (range: SelectedLineRange) => range.endSide ?? range.side ?? "additions"
 
@@ -308,7 +372,11 @@ export const SessionReview = (props: SessionReviewProps) => {
         if (!root) return
 
         const wrapper = anchors.get(focus.file)
-        const anchor = wrapper?.querySelector(`[data-comment-id="${focus.id}"]`)
+        const escapedId =
+          typeof CSS !== "undefined" && typeof CSS.escape === "function"
+            ? CSS.escape(focus.id)
+            : focus.id.replace(/["\\]/g, "\\$&")
+        const anchor = wrapper?.querySelector(`[data-comment-id="${escapedId}"]`)
         const ready =
           anchor instanceof HTMLElement && anchor.style.pointerEvents !== "none" && anchor.style.opacity !== "0"
 
@@ -371,6 +439,69 @@ export const SessionReview = (props: SessionReviewProps) => {
           {props.actions}
         </div>
       </div>
+
+      <Show when={hasDiffs() || props.provenance}>
+        <div data-slot="session-review-summary" class={props.classes?.header}>
+          <Show when={props.provenance}>
+            {(prov) => (
+              <div data-slot="session-review-provenance" data-status={prov().status}>
+                <Icon
+                  name={prov().status === "verified" ? "circle-check" : prov().status === "failed" ? "warning" : "shield"}
+                  size="small"
+                  class="shrink-0"
+                />
+                <span data-slot="session-review-provenance-label">
+                  {i18n.t(
+                    prov().status === "verified"
+                      ? "ui.sessionReview.provenance.verified"
+                      : prov().status === "failed"
+                        ? "ui.sessionReview.provenance.failed"
+                        : "ui.sessionReview.provenance.unverified",
+                  )}
+                </span>
+                <Show when={prov().summary}>
+                  <span data-slot="session-review-provenance-detail" title={prov().summary}>
+                    {prov().summary}
+                  </span>
+                </Show>
+                <Show when={prov().branch}>
+                  {(branch) => (
+                    <span data-slot="session-review-provenance-branch">
+                      <Icon name="branch" size="small" />
+                      <span>{branch()}</span>
+                    </span>
+                  )}
+                </Show>
+              </div>
+            )}
+          </Show>
+          <Show when={hasDiffs()}>
+            <div data-slot="session-review-totals">
+              <span data-slot="session-review-files-count">
+                {i18n.t(
+                  totals().files === 1 ? "ui.sessionReview.filesChanged.one" : "ui.sessionReview.filesChanged.other",
+                  { count: totals().files },
+                )}
+              </span>
+              <DiffChanges changes={rawDiffs()} />
+              <Tooltip
+                value={i18n.t(store.copiedAll ? "ui.sessionReview.copied" : "ui.sessionReview.copyAllDiffs")}
+                placement="top"
+                gutter={4}
+              >
+                <button
+                  type="button"
+                  data-slot="session-review-summary-copy"
+                  aria-label={i18n.t("ui.sessionReview.copyAllDiffs")}
+                  onClick={() => void copyAllDiffs()}
+                >
+                  <Icon name={store.copiedAll ? "check" : "copy"} size="small" />
+                </button>
+              </Tooltip>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       <ScrollView
         data-slot="session-review-scroll"
@@ -519,21 +650,82 @@ export const SessionReview = (props: SessionReviewProps) => {
                                     <span data-slot="session-review-directory">{`\u202A${getDirectory(file)}\u202C`}</span>
                                   </Show>
                                   <span data-slot="session-review-filename">{getFilename(file)}</span>
-                                  <Show when={props.onViewFile && diffCanRender()}>
-                                    <Tooltip value={openFileLabel()} placement="top" gutter={4}>
-                                      <button
-                                        data-slot="session-review-view-button"
-                                        type="button"
-                                        aria-label={openFileLabel()}
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          props.onViewFile?.(file)
-                                        }}
+                                  <div data-slot="session-review-file-actions">
+                                    <Show when={props.onViewFile && diffCanRender()}>
+                                      <Tooltip value={openFileLabel()} placement="top" gutter={4}>
+                                        <button
+                                          data-slot="session-review-view-button"
+                                          type="button"
+                                          aria-label={openFileLabel()}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            props.onViewFile?.(file)
+                                          }}
+                                        >
+                                          <Icon name="open-file" size="small" />
+                                        </button>
+                                      </Tooltip>
+                                    </Show>
+                                    <Show when={diffCanRender()}>
+                                      <Tooltip
+                                        value={i18n.t(
+                                          store.copiedFile === file
+                                            ? "ui.sessionReview.copied"
+                                            : "ui.sessionReview.copyDiff",
+                                        )}
+                                        placement="top"
+                                        gutter={4}
                                       >
-                                        <Icon name="open-file" size="small" />
-                                      </button>
-                                    </Tooltip>
-                                  </Show>
+                                        <button
+                                          data-slot="session-review-action-button"
+                                          data-action="copy-diff"
+                                          type="button"
+                                          aria-label={i18n.t("ui.sessionReview.copyDiff")}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            void copyFileDiff(file)
+                                          }}
+                                        >
+                                          <Icon name={store.copiedFile === file ? "check" : "copy"} size="small" />
+                                        </button>
+                                      </Tooltip>
+                                    </Show>
+                                    <Show when={props.onRevertFile && diffCanRender() && buildReversePatch(rawItemsMap()[file]!)}>
+                                      <Tooltip
+                                        value={i18n.t(
+                                          store.confirmRevert === file
+                                            ? "ui.sessionReview.revertConfirm"
+                                            : "ui.sessionReview.revertFile",
+                                        )}
+                                        placement="top"
+                                        gutter={4}
+                                      >
+                                        <button
+                                          data-slot="session-review-action-button"
+                                          data-action="revert-file"
+                                          data-confirm={store.confirmRevert === file ? "true" : undefined}
+                                          type="button"
+                                          disabled={store.revertingFile === file}
+                                          aria-label={i18n.t(
+                                            store.confirmRevert === file
+                                              ? "ui.sessionReview.revertConfirm"
+                                              : "ui.sessionReview.revertFile",
+                                          )}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            void requestRevertFile(file)
+                                          }}
+                                        >
+                                          <Icon name="reset" size="small" />
+                                          <Show when={store.confirmRevert === file}>
+                                            <span data-slot="session-review-revert-confirm">
+                                              {i18n.t("ui.sessionReview.revertConfirm")}
+                                            </span>
+                                          </Show>
+                                        </button>
+                                      </Tooltip>
+                                    </Show>
+                                  </div>
                                 </div>
                               </div>
                               <div data-slot="session-review-trigger-actions">
@@ -547,14 +739,20 @@ export const SessionReview = (props: SessionReviewProps) => {
                                     </div>
                                   </Match>
                                   <Match when={isDeleted()}>
-                                    <span data-slot="session-review-change" data-type="removed">
-                                      {i18n.t("ui.sessionReview.change.removed")}
-                                    </span>
+                                    <div data-slot="session-review-change-group" data-type="removed">
+                                      <span data-slot="session-review-change" data-type="removed">
+                                        {i18n.t("ui.sessionReview.change.removed")}
+                                      </span>
+                                      <DiffChanges changes={diff()} />
+                                    </div>
                                   </Match>
                                   <Match when={!!mediaKind()}>
-                                    <span data-slot="session-review-change" data-type="modified">
-                                      {i18n.t("ui.sessionReview.change.modified")}
-                                    </span>
+                                    <div data-slot="session-review-change-group" data-type="modified">
+                                      <span data-slot="session-review-change" data-type="modified">
+                                        {i18n.t("ui.sessionReview.change.modified")}
+                                      </span>
+                                      <DiffChanges changes={diff()} />
+                                    </div>
                                   </Match>
                                   <Match when={true}>
                                     <DiffChanges changes={diff()} />

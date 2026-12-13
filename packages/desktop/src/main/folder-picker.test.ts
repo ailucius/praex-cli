@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createFolderPickerStart } from "./folder-picker"
+import { createDialogGate, createFolderPickerStart } from "./folder-picker"
 
 describe("createFolderPickerStart", () => {
   test("starts in the home folder before anything was picked", () => {
@@ -37,5 +37,41 @@ describe("createFolderPickerStart", () => {
     start.path()
     start.path("/asked/for")
     expect(calls).toEqual([])
+  })
+})
+
+describe("createDialogGate", () => {
+  test("drops a concurrent dialog for the same window while one is open", async () => {
+    const gate = createDialogGate()
+    let release!: (value: string) => void
+    const first = gate.run(1, () => new Promise<string>((resolve) => (release = resolve)))
+    expect(gate.isOpen(1)).toBe(true)
+
+    let secondRan = false
+    const second = await gate.run(1, async () => {
+      secondRan = true
+      return "second"
+    })
+    expect(second).toBeNull()
+    expect(secondRan).toBe(false)
+
+    // Another window is unaffected
+    expect(await gate.run(2, async () => "other")).toBe("other")
+
+    release("first")
+    expect(await first).toBe("first")
+    expect(gate.isOpen(1)).toBe(false)
+    expect(await gate.run(1, async () => "after")).toBe("after")
+  })
+
+  test("releases the lock when a dialog task rejects", async () => {
+    const gate = createDialogGate()
+    await expect(
+      gate.run(1, async () => {
+        throw new Error("boom")
+      }),
+    ).rejects.toThrow("boom")
+    expect(gate.isOpen(1)).toBe(false)
+    expect(await gate.run(1, async () => "ok")).toBe("ok")
   })
 })

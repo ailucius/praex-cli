@@ -28,6 +28,8 @@ import { Tabs } from "@opencode-ai/ui/tabs"
 import { createAutoScroll } from "@opencode-ai/ui/hooks"
 import { previewSelectedLines } from "@opencode-ai/ui/pierre/selection-bridge"
 import { Button } from "@opencode-ai/ui/button"
+import { buildReviewProvenance } from "@opencode-ai/ui/session-review"
+import { runReceipt } from "@opencode-ai/ui/util/run-receipt"
 import { showToast } from "@/utils/toast"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { useLocation, useSearchParams } from "@solidjs/router"
@@ -1006,6 +1008,33 @@ export default function Page() {
     )
   }
 
+  const reviewProvenance = createMemo(() => {
+    const branch = sync().project?.vcs === "git" ? sync().data.vcs?.branch : undefined
+    const msg = lastUserMessage()
+    if (!msg) return buildReviewProvenance([], { branch })
+    const all = messages()
+    const assistants = all.filter((item) => item.role === "assistant" && item.parentID === msg.id)
+    const parts = assistants.flatMap((item) => sync().data.part[item.id] ?? [])
+    const asked = (sync().data.part[msg.id] ?? [])
+      .flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : []))
+      .join("\n")
+    return buildReviewProvenance(runReceipt(parts, asked), { branch })
+  })
+
+  const revertReviewFile = async (path: string, reversePatch: string) => {
+    try {
+      await sdk().client.vcs.apply({ patch: reversePatch })
+      refreshVcs()
+      void file.load(path, { force: true })
+    } catch (err) {
+      showToast({
+        variant: "error",
+        title: language.t("common.requestFailed"),
+        description: formatServerError(err, language.t),
+      })
+    }
+  }
+
   const reviewContent = (input: {
     diffStyle: DiffStyle
     onDiffStyleChange?: (style: DiffStyle) => void
@@ -1018,6 +1047,7 @@ export default function Page() {
         title={changesTitle()}
         empty={reviewEmpty(input)}
         diffs={reviewDiffs}
+        provenance={reviewProvenance()}
         view={view}
         diffStyle={input.diffStyle}
         onDiffStyleChange={input.onDiffStyleChange}
@@ -1034,6 +1064,7 @@ export default function Page() {
         focusedComment={comments.focus()}
         onFocusedCommentChange={comments.setFocus}
         onViewFile={openReviewFile}
+        onRevertFile={store.changes === "git" && !nogit() ? revertReviewFile : undefined}
         classes={input.classes}
       />
     </Show>

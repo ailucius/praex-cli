@@ -19,12 +19,18 @@ export function normalizeServerUrl(input: string) {
 export function serverName(conn?: ServerConnection.Any, ignoreDisplayName = false) {
   if (!conn) return ""
   if (conn.displayName && !ignoreDisplayName) return conn.displayName
+  if (!ignoreDisplayName && ServerConnection.local(conn)) return "Local"
   return conn.http.url.replace(/^https?:\/\//, "").replace(/\/+$/, "")
 }
 
 function isLocalHost(url: string) {
-  const host = url.replace(/^https?:\/\//, "").split(":")[0]
-  if (host === "localhost" || host === "127.0.0.1") return "local"
+  try {
+    const host = new URL(url).hostname
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return "local"
+  } catch {
+    const host = url.replace(/^https?:\/\//, "").split("/")[0]?.split(":")[0]
+    if (host === "localhost" || host === "127.0.0.1") return "local"
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

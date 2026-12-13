@@ -5,11 +5,19 @@ import praexThemeJson from "../../../ui/src/theme/themes/praex.json"
 import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol, shell } from "electron"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import type { WebContents } from "electron"
+import type { Session, WebContents } from "electron"
 import type { TitlebarTheme } from "../preload/types"
 import { trustWebContents } from "./ipc-trust"
 import { exportDebugLogs, write as writeLog } from "./logging"
 import { applyNavigationGuard } from "./navigation"
+import {
+  applyResponseHeaders,
+  CONTENT_TYPE_OPTIONS_HEADER,
+  CSP_HEADER,
+  DOCUMENT_POLICY_HEADER,
+  JS_CALL_STACKS_DOCUMENT_POLICY,
+  rendererCsp,
+} from "./renderer-headers"
 import { isRendererUrl, RENDERER_HOST, RENDERER_PROTOCOL, rendererPageUrl } from "./renderer-origin"
 import { getStore } from "./store"
 import { PINCH_ZOOM_ENABLED_KEY } from "./store-keys"
@@ -28,8 +36,7 @@ const themeBackground = {
   light: resolveThemeVariant(praexTheme.light, false)["background-base"],
   dark: resolveThemeVariant(praexTheme.dark, true)["background-base"],
 }
-const documentPolicyHeader = "Document-Policy"
-const jsCallStacksDocumentPolicy = "include-js-call-stacks-in-crash-reports"
+const sessionsWithHeaders = new WeakSet<Session>()
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -169,11 +176,14 @@ export function createMainWindow() {
   allowRendererPermissions(win)
   wireWindowRecovery(win, "main")
 
-  win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
-    const { responseHeaders = {} } = details
-    addRendererHeaders(details.url, responseHeaders)
-    callback({ responseHeaders })
-  })
+  if (!sessionsWithHeaders.has(win.webContents.session)) {
+    sessionsWithHeaders.add(win.webContents.session)
+    win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+      const { responseHeaders = {} } = details
+      applyResponseHeaders(details.url, responseHeaders)
+      callback({ responseHeaders })
+    })
+  }
 
   state.manage(win)
   loadWindow(win, "index.html")
@@ -362,7 +372,9 @@ function wireWindowRecovery(win: BrowserWindow, name: string) {
 function addDocumentPolicy(response: Response, file: string) {
   if (!file.toLowerCase().endsWith(".html")) return response
   const headers = new Headers(response.headers)
-  headers.set(documentPolicyHeader, jsCallStacksDocumentPolicy)
+  headers.set(DOCUMENT_POLICY_HEADER, JS_CALL_STACKS_DOCUMENT_POLICY)
+  headers.set(CSP_HEADER, rendererCsp(undefined))
+  headers.set(CONTENT_TYPE_OPTIONS_HEADER, "nosniff")
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
@@ -392,12 +404,6 @@ function isTrustedRendererUrl(value?: string) {
   return isRendererUrl(value)
 }
 
-function addRendererHeaders(value: string, headers: Record<string, any>) {
-  upsertKeyValue(headers, "Access-Control-Allow-Origin", ["*"])
-  upsertKeyValue(headers, "Access-Control-Allow-Headers", ["*"])
-  if (isRendererUrl(value, true)) upsertKeyValue(headers, documentPolicyHeader, [jsCallStacksDocumentPolicy])
-}
-
 function wireZoom(win: BrowserWindow) {
   pinchZoomEnabled.set(win, getPinchZoomEnabled())
   win.webContents.setZoomFactor(1)
@@ -420,18 +426,4 @@ function clampZoom(value: number) {
 function updateZoom(win: BrowserWindow) {
   updateTitlebar(win)
   win.webContents.send("zoom-factor-changed", win.webContents.getZoomFactor())
-}
-
-function upsertKeyValue(obj: Record<string, any>, keyToChange: string, value: any) {
-  const keyToChangeLower = keyToChange.toLowerCase()
-  for (const key of Object.keys(obj)) {
-    if (key.toLowerCase() === keyToChangeLower) {
-      // Reassign old key
-      obj[key] = value
-      // Done
-      return
-    }
-  }
-  // Insert at end instead
-  obj[keyToChange] = value
 }

@@ -25,7 +25,7 @@ import { openPraexSignIn } from "@/components/praex-sign-in-card"
 import { DialogSelectProvider } from "@/components/dialog-select-provider"
 import { DialogSelectServer, useServerManagementController } from "@/components/dialog-select-server"
 import { DialogServerV2 } from "@/components/settings-v2/dialog-server-v2"
-import { ServerConnection, useServer } from "@/context/server"
+import { ServerConnection, serverName, useServer } from "@/context/server"
 import { sessionHasOpenTab, useTabs } from "@/context/tabs"
 import { useServerSync, type ServerSync } from "@/context/server-sync"
 import { useServerSDK } from "@/context/server-sdk"
@@ -586,7 +586,7 @@ function HomeServerRow(props: {
           <ServerHealthIndicator health={props.health} />
         </div>
         <span class="flex min-w-0 items-center gap-1">
-          <span class={HOME_PROJECT_NAV_LABEL}>{props.server.displayName ?? new URL(props.server.http.url).host}</span>
+          <span class={HOME_PROJECT_NAV_LABEL}>{serverName(props.server)}</span>
           <Show when={props.server.label}>
             {(label) => (
               <span class="shrink-0 rounded-[4px] bg-v2-background-bg-layer-02 px-1 py-0.5 text-[11px] leading-none text-v2-text-text-muted">
@@ -1215,15 +1215,19 @@ function LegacyHome() {
   const project = createMemo(() => selectedProject(target(), server.key, connected() || flow.skipped))
   createEffect(on(() => server.key, () => setFlow({ skipped: false, target: undefined }), { defer: true }))
 
+  let pickingFolder = false
   const openFolder = () => {
+    if (pickingFolder) return
     const current = server.current
     if (!current) return
+    pickingFolder = true
     const requested = server.key
     pick({
       server: current,
       title: language.t("home.welcome.folder"),
       multiple: false,
       onSelect(result) {
+        pickingFolder = false
         const folder = pickedFolder(result, requested, server.key)
         if (folder) setFlow("target", folder)
       },

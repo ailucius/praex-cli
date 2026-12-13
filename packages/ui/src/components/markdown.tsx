@@ -5,7 +5,7 @@ import morphdom from "morphdom"
 import { checksum } from "@opencode-ai/core/util/encode"
 import { ComponentProps, createEffect, createResource, createSignal, onCleanup, splitProps } from "solid-js"
 import { isServer } from "solid-js/web"
-import { stream } from "./markdown-stream"
+import { openCodeFence, stream } from "./markdown-stream"
 
 type Entry = {
   hash: string
@@ -272,6 +272,16 @@ export function Markdown(
             if (cached && cached.hash === hash) {
               touch(key, cached)
               return cached.html
+            }
+          }
+
+          if (src.streaming) {
+            const plain = openCodeFence(block.raw)
+            if (plain) {
+              const cls = plain.lang ? ` class="language-${escape(plain.lang)}"` : ""
+              const safe = `<pre data-streaming-code="true"><code${cls}>${escape(plain.code)}</code></pre>`
+              if (key && hash) touch(key, { hash, html: safe })
+              return safe
             }
           }
 

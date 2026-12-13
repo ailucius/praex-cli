@@ -22,13 +22,108 @@
   [data-slot="session-review-header"] {
     z-index: 120;
     background-color: var(--background-stronger);
-    height: 40px;
+    min-height: 40px;
     padding-bottom: 8px;
     flex-shrink: 0;
     display: flex;
     justify-content: space-between;
     align-items: center;
     align-self: stretch;
+  }
+
+  [data-slot="session-review-summary"] {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding-top: 6px;
+    padding-bottom: 8px;
+    border-top: 1px solid var(--border-weaker-base);
+    border-bottom: 1px solid var(--border-weaker-base);
+    background-color: var(--background-stronger);
+    flex-shrink: 0;
+    font-size: var(--font-size-small);
+    line-height: var(--line-height-normal);
+  }
+
+  [data-slot="session-review-provenance"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    color: var(--text-weak);
+  }
+
+  [data-slot="session-review-provenance"][data-status="verified"] {
+    color: var(--text-diff-add-base);
+  }
+
+  [data-slot="session-review-provenance"][data-status="failed"] {
+    color: var(--text-on-critical-base);
+  }
+
+  [data-slot="session-review-provenance-label"] {
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  [data-slot="session-review-provenance-detail"] {
+    color: var(--text-weak);
+    font-family: var(--font-family-mono);
+    font-size: 0.75rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  [data-slot="session-review-provenance-branch"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-weak);
+    font-family: var(--font-family-mono);
+    font-size: 0.75rem;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-base);
+    flex-shrink: 0;
+  }
+
+  [data-slot="session-review-totals"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-inline-start: auto;
+    flex-shrink: 0;
+  }
+
+  [data-slot="session-review-files-count"] {
+    color: var(--text-weak);
+    font-weight: var(--font-weight-medium);
+    white-space: nowrap;
+  }
+
+  [data-slot="session-review-summary-copy"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    border: none;
+    background: transparent;
+    color: var(--text-weak);
+    cursor: pointer;
+    border-radius: 4px;
+    transition: color 0.15s ease, background-color 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+      color: var(--text-strong);
+      background: var(--surface-base);
+    }
   }
 
   [data-slot="session-review-title"] {
@@ -131,12 +226,21 @@
     white-space: nowrap;
   }
 
-  [data-slot="session-review-view-button"] {
-    display: flex;
+  [data-slot="session-review-file-actions"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-inline-start: 6px;
+    flex-shrink: 0;
+  }
+
+  [data-slot="session-review-view-button"],
+  [data-slot="session-review-action-button"] {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 2px;
-    margin-left: 8px;
+    gap: 4px;
+    padding: 2px 4px;
     border: none;
     background: transparent;
     color: var(--text-base);
@@ -145,15 +249,38 @@
     opacity: 0;
     will-change: opacity;
     transform: translateZ(0);
-    transition: opacity 0.15s ease;
+    transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 
-    &:hover {
+    &:hover,
+    &:focus-visible {
+      opacity: 1;
       color: var(--text-strong);
       background: var(--surface-base);
     }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
   }
 
-  [data-slot="accordion-trigger"]:hover [data-slot="session-review-view-button"] {
+  [data-slot="session-review-action-button"][data-confirm="true"] {
+    opacity: 1;
+    color: var(--text-on-critical-base);
+    background: var(--surface-critical-weak);
+    font-size: 0.75rem;
+    font-weight: var(--font-weight-medium);
+    padding: 2px 6px;
+  }
+
+  [data-slot="session-review-revert-confirm"] {
+    white-space: nowrap;
+  }
+
+  [data-slot="accordion-trigger"]:hover [data-slot="session-review-view-button"],
+  [data-slot="accordion-trigger"]:hover [data-slot="session-review-action-button"],
+  [data-slot="accordion-trigger"]:focus-within [data-slot="session-review-view-button"],
+  [data-slot="accordion-trigger"]:focus-within [data-slot="session-review-action-button"] {
     opacity: 1;
   }
 
