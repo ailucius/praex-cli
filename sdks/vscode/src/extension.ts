@@ -1,9 +1,16 @@
 // This method is called when your extension is deactivated
 export function deactivate() {}
 
+import { randomBytes } from "node:crypto"
 import * as vscode from "vscode"
 
 const TERMINAL_NAME = "praex"
+const terminalPasswords = new WeakMap<vscode.Terminal, string>()
+
+function authHeader(password?: string): Record<string, string> {
+  if (!password) return {}
+  return { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` }
+}
 
 export function activate(context: vscode.ExtensionContext) {
   const openNewTerminalDisposable = vscode.commands.registerCommand("praex.openNewTerminal", async () => {
@@ -35,7 +42,8 @@ export function activate(context: vscode.ExtensionContext) {
     if (terminal.name === TERMINAL_NAME) {
       // @ts-ignore
       const port = terminal.creationOptions.env?.["_EXTENSION_OPENCODE_PORT"]
-      port ? await appendPrompt(parseInt(port), fileRef) : terminal.sendText(fileRef, false)
+      const password = terminalPasswords.get(terminal)
+      port ? await appendPrompt(parseInt(port), fileRef, password) : terminal.sendText(fileRef, false)
       terminal.show()
     }
   })
@@ -45,6 +53,7 @@ export function activate(context: vscode.ExtensionContext) {
   async function openTerminal() {
     // Create a new terminal in split screen
     const port = Math.floor(Math.random() * (65535 - 16384 + 1)) + 16384
+    const password = randomBytes(24).toString("base64url")
     const terminal = vscode.window.createTerminal({
       name: TERMINAL_NAME,
       iconPath: {
@@ -57,9 +66,11 @@ export function activate(context: vscode.ExtensionContext) {
       },
       env: {
         _EXTENSION_OPENCODE_PORT: port.toString(),
+        OPENCODE_SERVER_PASSWORD: password,
         OPENCODE_CALLER: "vscode",
       },
     })
+    terminalPasswords.set(terminal, password)
 
     terminal.show()
     terminal.sendText(`praex --port ${port}`)
@@ -75,9 +86,13 @@ export function activate(context: vscode.ExtensionContext) {
     do {
       await new Promise((resolve) => setTimeout(resolve, 200))
       try {
-        await fetch(`http://localhost:${port}/app`)
-        connected = true
-        break
+        const res = await fetch(`http://127.0.0.1:${port}/global/health`, {
+          headers: authHeader(password),
+        })
+        if (res.ok) {
+          connected = true
+          break
+        }
       } catch {}
 
       tries--
@@ -85,16 +100,17 @@ export function activate(context: vscode.ExtensionContext) {
 
     // If connected, append the prompt to the terminal
     if (connected) {
-      await appendPrompt(port, `In ${fileRef}`)
+      await appendPrompt(port, `In ${fileRef}`, password)
       terminal.show()
     }
   }
 
-  async function appendPrompt(port: number, text: string) {
-    await fetch(`http://localhost:${port}/tui/append-prompt`, {
+  async function appendPrompt(port: number, text: string, password?: string) {
+    await fetch(`http://127.0.0.1:${port}/tui/append-prompt`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...authHeader(password),
       },
       body: JSON.stringify({ text }),
     })

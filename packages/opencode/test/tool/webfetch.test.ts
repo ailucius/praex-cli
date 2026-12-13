@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect"
 import { FetchHttpClient } from "effect/unstable/http"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
-import { WebFetchTool, allowAlwaysPatterns } from "../../src/tool/webfetch"
+import { WebFetchTool, allowAlwaysPatterns, assertSafeFetchTarget } from "../../src/tool/webfetch"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { Tool } from "@/tool/tool"
 import { testEffect } from "../lib/effect"
@@ -153,5 +153,17 @@ describe("tool.webfetch allowAlwaysPatterns", () => {
   test("wildcards in an unusual URL save nothing, so Allow always is not offered", () => {
     for (const url of ["https://*/x", "https://*.com/x", "https://opencode.ai@evil.com/x?y"])
       expect(allowAlwaysPatterns(url)).toEqual([])
+  })
+
+  test("blocks cloud metadata and link-local SSRF targets", async () => {
+    for (const url of [
+      "http://169.254.169.254/latest/meta-data/",
+      "http://metadata.google.internal/computeMetadata/v1/",
+      "http://metadata.goog/",
+      "http://0.0.0.0/",
+      "http://[fe80::1]/",
+    ]) {
+      await expect(assertSafeFetchTarget(url)).rejects.toThrow("Blocked fetch")
+    }
   })
 })

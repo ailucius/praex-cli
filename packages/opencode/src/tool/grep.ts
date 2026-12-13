@@ -68,11 +68,17 @@ export const GrepTool = Tool.define(
           })
           if (result.length === 0) return empty
 
-          const rows = result.map((item) => ({
-            path: path.resolve(cwd, item.entry.path),
-            line: item.line,
-            text: item.text,
-          }))
+          const SECRET_ENV = /^(\.env[^/]*|.+\.env(\..+)?)$/i
+          const rows = result
+            .map((item) => ({
+              path: path.resolve(cwd, item.entry.path),
+              line: item.line,
+              text: item.text,
+            }))
+            .filter((row) => {
+              const base = path.basename(row.path)
+              return base.toLowerCase() === ".env.example" || !SECRET_ENV.test(base)
+            })
 
           const limit = 100
           const truncated = rows.length === limit

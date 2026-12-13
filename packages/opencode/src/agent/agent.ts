@@ -150,6 +150,9 @@ export const layer = Layer.effect(
             "*": "allow",
             "*.env": "ask",
             "*.env.*": "ask",
+            "*.envrc": "ask",
+            "*.ENV": "ask",
+            "*.ENV.*": "ask",
             "*.env.example": "allow",
           },
         })

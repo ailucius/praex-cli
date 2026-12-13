@@ -177,6 +177,12 @@ const HOST_ONLY_ALL = [
   /^\/(api\/)?tui(\/|$)/i,
   /^\/(api\/)?sync\/(history|steal|start)(\/|$)/i,
   /^\/(api\/)?experimental\/session\/?$/i,
+  /^\/(api\/)?experimental\/console(\/|$)/i,
+  /^\/(api\/)?project\/?$/i,
+  /^\/(api\/)?permission\/saved(\/|$)/i,
+  /^\/(api\/)?credential(\/|$)/i,
+  /^\/(api\/)?integration\/[^/]+\/connect(\/|$)/i,
+  /^\/(api\/)?mcp\/[^/]+\/auth\/authenticate(\/|$)/i,
   // 24 Nov (independent review of the overnight patch): GET /api/session listed EVERY project's sessions when the
   // request named no folder, or named another project by ?project= or a crafted ?cursor= (proven live: the other
   // folder's session came back). Creating a session there was already refused; now every method is. The phone app

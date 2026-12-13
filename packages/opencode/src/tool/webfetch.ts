@@ -1,3 +1,5 @@
+import { lookup } from "node:dns/promises"
+import { isIP } from "node:net"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { Parser } from "htmlparser2"
@@ -35,6 +37,46 @@ export function allowAlwaysPatterns(url: string): string[] {
   return /[*?]/.test(url) ? [] : [url]
 }
 
+const METADATA_HOSTS = new Set(["metadata.google.internal", "metadata.goog", "metadata", "169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"])
+
+function isLinkLocalOrMetadataIp(ip: string): boolean {
+  const lower = ip.toLowerCase().replace(/^::ffff:/, "")
+  if (lower === "0.0.0.0" || lower === "::" || lower === "fd00:ec2::254") return true
+  if (lower.startsWith("169.254.") || lower.startsWith("fe80:") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true
+  return false
+}
+
+function isPrivateOrLoopbackIp(ip: string): boolean {
+  const lower = ip.toLowerCase().replace(/^::ffff:/, "")
+  if (isLinkLocalOrMetadataIp(lower)) return true
+  if (lower === "::1" || lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("192.168.") || lower.startsWith("fc") || lower.startsWith("fd")) return true
+  const m172 = /^172\.(\d+)\./.exec(lower)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  const m100 = /^100\.(\d+)\./.exec(lower)
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true
+  return false
+}
+
+/** Block cloud metadata/link-local SSRF unconditionally and block public hostnames resolving to private/loopback IPs (DNS rebinding). */
+export async function assertSafeFetchTarget(rawUrl: string): Promise<void> {
+  const parsed = new URL(rawUrl)
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (METADATA_HOSTS.has(host) || isLinkLocalOrMetadataIp(host)) {
+    throw new Error(`Blocked fetch to restricted metadata/link-local address: ${host}`)
+  }
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || isIP(host)) return
+  try {
+    const records = await lookup(host, { all: true })
+    for (const r of records) {
+      if (isPrivateOrLoopbackIp(r.address)) {
+        throw new Error(`Blocked fetch: ${host} resolved to private/internal IP ${r.address}`)
+      }
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith("Blocked fetch")) throw e
+  }
+}
+
 export const WebFetchTool = Tool.define(
   "webfetch",
   Effect.gen(function* () {
@@ -49,6 +91,10 @@ export const WebFetchTool = Tool.define(
           if (!params.url.startsWith("http://") && !params.url.startsWith("https://")) {
             throw new Error("URL must start with http:// or https://")
           }
+          yield* Effect.tryPromise({
+            try: () => assertSafeFetchTarget(params.url),
+            catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+          })
 
           yield* ctx.ask({
             permission: "webfetch",

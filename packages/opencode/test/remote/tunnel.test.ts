@@ -1130,7 +1130,7 @@ describe("22 Nov audit 13: the computer's permission mode is put on a session be
     // no mode option given: manual
     expect(applied[0].body).toEqual({ permission: PERMISSION_MODE_RULES.manual })
     expect(applied[0].body.permission).toEqual([
-      ...["edit", "bash", "task", "webfetch", "websearch", "browser", "browser_act"].map((permission) => ({ permission, pattern: "*", action: "ask" })),
+      ...["edit", "bash", "task", "webfetch", "websearch", "browser", "browser_act", "memory"].map((permission) => ({ permission, pattern: "*", action: "ask" })),
       { permission: "readonly", pattern: "*", action: "allow" },
       { permission: "destructive", pattern: "*", action: "ask" },
     ])
@@ -1644,6 +1644,21 @@ describe("error reasons", () => {
       expect((error as Error).message).toContain("too many Remote Control sessions")
     } finally {
       refusing.stop(true)
+    }
+  })
+
+  test("blocks host-only credential, project, permission/saved, and console routes", () => {
+    const blocked: Array<[string, string]> = [
+      ["GET", "/experimental/console"],
+      ["GET", "/project"],
+      ["GET", "/permission/saved"],
+      ["POST", "/credential/foo"],
+      ["POST", "/integration/github/connect"],
+      ["POST", "/mcp/demo/auth/authenticate"],
+    ]
+    for (const [method, path] of blocked) {
+      const r = checkRemotePath(path, method)
+      expect({ method, path, ok: r.ok, status: r.ok ? 200 : r.status }).toEqual({ method, path, ok: false, status: 403 })
     }
   })
 })

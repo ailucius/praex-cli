@@ -114,6 +114,13 @@ describe("read-only shell commands run without asking in manual mode (10-22)", (
       "cat prod.env",
       "cat *.env",
       "cat .envrc",
+      "cat .ENV",
+      "rg --no-ignore foo src",
+      "rg --hidden foo src",
+      "rg -u foo src",
+      "rg -L foo src",
+      "grep -R foo src",
+      "tree -l src",
     ])
       expect([command, ro(command)]).toEqual([command, false])
   })

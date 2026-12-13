@@ -124,13 +124,15 @@ function inside(target: string, root: string) {
 
 // .env files ask through the read tool too (agent defaults: "*.env" and "*.env.*" ask, .env.example not).
 // 10-24 (audit C04): also "prod.env", ".envrc", and globs that can name them (".env*", "*.env").
-const SECRET = /^(\.env[^/]*|.+\.env(\..+)?)$/
+const SECRET = /^(\.env[^/]*|.+\.env(\..+)?)$/i
 
 function insideProject(word: Word, ctx: GuardContext) {
   if (word.dynamic) return false
   const text = expandHome(word.text, ctx.home)
   const base = path.basename(text)
-  const secret = [base, base.replace(/[*?[\]]/g, "")].some((name) => SECRET.test(name) && name !== ".env.example")
+  const secret = [base, base.replace(/[*?[\]]/g, "")].some(
+    (name) => SECRET.test(name) && name.toLowerCase() !== ".env.example",
+  )
   if (secret) return false
   const glob = text.search(/[*?[]/)
   const head = glob === -1 ? text : text.slice(0, glob)
@@ -232,12 +234,14 @@ function readsOnly(words: Word[], ctx: GuardContext): boolean {
     }
     return paths.every((word) => insideProject(word, ctx))
   }
-  // tree -o FILE writes FILE (audit C02)
-  if (name === "tree" && hasFlag(args, ["o"], ["--output"])) return false
+  // tree -o FILE writes FILE (audit C02); -l follows symlinks
+  if (name === "tree" && hasFlag(args, ["o", "l"], ["--output"])) return false
   if (name === "sort" && hasFlag(args, ["o"], ["--output", "--compress-program"])) return false
   // `uniq IN OUT` writes OUT
   if (name === "uniq" && operands(args).length > 1) return false
-  if (name === "rg" && hasFlag(args, [], ["--pre"])) return false
+  // rg/grep flags that follow symlinks or bypass .gitignore/.hidden to dump .env* secrets must ask first
+  if (name === "rg" && hasFlag(args, ["u", "L"], ["--pre", "--no-ignore", "--no-ignore-vcs", "--no-ignore-dot", "--hidden", "--unrestricted", "--follow"])) return false
+  if ((name === "grep" || name === "egrep" || name === "fgrep") && hasFlag(args, ["R"], ["--dereference-recursive"])) return false
   if (name === "tail" && hasFlag(args, ["f", "F"], ["--follow"])) return false
 
   // grep and rg take the pattern first unless it comes from -e/-f
