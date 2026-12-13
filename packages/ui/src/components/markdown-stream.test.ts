@@ -29,4 +29,11 @@ describe("markdown stream", () => {
       },
     ])
   })
+
+  test("splits completed blocks so only the active tail re-parses while streaming", () => {
+    expect(stream("first paragraph\n\nsecond **streaming", true)).toEqual([
+      { raw: "first paragraph\n\n", src: "first paragraph\n\n", mode: "live" },
+      { raw: "second **streaming", src: "second **streaming**", mode: "live" },
+    ])
+  })
 })

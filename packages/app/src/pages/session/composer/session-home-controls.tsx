@@ -9,7 +9,7 @@ import { useLanguage } from "@/context/language"
 import { useLocal } from "@/context/local"
 import { usePermission } from "@/context/permission"
 import { useSDK } from "@/context/sdk"
-import { serverName, useServer } from "@/context/server"
+import { ServerConnection, serverName, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
 import { isFreePlan, splitModelName } from "@/utils/model-name"
 import { useParams } from "@solidjs/router"
@@ -51,7 +51,12 @@ export function HomeComposerStart() {
   const sync = useSync()
   const language = useLanguage()
   const home = useHomeProjects()
-  const place = createMemo(() => serverName(server.current))
+  const place = createMemo(() => {
+    const conn = server.current
+    if (!conn) return ""
+    if (!conn.displayName && ServerConnection.local(conn)) return "Local"
+    return serverName(conn)
+  })
   const branch = createMemo(() => (sync().project?.vcs === "git" ? sync().data.vcs?.branch : undefined))
 
   return (

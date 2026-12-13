@@ -872,7 +872,9 @@ function HomeSessionSearch(props: {
   const scrollActiveIntoView = () => {
     const key = store.active
     if (!key || !listRef) return
-    const element = listRef.querySelector<HTMLElement>(`[data-key="${key}"]`)
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(key) : key.replace(/["\\]/g, "\\$&")
+    const element = listRef.querySelector<HTMLElement>(`[data-key="${escaped}"]`)
     element?.scrollIntoView({ block: "nearest" })
   }
 
@@ -1210,7 +1212,7 @@ function LegacyHome() {
   const connected = createMemo(() =>
     onboardingComplete({ praexSignedIn: praexSignedIn(), otherConnected: otherConnected() }),
   )
-  const project = createMemo(() => selectedProject(target(), server.key, connected()))
+  const project = createMemo(() => selectedProject(target(), server.key, connected() || flow.skipped))
   createEffect(on(() => server.key, () => setFlow({ skipped: false, target: undefined }), { defer: true }))
 
   const openFolder = () => {
@@ -1300,6 +1302,16 @@ function LegacyHome() {
                       description={language.t("home.welcome.chat.description")}
                       onClick={() => setFlow("target", { kind: "chat", server: server.key })}
                     />
+                    <Show when={view() === "finish-setup"}>
+                      <div class="mt-1 flex w-full flex-col gap-2">
+                        <Button size="large" variant="primary" class="w-full justify-center" onClick={signIn}>
+                          {language.t("home.welcome.signIn")}
+                        </Button>
+                        <Button size="large" variant="secondary" class="w-full justify-center" onClick={ownKey}>
+                          {language.t("home.welcome.skip")}
+                        </Button>
+                      </div>
+                    </Show>
                   </div>
                 }
               >

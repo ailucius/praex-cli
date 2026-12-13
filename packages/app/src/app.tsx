@@ -341,6 +341,7 @@ function ConnectionGate(props: ParentProps<{ disableHealthCheck?: boolean }>) {
             const res = yield* Effect.promise(() => checkServerHealth(http))
             if (res.healthy) return true
             if (checkMode() === "background" || type === "http") return false
+            yield* Effect.sleep("200 millis")
           }
         }).pipe(
           Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(false) }),

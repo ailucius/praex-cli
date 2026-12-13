@@ -218,8 +218,17 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
-  app.on("before-quit", () => {
-    void stopSidecars()
+  let stoppingSidecars = false
+  app.on("before-quit", (event) => {
+    if (stoppingSidecars) return
+    stoppingSidecars = true
+    event.preventDefault()
+    void Promise.race([
+      stopSidecars(),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]).finally(() => {
+      app.quit()
+    })
   })
 
   app.on("will-quit", () => {

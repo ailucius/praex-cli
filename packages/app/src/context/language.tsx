@@ -225,6 +225,7 @@ export const { use: useLanguage, provider: LanguageProvider } = createSimpleCont
     createEffect(() => {
       if (typeof document !== "object") return
       document.documentElement.lang = locale()
+      document.documentElement.dir = locale() === "ar" ? "rtl" : "ltr"
       document.cookie = cookie(locale())
     })
 

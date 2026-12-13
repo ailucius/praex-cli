@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
@@ -122,13 +122,21 @@ export function SessionPermissionDock(props: {
     if (!root) return
     // Listen on the prompt itself: the session view handles keys further up before delegated handlers run.
     makeEventListener(root, "keydown", keys)
-    // Enter answers with the focused button, so the prompt starts on "Allow once". What the guard
-    // flagged starts on "Deny" instead: a stray Enter must not run it.
-    const first = guardReason(props.request) ? "permission-deny" : "permission-allow-once"
-    requestAnimationFrame(() => {
-      root?.querySelector<HTMLButtonElement>(`[data-action="${first}"]`)?.focus({ preventScroll: true })
-    })
   })
+
+  // Re-focus whenever the active permission request changes (not only on mount) so a queued
+  // guard-flagged prompt after a benign one starts focused on "Deny", not "Allow once".
+  createEffect(
+    on(
+      () => props.request.id,
+      () => {
+        const first = guardReason(props.request) ? "permission-deny" : "permission-allow-once"
+        requestAnimationFrame(() => {
+          root?.querySelector<HTMLButtonElement>(`[data-action="${first}"]`)?.focus({ preventScroll: true })
+        })
+      },
+    ),
+  )
 
   return (
     <DockPrompt
