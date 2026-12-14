@@ -1,4 +1,9 @@
-import type { PilotClipboardImage, PilotScreenCapture, PilotWindowCapture } from "../preload/types"
+import type {
+  PilotClipboardImage,
+  PilotMiniScope,
+  PilotScreenCapture,
+  PilotWindowCapture,
+} from "../preload/types"
 
 export type PilotToolRow = {
   id: string
@@ -28,6 +33,11 @@ export type PilotRunState = {
   error: string | null
 }
 
+export type PilotStatusBadge = {
+  tone: "idle" | "busy" | "active" | "warn" | "done" | "error"
+  label: string
+}
+
 export type PilotSseEnvelope = {
   type?: string
   properties?: Record<string, unknown>
@@ -36,6 +46,12 @@ export type PilotSseEnvelope = {
 export type PilotPromptPart =
   | { type: "text"; text: string }
   | { type: "file"; mime: string; filename: string; url: string }
+
+export type PilotPermissionRule = {
+  permission: string
+  pattern: string
+  action: "ask" | "allow" | "deny"
+}
 
 export function createInitialPilotRunState(sessionID: string | null = null): PilotRunState {
   return {
@@ -62,6 +78,36 @@ export function buildSidecarUrl(baseUrl: string, path: string, directory?: strin
   const url = new URL(path, baseUrl)
   if (directory?.trim()) url.searchParams.set("directory", directory.trim())
   return url.toString()
+}
+
+/**
+ * Returns session permission rules matching a Pilot Mini's explicit scope.
+ * "read-only" hard-denies file edits, desktop actions, browser clicks, and memory writes while still allowing
+ * read-only shell commands (e.g. git status, gh pr list).
+ */
+export function permissionRulesForScope(scope: PilotMiniScope = "workspace"): PilotPermissionRule[] {
+  const base: PilotPermissionRule[] = [
+    { permission: "edit", pattern: "*", action: "ask" },
+    { permission: "bash", pattern: "*", action: "ask" },
+    { permission: "task", pattern: "*", action: "ask" },
+    { permission: "webfetch", pattern: "*", action: "ask" },
+    { permission: "websearch", pattern: "*", action: "ask" },
+    { permission: "browser", pattern: "*", action: "ask" },
+    { permission: "browser_act", pattern: "*", action: "ask" },
+    { permission: "desktop", pattern: "*", action: "ask" },
+    { permission: "desktop_act", pattern: "*", action: "ask" },
+    { permission: "memory", pattern: "*", action: "ask" },
+    { permission: "readonly", pattern: "*", action: "allow" },
+    { permission: "destructive", pattern: "*", action: "ask" },
+  ]
+  if (scope !== "read-only") return base
+  return [
+    ...base,
+    { permission: "edit", pattern: "*", action: "deny" },
+    { permission: "browser_act", pattern: "*", action: "deny" },
+    { permission: "desktop_act", pattern: "*", action: "deny" },
+    { permission: "memory", pattern: "*", action: "deny" },
+  ]
 }
 
 export function buildPilotPromptParts(input: {
@@ -125,6 +171,7 @@ const TOOL_VERBS: Record<string, string> = {
   webfetch: "Fetched",
   websearch: "Searched web",
   task: "Subagent",
+  memory: "Memory",
   browser_read: "Browser read",
   browser_click: "Browser click",
   browser_type: "Browser type",
@@ -165,6 +212,36 @@ export function getPilotAssistantText(state: PilotRunState): string {
     .trim()
 }
 
+/**
+ * Produces a concise, single-phrase live status pill for the HUD header
+ * (e.g. "Reading files", "Editing code", "Running command", "Waiting for approval", "Done").
+ */
+export function derivePilotStatusBadge(state: PilotRunState): PilotStatusBadge {
+  if (state.permissions.length > 0) {
+    return { tone: "warn", label: "Waiting for approval" }
+  }
+  if (state.desktopControlActive) {
+    return { tone: "active", label: "Desktop control active" }
+  }
+  const activeTool = [...state.tools].reverse().find((t) => t.status === "running" || t.status === "pending")
+  if (activeTool) {
+    const t = activeTool.tool
+    if (t === "read" || t === "glob" || t === "grep") return { tone: "busy", label: "Reading files" }
+    if (t === "edit" || t === "write" || t === "apply_patch") return { tone: "busy", label: "Editing code" }
+    if (t === "bash") return { tone: "busy", label: "Running command" }
+    if (t === "webfetch" || t === "websearch") return { tone: "busy", label: "Checking web" }
+    if (t.startsWith("browser_")) return { tone: "busy", label: "Using browser" }
+    if (t === "memory") return { tone: "busy", label: "Updating memory" }
+    if (t === "task") return { tone: "busy", label: "Running subagent" }
+    return { tone: "busy", label: `Running ${t.replace(/_/g, " ")}` }
+  }
+  if (state.status === "running") return { tone: "busy", label: "Thinking" }
+  if (state.status === "done") return { tone: "done", label: "Done" }
+  if (state.status === "error") return { tone: "error", label: "Error" }
+  if (state.status === "aborted") return { tone: "idle", label: "Stopped" }
+  return { tone: "idle", label: "Cursor stays free" }
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined
 }
@@ -181,6 +258,66 @@ function extractErrorMessage(error: unknown): string {
 
 function isDesktopTool(tool: string): boolean {
   return tool.startsWith("desktop_")
+}
+
+/**
+ * Hydrates the latest assistant turn from `GET /session/:id/message` so opening the continuous Home thread
+ * immediately restores context without re-running anything.
+ */
+export function hydratePilotMessages(sessionID: string, rawMessages: unknown): PilotRunState {
+  const base = createInitialPilotRunState(sessionID)
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return base
+
+  const assistantIDs: string[] = []
+  let lastAssistantParts: Record<string, unknown>[] = []
+
+  for (const item of rawMessages) {
+    const rec = asRecord(item)
+    const info = asRecord(rec?.info)
+    if (!info || info.role !== "assistant" || typeof info.id !== "string") continue
+    assistantIDs.push(info.id)
+    if (Array.isArray(rec?.parts)) {
+      lastAssistantParts = rec.parts.map((p) => asRecord(p)).filter((p): p is Record<string, unknown> => Boolean(p))
+    }
+  }
+
+  const textOrder: string[] = []
+  const textByPartID: Record<string, string> = {}
+  const tools: PilotToolRow[] = []
+
+  for (const part of lastAssistantParts) {
+    const id = typeof part.id === "string" ? part.id : ""
+    if (!id) continue
+    if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+      textOrder.push(id)
+      textByPartID[id] = part.text
+    } else if (part.type === "tool" && typeof part.tool === "string") {
+      const partState = asRecord(part.state)
+      const rawStatus = typeof partState?.status === "string" ? partState.status : "completed"
+      const status: PilotToolRow["status"] =
+        rawStatus === "completed" || rawStatus === "error" || rawStatus === "pending" ? rawStatus : "running"
+      tools.push({
+        id,
+        tool: part.tool,
+        label: formatPilotToolSummary(
+          part.tool,
+          typeof partState?.title === "string" ? partState.title : undefined,
+          asRecord(partState?.input),
+        ),
+        status,
+      })
+    }
+  }
+
+  const hasContent = textOrder.length > 0 || tools.length > 0
+  return {
+    ...base,
+    status: hasContent ? "done" : "idle",
+    assistantMessageIDs: assistantIDs,
+    textOrder,
+    textByPartID,
+    tools: tools.slice(-6),
+  }
 }
 
 /**
@@ -339,6 +476,7 @@ export function suggestSkillName(prompt: string): string {
 export function estimatePilotHudHeight(input: {
   hasAttachments: boolean
   windowPickerOpen: boolean
+  panelOpen?: "none" | "briefs" | "minis"
   toolCount: number
   answerLength: number
   permissionCount: number
@@ -349,6 +487,7 @@ export function estimatePilotHudHeight(input: {
   let height = 132
   if (input.hasAttachments) height += 46
   if (input.windowPickerOpen) height += 148
+  if (input.panelOpen && input.panelOpen !== "none") height += 236
   if (input.permissionCount > 0) height += 116
   if (input.toolCount > 0) height += Math.min(110, 26 + input.toolCount * 24)
   if (input.answerLength > 0) {
@@ -357,6 +496,6 @@ export function estimatePilotHudHeight(input: {
   }
   if (input.hasError) height += 48
   if (input.showPostActions) height += 44
-  if (input.drawerOpen !== "none") height += 126
-  return Math.min(580, Math.max(128, height))
+  if (input.drawerOpen !== "none") height += 164
+  return Math.min(600, Math.max(128, height))
 }

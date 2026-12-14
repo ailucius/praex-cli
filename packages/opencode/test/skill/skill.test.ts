@@ -726,4 +726,62 @@ description: A skill in the .opencode/skills directory.
       { git: true },
     ),
   )
+
+  it.live("parses optional portable Local Mini frontmatter fields safely", () =>
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const validDir = path.join(dir, ".opencode", "skills", "morning-brief")
+          const badScopeDir = path.join(dir, ".opencode", "skills", "bad-scope-mini")
+          yield* Effect.promise(() =>
+            Promise.all([
+              fs.mkdir(validDir, { recursive: true }),
+              fs.mkdir(badScopeDir, { recursive: true }),
+            ]),
+          )
+          yield* Effect.promise(() =>
+            Promise.all([
+              Bun.write(
+                path.join(validDir, "SKILL.md"),
+                `---
+name: morning-brief
+description: Daily weekday repo and PR brief.
+mini: true
+schedule: "weekdays 08:30"
+folder: "/tmp/repo"
+scope: read-only
+---
+
+Summarize commits and open PRs.
+`,
+              ),
+              Bun.write(
+                path.join(badScopeDir, "SKILL.md"),
+                `---
+name: bad-scope-mini
+description: Skill with unknown scope value.
+mini: true
+scope: invalid-scope
+---
+
+Still loads cleanly without invalid scope.
+`,
+              ),
+            ]),
+          )
+
+          const skill = yield* Skill.Service
+          const valid = yield* skill.get("morning-brief")
+          expect(valid?.mini).toBe(true)
+          expect(valid?.schedule).toBe("weekdays 08:30")
+          expect(valid?.folder).toBe("/tmp/repo")
+          expect(valid?.scope).toBe("read-only")
+
+          const badScope = yield* skill.get("bad-scope-mini")
+          expect(badScope?.mini).toBe(true)
+          expect(badScope?.scope).toBeUndefined()
+        }),
+      { git: true },
+    ),
+  )
 })

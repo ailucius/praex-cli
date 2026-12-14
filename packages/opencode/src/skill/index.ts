@@ -39,11 +39,18 @@ const CUSTOMIZE_OPENCODE_SKILL_BODY = SkillPlugin.CustomizeOpencodeContent
 // a made-up file in whatever folder the process was started from.
 export const BUILT_IN_LOCATION = "<built-in>"
 
+export const MiniScope = Schema.Literals(["read-only", "workspace", "full"])
+export type MiniScope = Schema.Schema.Type<typeof MiniScope>
+
 export const Info = Schema.Struct({
   name: Schema.String,
   description: Schema.optional(Schema.String),
   location: Schema.String,
   content: Schema.String,
+  mini: Schema.optional(Schema.Boolean),
+  schedule: Schema.optional(Schema.String),
+  folder: Schema.optional(Schema.String),
+  scope: Schema.optional(MiniScope),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -55,7 +62,18 @@ const Issue = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
 
-function isSkillFrontmatter(data: unknown): data is { name: string; description?: string } {
+function isMiniScope(value: unknown): value is MiniScope {
+  return value === "read-only" || value === "workspace" || value === "full"
+}
+
+function isSkillFrontmatter(data: unknown): data is {
+  name: string
+  description?: string
+  mini?: boolean
+  schedule?: string
+  folder?: string
+  scope?: MiniScope
+} {
   return (
     isRecord(data) &&
     typeof data.name === "string" &&
@@ -136,12 +154,21 @@ const add = Effect.fnUntraced(function* (state: State, match: string, events: Ev
     })
   }
 
+  const mini = md.data.mini === true ? true : undefined
+  const schedule = typeof md.data.schedule === "string" && md.data.schedule.trim() ? md.data.schedule.trim() : undefined
+  const folder = typeof md.data.folder === "string" && md.data.folder.trim() ? md.data.folder.trim() : undefined
+  const scope = isMiniScope(md.data.scope) ? md.data.scope : undefined
+
   state.dirs.add(path.dirname(match))
   state.skills[md.data.name] = {
     name: md.data.name,
     description: md.data.description,
     location: match,
     content: md.content,
+    ...(mini !== undefined ? { mini } : {}),
+    ...(schedule !== undefined ? { schedule } : {}),
+    ...(folder !== undefined ? { folder } : {}),
+    ...(scope !== undefined ? { scope } : {}),
   }
 })
 

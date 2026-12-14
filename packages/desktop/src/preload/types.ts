@@ -67,11 +67,17 @@ export type PilotContextSnapshot = {
   capturedAt: number
 }
 
+export type PilotMiniScope = "read-only" | "workspace" | "full"
+
 export type PilotSaveSkillInput = {
   name: string
   description?: string
   prompt: string
   overwrite?: boolean
+  mini?: boolean
+  schedule?: string
+  folder?: string
+  scope?: PilotMiniScope
 }
 
 export type PilotSaveSkillResult =
@@ -91,6 +97,81 @@ export type PilotSaveScheduleResult = {
   command: string
 }
 
+export type PilotHomeThread = {
+  sessionID: string
+  directory: string
+  updatedAt: number
+}
+
+export type PilotProactivePreset = {
+  id: string
+  name: string
+  description: string
+  at: string
+  scope: PilotMiniScope
+  prompt: string
+}
+
+export type PilotBriefRun = {
+  name: string
+  started: number
+  ended: number
+  result: "ok" | "no-changes" | "failed" | "timeout" | "skipped"
+  sessionID: string | null
+  branch: string | null
+  filesChanged: number
+  summary: string
+}
+
+export type PilotActiveSchedule = {
+  name: string
+  at: string
+  dir: string
+  prompt: string
+}
+
+export type PilotLocalMini = {
+  slug: string
+  name: string
+  description: string
+  prompt: string
+  path: string
+  mini: boolean
+  schedule?: string
+  folder?: string
+  scope: PilotMiniScope
+}
+
+export type PilotMemorySummary = {
+  dir: string
+  count: number
+  titles: string[]
+}
+
+export type PilotContinuitySnapshot = {
+  homeThread: PilotHomeThread | null
+  recentRuns: PilotBriefRun[]
+  schedules: PilotActiveSchedule[]
+  minis: PilotLocalMini[]
+  memory: PilotMemorySummary
+  presets: PilotProactivePreset[]
+}
+
+export type PilotSaveMiniInput = {
+  name: string
+  description?: string
+  prompt: string
+  scope?: PilotMiniScope
+  schedule?: string
+  folder?: string
+  overwrite?: boolean
+}
+
+export type PilotSaveMiniResult = {
+  skill: PilotSaveSkillResult
+  schedule?: PilotSaveScheduleResult
+}
+
 export type PilotAPI = {
   open: () => Promise<void>
   hide: () => Promise<void>
@@ -104,6 +185,10 @@ export type PilotAPI = {
   expandToMain: (payload?: { directory?: string; sessionID?: string }) => Promise<void>
   saveSkill: (input: PilotSaveSkillInput) => Promise<PilotSaveSkillResult>
   saveSchedule: (input: PilotSaveScheduleInput) => Promise<PilotSaveScheduleResult>
+  getContinuity: () => Promise<PilotContinuitySnapshot>
+  setHomeThread: (thread: PilotHomeThread) => Promise<void>
+  clearHomeThread: () => Promise<void>
+  saveMini: (input: PilotSaveMiniInput) => Promise<PilotSaveMiniResult>
   onSummon: (cb: () => void) => () => void
   onNavigate: (cb: (href: string) => void) => () => void
 }

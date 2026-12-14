@@ -4,9 +4,12 @@ import {
   buildPilotPromptParts,
   buildSidecarUrl,
   createInitialPilotRunState,
+  derivePilotStatusBadge,
   estimatePilotHudHeight,
   formatPilotToolSummary,
   getPilotAssistantText,
+  hydratePilotMessages,
+  permissionRulesForScope,
   sidecarAuthHeader,
   suggestSkillName,
 } from "./pilot-hud-state"
@@ -184,6 +187,7 @@ describe("Pilot HUD formatting helpers", () => {
       estimatePilotHudHeight({
         hasAttachments: true,
         windowPickerOpen: true,
+        panelOpen: "briefs",
         toolCount: 5,
         answerLength: 1000,
         permissionCount: 1,
@@ -191,6 +195,56 @@ describe("Pilot HUD formatting helpers", () => {
         showPostActions: true,
         drawerOpen: "schedule",
       }),
-    ).toBe(580)
+    ).toBe(600)
+  })
+
+  test("derives concise live status badges across tool calls, approvals, and idle states", () => {
+    const idle = createInitialPilotRunState("ses_1")
+    expect(derivePilotStatusBadge(idle)).toEqual({ tone: "idle", label: "Cursor stays free" })
+
+    const reading = {
+      ...idle,
+      status: "running" as const,
+      tools: [{ id: "t1", tool: "read", label: "Read app.ts", status: "running" as const }],
+    }
+    expect(derivePilotStatusBadge(reading)).toEqual({ tone: "busy", label: "Reading files" })
+
+    const editing = {
+      ...idle,
+      status: "running" as const,
+      tools: [{ id: "t2", tool: "edit", label: "Edited app.ts", status: "running" as const }],
+    }
+    expect(derivePilotStatusBadge(editing)).toEqual({ tone: "busy", label: "Editing code" })
+
+    const waiting = {
+      ...editing,
+      permissions: [{ id: "p1", sessionID: "ses_1", permission: "bash", patterns: ["rm -rf"] }],
+    }
+    expect(derivePilotStatusBadge(waiting)).toEqual({ tone: "warn", label: "Waiting for approval" })
+  })
+
+  test("enforces read-only Mini scope denies and hydrates saved Home thread messages cleanly", () => {
+    const ro = permissionRulesForScope("read-only")
+    expect(ro).toContainEqual({ permission: "edit", pattern: "*", action: "deny" })
+    expect(ro).toContainEqual({ permission: "desktop_act", pattern: "*", action: "deny" })
+    expect(ro).toContainEqual({ permission: "browser_act", pattern: "*", action: "deny" })
+    expect(ro).toContainEqual({ permission: "memory", pattern: "*", action: "deny" })
+    expect(ro).toContainEqual({ permission: "readonly", pattern: "*", action: "allow" })
+
+    const hydrated = hydratePilotMessages("ses_home", [
+      { info: { id: "m1", role: "user" }, parts: [{ id: "p1", type: "text", text: "Morning brief" }] },
+      {
+        info: { id: "m2", role: "assistant" },
+        parts: [
+          { id: "t1", type: "tool", tool: "bash", state: { status: "completed", title: "Checked git log" } },
+          { id: "p2", type: "text", text: "All tests green; 2 PRs ready." },
+        ],
+      },
+    ])
+    expect(hydrated.sessionID).toBe("ses_home")
+    expect(hydrated.status).toBe("done")
+    expect(getPilotAssistantText(hydrated)).toBe("All tests green; 2 PRs ready.")
+    expect(hydrated.tools).toHaveLength(1)
+    expect(hydrated.tools[0]?.label).toBe("Checked git log")
   })
 })

@@ -98,6 +98,10 @@ const api: ElectronAPI = {
     expandToMain: (payload) => ipcRenderer.invoke("pilot-expand-to-main", payload),
     saveSkill: (input) => ipcRenderer.invoke("pilot-save-skill", input),
     saveSchedule: (input) => ipcRenderer.invoke("pilot-save-schedule", input),
+    getContinuity: () => ipcRenderer.invoke("pilot-get-continuity"),
+    setHomeThread: (thread) => ipcRenderer.invoke("pilot-set-home-thread", thread),
+    clearHomeThread: () => ipcRenderer.invoke("pilot-clear-home-thread"),
+    saveMini: (input) => ipcRenderer.invoke("pilot-save-mini", input),
     onSummon: (cb) => {
       const handler = () => cb()
       ipcRenderer.on("praex:pilot-summon", handler)

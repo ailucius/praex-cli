@@ -52,11 +52,17 @@ export type PilotContextSnapshot = {
   capturedAt: number
 }
 
+export type PilotMiniScope = "read-only" | "workspace" | "full"
+
 export type PilotSaveSkillInput = {
   name: string
   description?: string
   prompt: string
   overwrite?: boolean
+  mini?: boolean
+  schedule?: string
+  folder?: string
+  scope?: PilotMiniScope
 }
 
 export type PilotSaveSkillResult =
@@ -168,7 +174,17 @@ export function savePilotSkill(
 
   const description = sanitizeYamlScalar(input.description?.trim() || `Saved from Praex Pilot: ${slug}`)
   const yamlDescription = JSON.stringify(description)
-  const body = `---\nname: ${slug}\ndescription: ${yamlDescription}\n---\n\n${prompt}\n`
+  const frontmatterLines = [`---`, `name: ${slug}`, `description: ${yamlDescription}`]
+  if (input.mini) frontmatterLines.push(`mini: true`)
+  const schedule = input.schedule?.trim()
+  if (schedule) frontmatterLines.push(`schedule: ${JSON.stringify(sanitizeYamlScalar(schedule))}`)
+  const folder = input.folder?.trim()
+  if (folder) frontmatterLines.push(`folder: ${JSON.stringify(sanitizeYamlScalar(folder))}`)
+  if (input.scope === "read-only" || input.scope === "workspace" || input.scope === "full") {
+    frontmatterLines.push(`scope: ${input.scope}`)
+  }
+  frontmatterLines.push(`---`)
+  const body = `${frontmatterLines.join("\n")}\n\n${prompt}\n`
 
   try {
     mkdirSync(skillDir, { recursive: true })

@@ -1,7 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type {
+  PilotBriefRun,
   PilotClipboardImage,
   PilotContextSnapshot,
+  PilotContinuitySnapshot,
+  PilotLocalMini,
+  PilotMiniScope,
+  PilotProactivePreset,
   PilotScreenCapture,
   PilotWindowCapture,
   ServerReadyData,
@@ -11,8 +16,11 @@ import {
   buildPilotPromptParts,
   buildSidecarUrl,
   createInitialPilotRunState,
+  derivePilotStatusBadge,
   estimatePilotHudHeight,
   getPilotAssistantText,
+  hydratePilotMessages,
+  permissionRulesForScope,
   sidecarAuthHeader,
   suggestSkillName,
   type PilotPermissionCard,
@@ -44,27 +52,31 @@ function getSpeechCtor(): (new () => SpeechRecognitionLike) | undefined {
   return typeof ctor === "function" ? (ctor as new () => SpeechRecognitionLike) : undefined
 }
 
-const PILOT_MANUAL_RULES = [
-  { permission: "edit", pattern: "*", action: "ask" },
-  { permission: "bash", pattern: "*", action: "ask" },
-  { permission: "task", pattern: "*", action: "ask" },
-  { permission: "webfetch", pattern: "*", action: "ask" },
-  { permission: "websearch", pattern: "*", action: "ask" },
-  { permission: "browser", pattern: "*", action: "ask" },
-  { permission: "browser_act", pattern: "*", action: "ask" },
-  { permission: "desktop", pattern: "*", action: "ask" },
-  { permission: "desktop_act", pattern: "*", action: "ask" },
-  { permission: "memory", pattern: "*", action: "ask" },
-  { permission: "readonly", pattern: "*", action: "allow" },
-  { permission: "destructive", pattern: "*", action: "ask" },
-] as const
+const SCHEDULE_PRESETS = ["weekdays 08:30", "weekdays 09:00", "daily 09:00", "every 4h", "every 6h"] as const
+const MINI_SCOPES: ReadonlyArray<{ value: PilotMiniScope; label: string }> = [
+  { value: "read-only", label: "Read-only" },
+  { value: "workspace", label: "Workspace" },
+  { value: "full", label: "Full" },
+]
 
-const SCHEDULE_PRESETS = ["weekdays 09:00", "daily 09:00", "every 6h"] as const
+function formatRelativeAge(timestampMs: number): string {
+  if (!timestampMs) return ""
+  const diffMin = Math.max(0, Math.round((Date.now() - timestampMs) / 60_000))
+  if (diffMin < 1) return "just now"
+  if (diffMin < 60) return `${diffMin}m ago`
+  const diffHr = Math.round(diffMin / 60)
+  if (diffHr < 24) return `${diffHr}h ago`
+  return `${Math.round(diffHr / 24)}d ago`
+}
 
 export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) {
   const [prompt, setPrompt] = createSignal("")
   const [lastPrompt, setLastPrompt] = createSignal("")
   const [directory, setDirectory] = createSignal("")
+  const [threadMode, setThreadMode] = createSignal<"home" | "fresh">("home")
+  const [continuity, setContinuity] = createSignal<PilotContinuitySnapshot | null>(null)
+  const [activePanel, setActivePanel] = createSignal<"none" | "briefs" | "minis">("none")
+
   const [context, setContext] = createSignal<PilotContextSnapshot | null>(null)
   const [attachScreen, setAttachScreen] = createSignal<PilotScreenCapture | null>(null)
   const [attachWindow, setAttachWindow] = createSignal<PilotWindowCapture | null>(null)
@@ -81,6 +93,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   const [drawer, setDrawer] = createSignal<"none" | "skill" | "schedule">("none")
   const [skillName, setSkillName] = createSignal("")
   const [skillDescription, setSkillDescription] = createSignal("")
+  const [skillScope, setSkillScope] = createSignal<PilotMiniScope>("read-only")
+  const [skillSchedule, setSkillSchedule] = createSignal("")
   const [skillOverwritePending, setSkillOverwritePending] = createSignal(false)
   const [scheduleAt, setScheduleAt] = createSignal("weekdays 09:00")
   const [scheduleName, setScheduleName] = createSignal("")
@@ -90,9 +104,11 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   let outputRef: HTMLDivElement | undefined
   let sseController: AbortController | null = null
   let recognition: SpeechRecognitionLike | null = null
+  let hydratedHomeID: string | null = null
 
   const assistantText = createMemo(() => getPilotAssistantText(run()))
   const isRunning = createMemo(() => run().status === "running")
+  const statusBadge = createMemo(() => derivePilotStatusBadge(run()))
   const hasAttachments = createMemo(() =>
     Boolean(attachScreen() || attachWindow() || attachClipboardText() || attachClipboardImage()),
   )
@@ -107,6 +123,10 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     const parts = normalized.split("/").filter(Boolean)
     return parts.length <= 2 ? normalized : `.../${parts.slice(-2).join("/")}`
   })
+
+  const activeScheduleNames = createMemo(
+    () => new Set((continuity()?.schedules ?? []).map((item) => item.name.toLowerCase())),
+  )
 
   function focusInput() {
     requestAnimationFrame(() => {
@@ -168,6 +188,47 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
   }
 
+  async function refreshContinuity(hydrateHome = false) {
+    const snap = await window.api.pilot.getContinuity().catch(() => null)
+    if (!snap) return
+    setContinuity(snap)
+
+    if (hydrateHome && threadMode() === "home" && snap.homeThread && !isRunning()) {
+      const saved = snap.homeThread
+      if (!directory()) setDirectory(saved.directory)
+      const server = props.sidecar()
+      if (server && hydratedHomeID !== saved.sessionID) {
+        hydratedHomeID = saved.sessionID
+        await hydrateExistingSession(server, saved.sessionID, saved.directory)
+      }
+    }
+  }
+
+  async function hydrateExistingSession(server: ServerReadyData, sessionID: string, dir: string) {
+    const headers: Record<string, string> = {}
+    const auth = sidecarAuthHeader(server.username, server.password)
+    if (auth) headers.Authorization = auth
+
+    try {
+      const res = await fetch(
+        buildSidecarUrl(server.url, `/session/${encodeURIComponent(sessionID)}/message`, dir) + "&limit=6",
+        { method: "GET", headers },
+      )
+      if (!res.ok) {
+        // Saved session was deleted or belongs to a different store: clear pointer cleanly.
+        if (res.status === 404) {
+          hydratedHomeID = null
+          await window.api.pilot.clearHomeThread().catch(() => undefined)
+        }
+        return
+      }
+      const messages = (await res.json()) as unknown
+      setRun(hydratePilotMessages(sessionID, messages))
+    } catch {
+      // Sidecar may still be warming up; keep idle cleanly.
+    }
+  }
+
   async function refreshClipboardAndWindows() {
     const snap = await window.api.pilot
       .captureContext({ includeScreen: false, includeWindows: true, includeClipboard: true })
@@ -199,6 +260,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       setWindowPickerOpen(false)
       return
     }
+    setActivePanel("none")
     setCapturing(true)
     try {
       const snap = await window.api.pilot
@@ -301,44 +363,65 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
   }
 
-  async function submitPrompt() {
+  async function submitPrompt(override?: {
+    text?: string
+    title?: string
+    dir?: string
+    scope?: PilotMiniScope
+    forceFresh?: boolean
+  }) {
     const server = props.sidecar()
     if (!server) {
       setActionNotice({ ok: false, text: "Praex local server is still starting. Try again in a moment." })
       return
     }
-    const text = prompt().trim()
+    const text = (override?.text ?? prompt()).trim()
     const parts = buildPilotPromptParts({
       text,
-      attachScreen: attachScreen(),
-      attachWindow: attachWindow(),
-      attachClipboardText: attachClipboardText(),
-      attachClipboardImage: attachClipboardImage(),
+      attachScreen: override ? null : attachScreen(),
+      attachWindow: override ? null : attachWindow(),
+      attachClipboardText: override ? null : attachClipboardText(),
+      attachClipboardImage: override ? null : attachClipboardImage(),
     })
     if (parts.length === 0) return
 
     stopVoice()
     setWindowPickerOpen(false)
+    setActivePanel("none")
     setDrawer("none")
     setActionNotice(null)
     setLastPrompt(text || "Inspect attached desktop context")
 
-    const dir = directory().trim() || (await window.api.pilot.getDefaultDirectory().catch(() => ""))
-    if (dir && !directory()) setDirectory(dir)
+    const dir =
+      override?.dir?.trim() || directory().trim() || (await window.api.pilot.getDefaultDirectory().catch(() => ""))
+    if (dir && dir !== directory()) setDirectory(dir)
 
     const headers: Record<string, string> = { "Content-Type": "application/json" }
     const auth = sidecarAuthHeader(server.username, server.password)
     if (auth) headers.Authorization = auth
 
+    const useHomeThread = threadMode() === "home" && !override?.forceFresh
+    const scope: PilotMiniScope = override?.scope ?? "workspace"
+
     try {
-      let sessionID = run().sessionID
-      if (!sessionID) {
+      let sessionID = override?.forceFresh
+        ? null
+        : run().sessionID ?? (useHomeThread ? continuity()?.homeThread?.sessionID ?? null : null)
+
+      const createSession = async () => {
+        const title = override?.title
+          ? override.title
+          : useHomeThread
+            ? "Praex Home"
+            : text
+              ? `Pilot: ${text.slice(0, 48)}`
+              : "Praex Pilot"
         const createRes = await fetch(buildSidecarUrl(server.url, "/session", dir), {
           method: "POST",
           headers,
           body: JSON.stringify({
-            title: text ? `Pilot: ${text.slice(0, 48)}` : "Praex Pilot",
-            permission: [...PILOT_MANUAL_RULES],
+            title,
+            permission: permissionRulesForScope(scope),
           }),
         })
         if (!createRes.ok) {
@@ -346,7 +429,11 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         }
         const created = (await createRes.json()) as { id?: string }
         if (!created?.id) throw new Error("Local server returned no session ID.")
-        sessionID = created.id
+        return created.id
+      }
+
+      if (!sessionID) {
+        sessionID = await createSession()
       }
 
       setRun((prev) => ({
@@ -358,7 +445,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       // Connect SSE stream before posting prompt_async so early deltas and permission prompts are never missed.
       void connectSse(server, dir)
 
-      const promptRes = await fetch(
+      let promptRes = await fetch(
         buildSidecarUrl(server.url, `/session/${encodeURIComponent(sessionID)}/prompt_async`, dir),
         {
           method: "POST",
@@ -366,15 +453,39 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           body: JSON.stringify({ parts }),
         },
       )
+
+      // If a persisted Home session was removed externally, recover automatically with a fresh Home thread.
+      if (promptRes.status === 404 && useHomeThread) {
+        sessionID = await createSession()
+        setRun({ ...createInitialPilotRunState(sessionID), status: "running" })
+        promptRes = await fetch(
+          buildSidecarUrl(server.url, `/session/${encodeURIComponent(sessionID)}/prompt_async`, dir),
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ parts }),
+          },
+        )
+      }
+
       if (!promptRes.ok) {
         throw new Error(`Could not send prompt (HTTP ${promptRes.status}).`)
       }
 
-      setPrompt("")
-      setAttachScreen(null)
-      setAttachWindow(null)
-      setAttachClipboardText(null)
-      setAttachClipboardImage(null)
+      if (useHomeThread) {
+        hydratedHomeID = sessionID
+        await window.api.pilot
+          .setHomeThread({ sessionID, directory: dir, updatedAt: Date.now() })
+          .catch(() => undefined)
+      }
+
+      if (!override) {
+        setPrompt("")
+        setAttachScreen(null)
+        setAttachWindow(null)
+        setAttachClipboardText(null)
+        setAttachClipboardImage(null)
+      }
     } catch (error) {
       setRun((prev) => ({
         ...prev,
@@ -423,25 +534,39 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
   }
 
-  async function handleSaveSkill(overwrite = false) {
-    const result = await window.api.pilot.saveSkill({
+  async function handleSaveMini(overwrite = false) {
+    const result = await window.api.pilot.saveMini({
       name: skillName() || suggestSkillName(lastPrompt()),
       description: skillDescription().trim() || undefined,
       prompt: lastPrompt(),
+      scope: skillScope(),
+      schedule: skillSchedule().trim() || undefined,
+      folder: directory().trim() || undefined,
       overwrite,
     })
-    if (result.ok) {
-      setSkillOverwritePending(false)
-      setDrawer("none")
-      setActionNotice({ ok: true, text: `Saved skill "${result.slug}" to ${result.path}` })
+    if (!result.skill.ok) {
+      if (result.skill.exists) {
+        setSkillOverwritePending(true)
+      }
+      setActionNotice({ ok: false, text: result.skill.error })
       return
     }
-    if (result.exists) {
-      setSkillOverwritePending(true)
-      setActionNotice({ ok: false, text: result.error })
+    setSkillOverwritePending(false)
+    setDrawer("none")
+    void refreshContinuity(false)
+    if (result.schedule && !result.schedule.ok) {
+      setActionNotice({
+        ok: true,
+        text: `Saved Mini @${result.skill.slug} (${result.skill.path}). Schedule note: ${result.schedule.message}`,
+        command: result.schedule.command,
+      })
       return
     }
-    setActionNotice({ ok: false, text: result.error })
+    const schedSuffix = result.schedule?.ok ? ` and scheduled (${result.schedule.message})` : ""
+    setActionNotice({
+      ok: true,
+      text: `Saved Mini @${result.skill.slug} (${skillScope()}) to ${result.skill.path}${schedSuffix}`,
+    })
   }
 
   async function handleSaveSchedule() {
@@ -452,7 +577,66 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       name: scheduleName().trim() || undefined,
     })
     setActionNotice({ ok: result.ok, text: result.message, command: result.ok ? undefined : result.command })
-    if (result.ok) setDrawer("none")
+    if (result.ok) {
+      setDrawer("none")
+      void refreshContinuity(false)
+    }
+  }
+
+  async function enablePreset(preset: PilotProactivePreset) {
+    const dir = directory().trim() || (await window.api.pilot.getDefaultDirectory().catch(() => ""))
+    const result = await window.api.pilot.saveMini({
+      name: preset.id,
+      description: preset.description,
+      prompt: preset.prompt,
+      scope: preset.scope,
+      schedule: preset.at,
+      folder: dir,
+      overwrite: true,
+    })
+    void refreshContinuity(false)
+    if (result.schedule?.ok) {
+      setActionNotice({ ok: true, text: `Enabled ${preset.name}: ${result.schedule.message}` })
+      return
+    }
+    setActionNotice({
+      ok: Boolean(result.skill.ok),
+      text: result.schedule?.message || (result.skill.ok ? `Saved Mini @${result.skill.slug}` : result.skill.error),
+      command: result.schedule?.command,
+    })
+  }
+
+  function runMiniNow(mini: PilotLocalMini) {
+    void submitPrompt({
+      text: mini.prompt,
+      title: `Mini: @${mini.name}`,
+      dir: mini.folder || directory(),
+      scope: mini.scope,
+      forceFresh: mini.scope === "read-only",
+    })
+  }
+
+  function continueBriefInHome(brief: PilotBriefRun) {
+    setThreadMode("home")
+    setActivePanel("none")
+    const summaryBlock = brief.summary ? `\n\nSummary:\n${brief.summary}` : ""
+    setPrompt(`Follow up on scheduled run "${brief.name}" (${brief.result}).${summaryBlock}\n\nNext step: `)
+    focusInput()
+  }
+
+  function switchThreadMode(next: "home" | "fresh") {
+    if (next === threadMode()) return
+    setThreadMode(next)
+    setDrawer("none")
+    setActionNotice(null)
+    if (next === "fresh") {
+      closeSse()
+      setRun(createInitialPilotRunState())
+    } else {
+      hydratedHomeID = null
+      void refreshContinuity(true)
+    }
+    focusInput()
   }
 
   function resetHud() {
@@ -460,15 +644,21 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     stopVoice()
     setRun(createInitialPilotRunState())
     setDrawer("none")
+    setActivePanel("none")
     setActionNotice(null)
     setWindowPickerOpen(false)
+    if (threadMode() === "home") {
+      hydratedHomeID = null
+      void window.api.pilot.clearHomeThread().catch(() => undefined)
+      void refreshContinuity(false)
+    }
     focusInput()
   }
 
-  function handleExpand() {
+  function handleExpand(overrideSessionID?: string) {
     void window.api.pilot.expandToMain({
-      directory: directory() || undefined,
-      sessionID: run().sessionID ?? undefined,
+      directory: directory() || continuity()?.homeThread?.directory || undefined,
+      sessionID: overrideSessionID ?? run().sessionID ?? continuity()?.homeThread?.sessionID ?? undefined,
     })
   }
 
@@ -477,6 +667,10 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     event.preventDefault()
     if (windowPickerOpen()) {
       setWindowPickerOpen(false)
+      return
+    }
+    if (activePanel() !== "none") {
+      setActivePanel("none")
       return
     }
     if (drawer() !== "none") {
@@ -491,9 +685,17 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   }
 
   createEffect(() => {
+    const server = props.sidecar()
+    if (server && threadMode() === "home") {
+      void refreshContinuity(true)
+    }
+  })
+
+  createEffect(() => {
     const targetHeight = estimatePilotHudHeight({
       hasAttachments: hasAttachments(),
       windowPickerOpen: windowPickerOpen(),
+      panelOpen: activePanel(),
       toolCount: run().tools.length,
       answerLength: assistantText().length,
       permissionCount: run().permissions.length,
@@ -516,13 +718,15 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     void window.api.pilot
       .getDefaultDirectory()
       .then((dir) => {
-        if (dir) setDirectory(dir)
+        if (dir && !directory()) setDirectory(dir)
       })
       .catch(() => undefined)
+    void refreshContinuity(true)
     void refreshClipboardAndWindows()
     focusInput()
 
     const unsubSummon = window.api.pilot.onSummon(() => {
+      void refreshContinuity(true)
       void refreshClipboardAndWindows()
       focusInput()
     })
@@ -535,6 +739,15 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       stopVoice()
     })
   })
+
+  const badgeDotColor = () => {
+    const tone = statusBadge().tone
+    if (tone === "active") return "#e84a7f"
+    if (tone === "warn") return "#f0b429"
+    if (tone === "busy") return "#c86ba3"
+    if (tone === "error") return "#e05268"
+    return "#34b37e"
+  }
 
   return (
     <div
@@ -549,27 +762,63 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     >
       {/* Top draggable header */}
       <div
-        class="flex items-center justify-between px-3 py-2 shrink-0"
+        class="flex items-center justify-between px-3 py-2 shrink-0 gap-2"
         style={{
           "-webkit-app-region": "drag",
           "border-bottom": "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.14))",
         }}
       >
-        <div class="flex items-center gap-2 min-w-0">
+        <div class="flex items-center gap-1.5 min-w-0">
           <span
             class="inline-flex items-center justify-center w-5 h-5 rounded text-xs font-semibold shrink-0"
             style={{ background: "#741a50", color: "#ffffff" }}
           >
             ~
           </span>
-          <span class="text-xs font-semibold tracking-tight" style={{ color: "var(--text-strong, #f8f6fa)" }}>
-            Praex Pilot
+          <span class="text-xs font-semibold tracking-tight shrink-0" style={{ color: "var(--text-strong, #f8f6fa)" }}>
+            Pilot
           </span>
+
+          {/* Continuous Home thread vs Fresh scratch toggle */}
+          <div
+            class="inline-flex items-center rounded p-0.5 shrink-0"
+            style={{
+              "-webkit-app-region": "no-drag",
+              background: "var(--surface-base, rgba(255,255,255,0.05))",
+              border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.18))",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => switchThreadMode("home")}
+              title="One continuous Home thread synced across Pilot, Workspace, and /rc"
+              class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer"
+              style={{
+                background: threadMode() === "home" ? "#741a50" : "transparent",
+                color: threadMode() === "home" ? "#ffffff" : "var(--text-weak, #a69cac)",
+              }}
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => switchThreadMode("fresh")}
+              title="Start a separate one-off session"
+              class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer"
+              style={{
+                background: threadMode() === "fresh" ? "#741a50" : "transparent",
+                color: threadMode() === "fresh" ? "#ffffff" : "var(--text-weak, #a69cac)",
+              }}
+            >
+              Fresh
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => void pickFolder()}
             title={directory() || "Choose working folder"}
-            class="text-[11px] px-2 py-0.5 rounded truncate max-w-[200px] cursor-pointer"
+            class="text-[11px] px-1.5 py-0.5 rounded truncate max-w-[130px] cursor-pointer"
             style={{
               "-webkit-app-region": "no-drag",
               background: "var(--surface-base, rgba(255,255,255,0.05))",
@@ -579,25 +828,69 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           >
             {shortDir()}
           </button>
+
+          {/* Crisp single-phrase live status pill */}
           <span
-            class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded"
+            class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded truncate"
             style={{
-              background: run().desktopControlActive ? "rgba(180, 62, 112, 0.22)" : "rgba(116, 26, 80, 0.14)",
-              color: run().desktopControlActive ? "#f4b8d0" : "var(--text-weak, #b4a9bc)",
+              background:
+                statusBadge().tone === "active" || statusBadge().tone === "warn"
+                  ? "rgba(180, 62, 112, 0.22)"
+                  : "rgba(116, 26, 80, 0.14)",
+              color:
+                statusBadge().tone === "active" || statusBadge().tone === "warn"
+                  ? "#f4b8d0"
+                  : "var(--text-weak, #b4a9bc)",
             }}
           >
-            <span
-              class="w-1.5 h-1.5 rounded-full"
-              style={{ background: run().desktopControlActive ? "#e84a7f" : "#34b37e" }}
-            />
-            {run().desktopControlActive ? "Desktop control active" : "Cursor stays free"}
+            <span class="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: badgeDotColor() }} />
+            <span class="truncate">{statusBadge().label}</span>
           </span>
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0" style={{ "-webkit-app-region": "no-drag" }}>
+        <div class="flex items-center gap-1 shrink-0" style={{ "-webkit-app-region": "no-drag" }}>
           <button
             type="button"
-            onClick={handleExpand}
+            onClick={() => {
+              setWindowPickerOpen(false)
+              setActivePanel(activePanel() === "briefs" ? "none" : "briefs")
+              void refreshContinuity(false)
+            }}
+            title="Proactive Morning Briefs and scheduled watchers"
+            class="text-[11px] px-2 py-1 rounded cursor-pointer inline-flex items-center gap-1"
+            style={{
+              background: activePanel() === "briefs" ? "#741a50" : "var(--surface-base, rgba(255,255,255,0.05))",
+              color: activePanel() === "briefs" ? "#ffffff" : "var(--text-base, #e2dce7)",
+              border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.18))",
+            }}
+          >
+            Briefs
+            <Show when={(continuity()?.recentRuns.length ?? 0) > 0}>
+              <span class="w-1.5 h-1.5 rounded-full" style={{ background: "#34b37e" }} />
+            </Show>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setWindowPickerOpen(false)
+              setActivePanel(activePanel() === "minis" ? "none" : "minis")
+              void refreshContinuity(false)
+            }}
+            title="Portable local Minis (~/.config/praex/skills)"
+            class="text-[11px] px-2 py-1 rounded cursor-pointer"
+            style={{
+              background: activePanel() === "minis" ? "#741a50" : "var(--surface-base, rgba(255,255,255,0.05))",
+              color: activePanel() === "minis" ? "#ffffff" : "var(--text-base, #e2dce7)",
+              border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.18))",
+            }}
+          >
+            Minis{(continuity()?.minis.length ?? 0) > 0 ? ` (${continuity()!.minis.length})` : ""}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExpand()}
             title="Open full Praex workspace"
             class="text-[11px] px-2 py-1 rounded cursor-pointer"
             style={{
@@ -612,7 +905,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             type="button"
             onClick={() => void window.api.pilot.hide()}
             title="Hide Pilot (Esc)"
-            class="text-[11px] px-2 py-1 rounded cursor-pointer"
+            class="text-[11px] px-1.5 py-1 rounded cursor-pointer"
             style={{
               background: "transparent",
               color: "var(--text-weak, #a69cac)",
@@ -636,7 +929,11 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
               if (!isRunning()) void submitPrompt()
             }
           }}
-          placeholder="Ask Praex to inspect, edit, test, browse, or automate..."
+          placeholder={
+            threadMode() === "home"
+              ? "Continue your Home thread: type or talk..."
+              : "Ask Praex to inspect, edit, test, browse, or automate..."
+          }
           class="flex-1 resize-none bg-transparent outline-none text-[13px] leading-5 py-1 select-text"
           style={{
             color: "var(--text-strong, #faf8fc)",
@@ -818,10 +1115,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             )}
           </Show>
           <Show when={attachClipboardText() && !attachClipboardImage()}>
-            <span
-              class="text-[11px] truncate max-w-[340px]"
-              style={{ color: "var(--text-weak, #a69cac)" }}
-            >
+            <span class="text-[11px] truncate max-w-[340px]" style={{ color: "var(--text-weak, #a69cac)" }}>
               Clipboard: {attachClipboardText()}
             </span>
           </Show>
@@ -865,11 +1159,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                       border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.15))",
                     }}
                   >
-                    <img
-                      src={win.thumbnailDataUrl}
-                      alt={win.name}
-                      class="w-10 h-6 object-cover rounded shrink-0"
-                    />
+                    <img src={win.thumbnailDataUrl} alt={win.name} class="w-10 h-6 object-cover rounded shrink-0" />
                     <span class="text-[11px] truncate" style={{ color: "var(--text-base, #e2dce7)" }}>
                       {win.name}
                     </span>
@@ -877,6 +1167,232 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 )}
               </For>
             </div>
+          </Show>
+        </div>
+      </Show>
+
+      {/* Proactive Morning Briefs & Watchers Panel */}
+      <Show when={activePanel() === "briefs"}>
+        <div
+          class="px-3 py-2.5 shrink-0 overflow-y-auto flex flex-col gap-2.5"
+          style={{
+            "max-height": "236px",
+            background: "var(--surface-base, rgba(255,255,255,0.03))",
+            "border-top": "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.14))",
+          }}
+        >
+          <Show when={(continuity()?.recentRuns.length ?? 0) > 0}>
+            <div class="flex flex-col gap-1.5">
+              <div class="text-[11px] font-medium" style={{ color: "var(--text-weak, #a69cac)" }}>
+                Recent background briefs
+              </div>
+              <For each={(continuity()?.recentRuns ?? []).slice(0, 3)}>
+                {(item) => (
+                  <div
+                    class="p-2 rounded flex flex-col gap-1"
+                    style={{
+                      background: "var(--surface-raised-base, rgba(255,255,255,0.04))",
+                      border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.15))",
+                    }}
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1.5 min-w-0">
+                        <span
+                          class="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{
+                            background:
+                              item.result === "failed" || item.result === "timeout" ? "#e05268" : "#34b37e",
+                          }}
+                        />
+                        <span class="text-xs font-medium truncate" style={{ color: "var(--text-strong, #f8f6fa)" }}>
+                          {item.name}
+                        </span>
+                        <span class="text-[10px]" style={{ color: "var(--text-weak, #a69cac)" }}>
+                          {formatRelativeAge(item.started)}
+                        </span>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => continueBriefInHome(item)}
+                          class="text-[10px] px-2 py-0.5 rounded cursor-pointer"
+                          style={{ background: "#741a50", color: "#ffffff" }}
+                        >
+                          Continue
+                        </button>
+                        <Show when={item.sessionID}>
+                          {(sid) => (
+                            <button
+                              type="button"
+                              onClick={() => handleExpand(sid())}
+                              class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer"
+                              style={{ color: "var(--text-weak, #b4a9bc)" }}
+                            >
+                              Open
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    </div>
+                    <Show when={item.summary}>
+                      <div class="text-[11px] line-clamp-2" style={{ color: "var(--text-weak, #b4a9bc)" }}>
+                        {item.summary}
+                      </div>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <div class="flex flex-col gap-1.5">
+            <div class="text-[11px] font-medium" style={{ color: "var(--text-weak, #a69cac)" }}>
+              Local proactive watchers (OS timer, read-only, zero cloud)
+            </div>
+            <div class="grid grid-cols-1 gap-1.5">
+              <For each={continuity()?.presets ?? []}>
+                {(preset) => {
+                  const enabled = () => activeScheduleNames().has(preset.id)
+                  return (
+                    <div
+                      class="flex items-center justify-between gap-2 p-2 rounded"
+                      style={{
+                        background: "var(--surface-raised-base, rgba(255,255,255,0.04))",
+                        border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.14))",
+                      }}
+                    >
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-xs font-medium" style={{ color: "var(--text-strong, #f8f6fa)" }}>
+                            {preset.name}
+                          </span>
+                          <span class="text-[10px]" style={{ color: "var(--text-weak, #a69cac)" }}>
+                            {preset.at}
+                          </span>
+                        </div>
+                        <div class="text-[11px] truncate" style={{ color: "var(--text-weak, #a69cac)" }}>
+                          {preset.description}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void submitPrompt({
+                              text: preset.prompt,
+                              title: preset.name,
+                              scope: preset.scope,
+                              forceFresh: true,
+                            })
+                          }
+                          class="text-[10px] px-2 py-1 rounded cursor-pointer"
+                          style={{
+                            background: "var(--surface-base, rgba(255,255,255,0.06))",
+                            color: "var(--text-base, #e2dce7)",
+                            border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.2))",
+                          }}
+                        >
+                          Run now
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void enablePreset(preset)}
+                          class="text-[10px] px-2 py-1 rounded cursor-pointer"
+                          style={{
+                            background: enabled() ? "rgba(52, 179, 126, 0.18)" : "#741a50",
+                            color: enabled() ? "#a8f0cf" : "#ffffff",
+                          }}
+                        >
+                          {enabled() ? "Scheduled" : "Enable"}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                }}
+              </For>
+            </div>
+          </div>
+
+          <Show when={continuity()?.memory}>
+            {(mem) => (
+              <div class="flex items-center justify-between text-[10px] pt-1" style={{ color: "var(--text-weak, #968b9d)" }}>
+                <span>
+                  Local memory: {mem().count} {mem().count === 1 ? "fact" : "facts"} (approval-gated)
+                </span>
+                <span class="truncate max-w-[260px]" title={mem().dir}>
+                  {mem().dir}
+                </span>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      {/* Portable Local Minis Panel */}
+      <Show when={activePanel() === "minis"}>
+        <div
+          class="px-3 py-2.5 shrink-0 overflow-y-auto flex flex-col gap-1.5"
+          style={{
+            "max-height": "236px",
+            background: "var(--surface-base, rgba(255,255,255,0.03))",
+            "border-top": "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.14))",
+          }}
+        >
+          <div class="text-[11px] font-medium" style={{ color: "var(--text-weak, #a69cac)" }}>
+            Portable Local Minis (~/.config/praex/skills, plain MIT Markdown)
+          </div>
+          <Show
+            when={(continuity()?.minis.length ?? 0) > 0}
+            fallback={
+              <div class="text-xs py-2" style={{ color: "var(--text-weak, #a69cac)" }}>
+                No Local Minis saved yet. Run any task and click Save Mini, or enable a Brief preset.
+              </div>
+            }
+          >
+            <For each={continuity()?.minis ?? []}>
+              {(mini) => (
+                <div
+                  class="flex items-center justify-between gap-2 p-2 rounded"
+                  style={{
+                    background: "var(--surface-raised-base, rgba(255,255,255,0.04))",
+                    border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.15))",
+                  }}
+                >
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs font-medium" style={{ color: "var(--text-strong, #f8f6fa)" }}>
+                        @{mini.name}
+                      </span>
+                      <span
+                        class="text-[10px] px-1.5 py-0.5 rounded"
+                        style={{
+                          background: "rgba(116, 26, 80, 0.22)",
+                          color: "#f2cde0",
+                        }}
+                      >
+                        {mini.scope}
+                      </span>
+                      <Show when={mini.schedule}>
+                        <span class="text-[10px]" style={{ color: "var(--text-weak, #a69cac)" }}>
+                          {mini.schedule}
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="text-[11px] truncate" style={{ color: "var(--text-weak, #a69cac)" }}>
+                      {mini.description}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => runMiniNow(mini)}
+                    class="text-[11px] px-2.5 py-1 rounded font-medium cursor-pointer shrink-0"
+                    style={{ background: "#741a50", color: "#ffffff" }}
+                  >
+                    Run
+                  </button>
+                </div>
+              )}
+            </For>
           </Show>
         </div>
       </Show>
@@ -1012,7 +1528,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         </div>
       </Show>
 
-      {/* Post-run repeatability strip: Save as Skill / Schedule / Workspace / New */}
+      {/* Post-run repeatability strip: Save Mini / Schedule / Workspace / Reset */}
       <Show when={showPostActions()}>
         <div
           class="flex items-center justify-between gap-2 px-3 py-2 shrink-0"
@@ -1029,6 +1545,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 setSkillOverwritePending(false)
                 setSkillName(suggestSkillName(lastPrompt()))
                 setSkillDescription("")
+                setSkillScope("read-only")
+                setSkillSchedule("")
                 setDrawer(drawer() === "skill" ? "none" : "skill")
               }}
               class="text-[11px] px-2.5 py-1 rounded cursor-pointer"
@@ -1038,7 +1556,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.18))",
               }}
             >
-              Save as Skill
+              Save Mini
             </button>
             <button
               type="button"
@@ -1058,7 +1576,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             </button>
             <button
               type="button"
-              onClick={handleExpand}
+              onClick={() => handleExpand()}
               class="text-[11px] px-2.5 py-1 rounded cursor-pointer"
               style={{
                 background: "transparent",
@@ -1075,12 +1593,12 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             class="text-[11px] px-2 py-1 rounded cursor-pointer"
             style={{ color: "var(--text-weak, #a69cac)" }}
           >
-            New
+            {threadMode() === "home" ? "New Home" : "New"}
           </button>
         </div>
       </Show>
 
-      {/* Inline Save as Skill drawer */}
+      {/* Inline Save as Portable Local Mini drawer (SKILL.md + scope + optional OS schedule) */}
       <Show when={drawer() === "skill"}>
         <div
           class="px-3 py-2.5 shrink-0 flex flex-col gap-2"
@@ -1097,7 +1615,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 setSkillName(e.currentTarget.value)
                 setSkillOverwritePending(false)
               }}
-              placeholder="skill-name"
+              placeholder="mini-name"
               class="flex-1 text-xs px-2 py-1 rounded bg-transparent outline-none select-text"
               style={{
                 color: "var(--text-strong, #faf8fc)",
@@ -1106,11 +1624,11 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             />
             <button
               type="button"
-              onClick={() => void handleSaveSkill(skillOverwritePending())}
+              onClick={() => void handleSaveMini(skillOverwritePending())}
               class="px-3 py-1 rounded text-xs font-semibold cursor-pointer"
               style={{ background: "#741a50", color: "#ffffff" }}
             >
-              {skillOverwritePending() ? "Overwrite Skill" : "Save SKILL.md"}
+              {skillOverwritePending() ? "Overwrite Mini" : "Save SKILL.md"}
             </button>
           </div>
           <input
@@ -1124,6 +1642,40 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
               border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.2))",
             }}
           />
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1">
+              <span class="text-[11px]" style={{ color: "var(--text-weak, #a69cac)" }}>
+                Scope:
+              </span>
+              <For each={MINI_SCOPES}>
+                {(opt) => (
+                  <button
+                    type="button"
+                    onClick={() => setSkillScope(opt.value)}
+                    class="text-[10px] px-2 py-0.5 rounded cursor-pointer"
+                    style={{
+                      background: skillScope() === opt.value ? "rgba(116, 26, 80, 0.35)" : "transparent",
+                      color: skillScope() === opt.value ? "#fce8f3" : "var(--text-weak, #b4a9bc)",
+                      border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.22))",
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                )}
+              </For>
+            </div>
+            <input
+              type="text"
+              value={skillSchedule()}
+              onInput={(e) => setSkillSchedule(e.currentTarget.value)}
+              placeholder="Optional schedule (e.g. weekdays 08:30)"
+              class="flex-1 min-w-[180px] text-[11px] px-2 py-0.5 rounded bg-transparent outline-none select-text"
+              style={{
+                color: "var(--text-base, #e2dce7)",
+                border: "1px solid var(--border-weak-base, rgba(160, 145, 170, 0.2))",
+              }}
+            />
+          </div>
         </div>
       </Show>
 

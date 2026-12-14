@@ -18,6 +18,8 @@ import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 
 import type {
   FatalRendererError,
+  PilotHomeThread,
+  PilotSaveMiniInput,
   PilotSaveScheduleInput,
   PilotSaveSkillInput,
   ServerReadyData,
@@ -29,6 +31,7 @@ import { planOpenPath, safeExternalUrl } from "./external"
 import { createDialogGate, createFolderPickerStart } from "./folder-picker"
 import { guardIpc } from "./ipc-trust"
 import { write as writeLog } from "./logging"
+import { parseStoredHomeThread, readPilotContinuitySnapshot, savePilotMini } from "./pilot-continuity"
 import {
   normalizePilotContextCapture,
   savePilotSchedule,
@@ -37,6 +40,7 @@ import {
   type PilotScreenCapture,
 } from "./pilot-hud"
 import { getStore } from "./store"
+import { PILOT_HOME_THREAD_KEY } from "./store-keys"
 import type { RemoteHub } from "./remote-hub"
 import { getPinchZoomEnabled, resizePilotWindow, setPinchZoomEnabled, setTitlebar, updateTitlebar } from "./windows"
 import type { UpdaterController } from "./updater-controller"
@@ -481,6 +485,20 @@ export function registerIpcHandlers(deps: Deps) {
   ipc.handle("pilot-save-schedule", (_event: IpcMainInvokeEvent, input: PilotSaveScheduleInput) =>
     savePilotSchedule(input),
   )
+  ipc.handle("pilot-get-continuity", () => {
+    const stored = getStore().get(PILOT_HOME_THREAD_KEY)
+    const homeThread = parseStoredHomeThread(stored)
+    return readPilotContinuitySnapshot({ homeThread })
+  })
+  ipc.handle("pilot-set-home-thread", (_event: IpcMainInvokeEvent, thread: PilotHomeThread) => {
+    const valid = parseStoredHomeThread(thread)
+    if (!valid) return
+    getStore().set(PILOT_HOME_THREAD_KEY, JSON.stringify(valid))
+  })
+  ipc.handle("pilot-clear-home-thread", () => {
+    getStore().delete(PILOT_HOME_THREAD_KEY)
+  })
+  ipc.handle("pilot-save-mini", (_event: IpcMainInvokeEvent, input: PilotSaveMiniInput) => savePilotMini(input))
 }
 
 export const FOCUS_COMPOSER_CHANNEL = "praex:focus-composer"
