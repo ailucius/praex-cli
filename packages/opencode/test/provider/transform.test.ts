@@ -4168,6 +4168,27 @@ test("ProviderTransform.smallOptions disables OpenRouter reasoning when the weak
   ).toEqual({ reasoning: { effort: "none" } })
 })
 
+test("ProviderTransform.smallOptions picks none variant over low for praex-cloud velox-ii-baked", () => {
+  expect(
+    ProviderTransform.smallOptions({
+      id: "velox-ii-baked",
+      providerID: "praex-cloud",
+      api: {
+        id: "velox-ii-baked",
+        url: "https://api.praex.ai/v1",
+        npm: "@ai-sdk/openai-compatible",
+      },
+      capabilities: { reasoning: true },
+      variants: {
+        low: { reasoningEffort: "low" },
+        medium: { reasoningEffort: "medium" },
+        high: { reasoningEffort: "high" },
+        none: { reasoningEffort: "none" },
+      },
+    } as any),
+  ).toEqual({ reasoningEffort: "none" })
+})
+
 describe("ProviderTransform.smallOptions - google thinking controls", () => {
   const createGoogleModel = (apiId: string) => {
     const model = {

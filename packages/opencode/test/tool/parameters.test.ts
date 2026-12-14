@@ -77,10 +77,13 @@ describe("tool parameters", () => {
       ).toMatchObject({ properties: { value: { allOf: [{ pattern: "^a" }, { pattern: "z$" }] } } })
     })
 
-    test("bounds bare integer fields to safe integer range", () => {
-      expect(toJsonSchema(Schema.Struct({ value: Schema.Int }))).toMatchObject({
-        properties: { value: { minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER } },
-      })
+    test("omits $schema and JS safe integer bounds while preserving explicit integer bounds", () => {
+      const bare = toJsonSchema(Schema.Struct({ value: Schema.Int }))
+      expect(bare).not.toHaveProperty("$schema")
+      expect(bare.properties?.value).toEqual({ type: "integer" })
+
+      const bounded = toJsonSchema(Schema.Struct({ line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)) }))
+      expect(bounded.properties?.line).toEqual({ type: "integer", minimum: 1 })
     })
 
     test("does not expose defaulted optional keys as nullable", () => {

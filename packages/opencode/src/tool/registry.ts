@@ -37,7 +37,8 @@ import z from "zod"
 import { Plugin } from "../plugin"
 import { Provider } from "@/provider/provider"
 
-import { WebSearchTool } from "./websearch"
+import { PraexWebSearchParameters, praexWebSearchDescription, WebSearchTool } from "./websearch"
+import { isHeadless } from "@/session/nudge"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
@@ -318,7 +319,11 @@ export const layer = Layer.effect(
     })
 
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
+      const headless = isHeadless()
       const filtered = (yield* all()).filter((tool) => {
+        if (tool.id === QuestionTool.id && headless) return false
+        if (tool.id === MemoryTool.id && input.agent.mode === "subagent") return false
+
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })
         }
@@ -334,10 +339,11 @@ export const layer = Layer.effect(
       return yield* Effect.forEach(
         filtered,
         Effect.fnUntraced(function* (tool: Tool.Def) {
+          const isPraexSearch = tool.id === WebSearchTool.id && input.providerID.startsWith("praex")
           const output = {
-            description: tool.description,
-            parameters: tool.parameters,
-            jsonSchema: tool.jsonSchema,
+            description: isPraexSearch ? praexWebSearchDescription() : tool.description,
+            parameters: isPraexSearch ? PraexWebSearchParameters : tool.parameters,
+            jsonSchema: isPraexSearch ? undefined : tool.jsonSchema,
           }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
           const jsonSchema =

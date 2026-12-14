@@ -332,7 +332,7 @@ export function defined<T extends Record<string, unknown>>(input: T): Partial<T>
 }
 
 export const SNAPSHOT = {
-  description: "Include the page text after the action. Defaults to true. Set false to skip it.",
+  description: "Include post-action page text (~3k tokens). Default true; set false to skip.",
 }
 
 /** With `snapshot: false` the extension skips the follow-up read instead of reading a page nobody sees. */

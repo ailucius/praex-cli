@@ -72,6 +72,20 @@ describe("praex-cloud hosted lineup", () => {
     expect(p.models["lucia-iii"].name).toBe("Lucia IV · Max")
   })
 
+  test("offline BAKED_LINEUP preserves reasoning and none/low/medium/high effort variants for all Gen 3 models", () => {
+    const p = hostedProvider(undefined, BAKED_LINEUP)
+    for (const id of ["velox-ii-baked", "faber-ii", "lucia-iii"] as const) {
+      const m = p.models[id] as any
+      expect(m.reasoning).toBe(true)
+      for (const lv of ["none", "low", "medium", "high"]) {
+        expect(m.variants[lv]).toEqual({ reasoningEffort: lv })
+      }
+      for (const off of ["minimal", "xhigh", "max"]) {
+        expect(m.variants[off].disabled).toBe(true)
+      }
+    }
+  })
+
   test("10-22: a model whose lineup input lists image accepts image attachments; the others do not", () => {
     const l = parseLineup({
       data: [

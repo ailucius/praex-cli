@@ -278,10 +278,11 @@ export type HostedLineup = Record<string, HostedModel>
 // Offline / first-run fallback only; the live gateway list always wins. Mirrors the gateway
 // lineup as of 2026-12-11: Velox IV (free, id velox-ii-baked), Faber III (Pro), Lucia IV (Max, id lucia-iii).
 const HOSTED_OUTPUT_LIMIT = 16384
+const LEVELS = ["none", "low", "medium", "high"]
 export const BAKED_LINEUP: HostedLineup = {
-  "velox-ii-baked": { name: "Velox IV", plan: "free", input: ["text", "image"], limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Velox IV fleet, 131k, reads images
-  "faber-ii": { name: "Faber III · Pro", plan: "pro", limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Faber III on demand, paying Pro only
-  "lucia-iii": { name: "Lucia IV · Max", plan: "max", limit: { context: 262144, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Lucia IV mirrors the gateway
+  "velox-ii-baked": { name: "Velox IV", plan: "free", reasoning: true, levels: [...LEVELS], input: ["text", "image"], limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Velox IV fleet, 131k, reads images
+  "faber-ii": { name: "Faber III · Pro", plan: "pro", reasoning: true, levels: [...LEVELS], limit: { context: 131072, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Faber III on demand, paying Pro only
+  "lucia-iii": { name: "Lucia IV · Max", plan: "max", reasoning: true, levels: [...LEVELS], limit: { context: 262144, output: HOSTED_OUTPUT_LIMIT } }, // Gen 3: Lucia IV mirrors the gateway
 }
 const LINEUP_TIMEOUT_MS = 1500 // first launch with no cache blocks at most this long
 const LINEUP_TTL_MS = 60 * 60 * 1000 // cache is served immediately; older than this = refresh in the background
@@ -652,7 +653,6 @@ export function freeModelID(lineup: HostedLineup) {
 const PLAN_LABEL: Record<string, string> = { free: "Free", pro: "Pro", max: "Max" }
 // 16 Nov (founder: "the thinking level should match what the user chooses, like Claude"): the levels the gateway
 // lists for a model become its variants; every other effort name stays switched off.
-const LEVELS = ["none", "low", "medium", "high"]
 function levelVariants(levels: string[]) {
   return { ...NO_EFFORT_VARIANTS, ...Object.fromEntries(levels.map((l) => [l, { reasoningEffort: l }])) }
 }

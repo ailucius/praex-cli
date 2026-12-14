@@ -25,6 +25,14 @@ export const Parameters = Schema.Struct({
   }),
 })
 
+export const PraexWebSearchParameters = Schema.Struct({
+  query: Schema.String.annotate({ description: "Web search query" }),
+})
+
+export function praexWebSearchDescription(year = new Date().getFullYear()) {
+  return `Search the web for up-to-date information and current events. Returns matching titles, URLs, and snippets. The current year is ${year}. Include the current year when searching for recent information.`
+}
+
 const WebSearchProviderSchema = Schema.Literals(["exa", "parallel", "praex"])
 export type WebSearchProvider = Schema.Schema.Type<typeof WebSearchProviderSchema>
 

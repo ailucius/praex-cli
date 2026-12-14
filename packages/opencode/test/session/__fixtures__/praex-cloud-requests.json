@@ -11,7 +11,7 @@
         },
         {
           "role": "system",
-          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <name>customize-praex</name>\n    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>\n    <location><built-in></location>\n  </skill>\n</available_skills>\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
+          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n## Available Skills\n- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
         },
         {
           "role": "user",
@@ -25,7 +25,6 @@
             "name": "bash",
             "description": "Executes a given bash command with optional timeout, ensuring proper handling and security measures.\nOS: <platform>, Shell: bash. Use `workdir` instead of `cd` to run in another directory. Temp dir (pre-approved): `<tmp>/praex`.\n\nRules:\n- Quote paths with spaces in double quotes.\n- Default timeout: 120000ms (override with `timeout`).\n- For long-running commands (servers, watchers, long builds), pass `background: true`; read the returned log file instead of sleeping.\n- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.\n- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).\n- Run independent commands as parallel tool calls; chain dependent commands with `&&` on one line (avoid newlines between commands).\n\nGit/GitHub:\n- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked; never use interactive `-i` flags (stdin is non-interactive).\n- Inspect `git status` and `git diff` before committing; never commit secrets; create a new commit if hooks reject one.\n- Use `gh` for GitHub operations and return PR URLs when created.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "command": {
@@ -33,10 +32,8 @@
                   "description": "The command to execute"
                 },
                 "timeout": {
-                  "minimum": -9007199254740991,
                   "exclusiveMinimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "Optional timeout in milliseconds"
                 },
                 "workdir": {
@@ -65,7 +62,6 @@
             "name": "cancel",
             "description": "Stop background work you started in this session:\n- a background subagent: its id is the one in the <task id=\"...\"> tag of the task call that started it\n- a background command: its pid, from the shell call that started it\n\nPass several ids at once. A stopped subagent sends no result and a stopped command sends no exit message: this call's result is the last word on them. Work started by another session cannot be stopped here.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "ids": {
@@ -88,7 +84,6 @@
             "name": "edit",
             "description": "Performs exact string replacements in files. \n\nUsage:\n- You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file. \n- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + colon + space (e.g., `1: `). Everything after that space is the actual file content to match. Never include any part of the line number prefix in the oldString or newString.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.\n- The edit will FAIL if `oldString` is not found in the file with an error \"oldString not found in content\".\n- The edit will FAIL if `oldString` is found multiple times in the file with an error \"Found multiple matches for oldString. Provide more surrounding lines in oldString to identify the correct match.\" Either provide a larger string with more surrounding context to make it unique or use `replaceAll` to change every instance of `oldString`. \n- Use `replaceAll` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -122,7 +117,6 @@
             "name": "glob",
             "description": "- Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\"\n- Returns matching file paths\n- Use this tool when you need to find files by name patterns\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n- You have the capability to call multiple tools in a single response. It is always better to speculatively perform multiple searches as a batch that are potentially useful.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -146,7 +140,6 @@
             "name": "grep",
             "description": "- Fast content search tool that works with any codebase size\n- Searches file contents using regular expressions\n- Supports full regex syntax (eg. \"log.*Error\", \"function\\s+\\w+\", etc.)\n- Filter files by pattern with the include parameter (eg. \"*.js\", \"*.{ts,tsx}\")\n- Returns file paths and line numbers with matching lines\n- Use this tool when you need to find files containing specific patterns\n- If you need to identify/count the number of matches within files, use the Bash tool with `rg` (ripgrep) directly. Do NOT use `grep`.\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -174,7 +167,6 @@
             "name": "memory",
             "description": "Your persistent memory across sessions — this is how you remember the user between conversations.\naction=\"remember\": save a durable fact explicitly stated by the user (a preference, an ongoing project or goal, a\ncorrection, or a useful reference). Only save facts the user actually told you or asked you to remember; never guess\nor overwrite an existing memory unless updating it with overwrite=true.\naction=\"recall\": read your memories (omit slug to list the index, or pass a slug for one memory).\naction=\"forget\": remove a memory by slug when it becomes wrong or the user asks you to forget it.\nNever store secrets, credentials, or one-off task details. One fact per remember call.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "action": {
@@ -215,7 +207,6 @@
             "name": "question",
             "description": "Use this tool when you need to ask the user questions during execution. This allows you to:\n1. Gather user preferences or requirements\n2. Clarify ambiguous instructions\n3. Get decisions on implementation choices as you work\n4. Offer choices to the user about what direction to take.\n\nUsage notes:\n- When `custom` is enabled (default), a \"Type your own answer\" option is added automatically; don't include \"Other\" or catch-all options\n- Answers are returned as arrays of labels; set `multiple: true` to allow selecting more than one\n- If you recommend a specific option, make that the first option in the list and add \"(Recommended)\" at the end of the label\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "questions": {
@@ -278,7 +269,6 @@
             "name": "read",
             "description": "Read a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use the grep tool to find specific content in large files or files with long lines.\n- If you are unsure of the correct file path, use the glob tool to look up filenames by glob pattern.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\". For directories, entries are returned one per line (without line numbers) with a trailing `/` for subdirectories.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can read image files and PDFs and return them as file attachments.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -288,13 +278,11 @@
                 "offset": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The line number to start reading from (1-indexed)"
                 },
                 "limit": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The maximum number of lines to read (defaults to 2000)"
                 }
               },
@@ -310,7 +298,6 @@
             "name": "skill",
             "description": "Load a specialized skill when the task at hand matches one of the skills listed in the system prompt.\n\nUse this tool to inject the skill's instructions and resources into current conversation. The output may contain detailed workflow guidance as well as references to scripts, files, etc in the same directory as the skill.\n\nThe skill name must match one of the skills listed in your system prompt.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "name": {
@@ -330,7 +317,6 @@
             "name": "task",
             "description": "Launch a subagent (`subagent_type` required) for complex multi-step research or parallel work.\n\nSkip Task when Read, Glob, or Grep on a few known files is faster.\n\nRules:\n- Launch independent subagents in parallel in one message; do not duplicate delegated work.\n- Subagent output is returned only to you; summarize key results for the user.\n- Each fresh call starts with empty context (pass `task_id` to resume); include exact goal, files, and verification commands.\n- State clearly whether the subagent should research only or edit code.\n\n\nBackground mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.\nAvailable agent types and the tools they have access to:\n- explore: Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. \"src/components/**/*.tsx\"), search code for keywords (eg. \"API endpoints\"), or answer questions about the codebase (eg. \"how do API endpoints work?\"). When calling this agent, specify the desired thoroughness level: \"quick\" for basic searches, \"medium\" for moderate exploration, or \"very thorough\" for comprehensive analysis across multiple locations and naming conventions.\n- general: General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "description": {
@@ -372,7 +358,6 @@
             "name": "todowrite",
             "description": "Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.\n\nStates: `pending`, `in_progress` (at most one at a time), `completed` (only after verified done), `cancelled`.\nUpdate status in real time and preserve exact user commands verbatim.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "todos": {
@@ -414,7 +399,6 @@
             "name": "webfetch",
             "description": "- Fetches content from a specified URL\n- Takes a URL and optional format as input\n- Fetches the URL content, converts to requested format (markdown by default)\n- Returns the content in the specified format\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: if another tool is present that offers better web fetching capabilities, is more targeted to the task, or has fewer restrictions, prefer using that tool instead of this one.\n  - The URL must be a fully-formed valid URL\n  - HTTP URLs will be automatically upgraded to HTTPS\n  - Format options: \"markdown\" (default), \"text\", or \"html\"\n  - This tool is read-only and does not modify any files\n  - Results may be summarized if the content is very large\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "url": {
@@ -446,39 +430,13 @@
           "type": "function",
           "function": {
             "name": "websearch",
-            "description": "- Search the web using the session's web search provider - performs real-time web searches and can scrape content from specific URLs\n- Provides up-to-date information for current events and recent data\n- Supports configurable result counts and returns the content from the most relevant websites\n- Use this tool for accessing information beyond knowledge cutoff\n- Searches are performed automatically within a single API call\n\nUsage notes:\n  - Supports live crawling modes when available: 'fallback' (backup if cached unavailable) or 'preferred' (prioritize live crawling)\n  - Search types when available: 'auto' (balanced), 'fast' (quick results), 'deep' (comprehensive search)\n  - Configurable context length for optimal LLM integration\n  - Domain filtering and advanced search options available\n\nThe current year is <year>. You MUST use this year when searching for recent information or current events\n- Example: If the current year is 2026 and the user asks for \"latest AI news\", search for \"AI news 2026\", NOT \"AI news 2025\"\n",
+            "description": "Search the web for up-to-date information and current events. Returns matching titles, URLs, and snippets. The current year is <year>. Include the current year when searching for recent information.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "query": {
                   "type": "string",
-                  "description": "Websearch query"
-                },
-                "numResults": {
-                  "type": "number",
-                  "description": "Number of search results to return (default: 8)"
-                },
-                "livecrawl": {
-                  "type": "string",
-                  "enum": [
-                    "fallback",
-                    "preferred"
-                  ],
-                  "description": "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "auto",
-                    "fast",
-                    "deep"
-                  ],
-                  "description": "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"
-                },
-                "contextMaxCharacters": {
-                  "type": "number",
-                  "description": "Maximum characters for context string optimized for LLMs (default: 10000)"
+                  "description": "Web search query"
                 }
               },
               "required": [
@@ -493,7 +451,6 @@
             "name": "write",
             "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "content": {
@@ -529,7 +486,7 @@
         },
         {
           "role": "system",
-          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <name>customize-praex</name>\n    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>\n    <location><built-in></location>\n  </skill>\n</available_skills>\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
+          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n## Available Skills\n- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
         },
         {
           "role": "user",
@@ -562,7 +519,6 @@
             "name": "bash",
             "description": "Executes a given bash command with optional timeout, ensuring proper handling and security measures.\nOS: <platform>, Shell: bash. Use `workdir` instead of `cd` to run in another directory. Temp dir (pre-approved): `<tmp>/praex`.\n\nRules:\n- Quote paths with spaces in double quotes.\n- Default timeout: 120000ms (override with `timeout`).\n- For long-running commands (servers, watchers, long builds), pass `background: true`; read the returned log file instead of sleeping.\n- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.\n- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).\n- Run independent commands as parallel tool calls; chain dependent commands with `&&` on one line (avoid newlines between commands).\n\nGit/GitHub:\n- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked; never use interactive `-i` flags (stdin is non-interactive).\n- Inspect `git status` and `git diff` before committing; never commit secrets; create a new commit if hooks reject one.\n- Use `gh` for GitHub operations and return PR URLs when created.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "command": {
@@ -570,10 +526,8 @@
                   "description": "The command to execute"
                 },
                 "timeout": {
-                  "minimum": -9007199254740991,
                   "exclusiveMinimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "Optional timeout in milliseconds"
                 },
                 "workdir": {
@@ -602,7 +556,6 @@
             "name": "cancel",
             "description": "Stop background work you started in this session:\n- a background subagent: its id is the one in the <task id=\"...\"> tag of the task call that started it\n- a background command: its pid, from the shell call that started it\n\nPass several ids at once. A stopped subagent sends no result and a stopped command sends no exit message: this call's result is the last word on them. Work started by another session cannot be stopped here.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "ids": {
@@ -625,7 +578,6 @@
             "name": "edit",
             "description": "Performs exact string replacements in files. \n\nUsage:\n- You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file. \n- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + colon + space (e.g., `1: `). Everything after that space is the actual file content to match. Never include any part of the line number prefix in the oldString or newString.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.\n- The edit will FAIL if `oldString` is not found in the file with an error \"oldString not found in content\".\n- The edit will FAIL if `oldString` is found multiple times in the file with an error \"Found multiple matches for oldString. Provide more surrounding lines in oldString to identify the correct match.\" Either provide a larger string with more surrounding context to make it unique or use `replaceAll` to change every instance of `oldString`. \n- Use `replaceAll` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -659,7 +611,6 @@
             "name": "glob",
             "description": "- Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\"\n- Returns matching file paths\n- Use this tool when you need to find files by name patterns\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n- You have the capability to call multiple tools in a single response. It is always better to speculatively perform multiple searches as a batch that are potentially useful.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -683,7 +634,6 @@
             "name": "grep",
             "description": "- Fast content search tool that works with any codebase size\n- Searches file contents using regular expressions\n- Supports full regex syntax (eg. \"log.*Error\", \"function\\s+\\w+\", etc.)\n- Filter files by pattern with the include parameter (eg. \"*.js\", \"*.{ts,tsx}\")\n- Returns file paths and line numbers with matching lines\n- Use this tool when you need to find files containing specific patterns\n- If you need to identify/count the number of matches within files, use the Bash tool with `rg` (ripgrep) directly. Do NOT use `grep`.\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -711,7 +661,6 @@
             "name": "memory",
             "description": "Your persistent memory across sessions — this is how you remember the user between conversations.\naction=\"remember\": save a durable fact explicitly stated by the user (a preference, an ongoing project or goal, a\ncorrection, or a useful reference). Only save facts the user actually told you or asked you to remember; never guess\nor overwrite an existing memory unless updating it with overwrite=true.\naction=\"recall\": read your memories (omit slug to list the index, or pass a slug for one memory).\naction=\"forget\": remove a memory by slug when it becomes wrong or the user asks you to forget it.\nNever store secrets, credentials, or one-off task details. One fact per remember call.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "action": {
@@ -752,7 +701,6 @@
             "name": "question",
             "description": "Use this tool when you need to ask the user questions during execution. This allows you to:\n1. Gather user preferences or requirements\n2. Clarify ambiguous instructions\n3. Get decisions on implementation choices as you work\n4. Offer choices to the user about what direction to take.\n\nUsage notes:\n- When `custom` is enabled (default), a \"Type your own answer\" option is added automatically; don't include \"Other\" or catch-all options\n- Answers are returned as arrays of labels; set `multiple: true` to allow selecting more than one\n- If you recommend a specific option, make that the first option in the list and add \"(Recommended)\" at the end of the label\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "questions": {
@@ -815,7 +763,6 @@
             "name": "read",
             "description": "Read a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use the grep tool to find specific content in large files or files with long lines.\n- If you are unsure of the correct file path, use the glob tool to look up filenames by glob pattern.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\". For directories, entries are returned one per line (without line numbers) with a trailing `/` for subdirectories.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can read image files and PDFs and return them as file attachments.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -825,13 +772,11 @@
                 "offset": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The line number to start reading from (1-indexed)"
                 },
                 "limit": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The maximum number of lines to read (defaults to 2000)"
                 }
               },
@@ -847,7 +792,6 @@
             "name": "skill",
             "description": "Load a specialized skill when the task at hand matches one of the skills listed in the system prompt.\n\nUse this tool to inject the skill's instructions and resources into current conversation. The output may contain detailed workflow guidance as well as references to scripts, files, etc in the same directory as the skill.\n\nThe skill name must match one of the skills listed in your system prompt.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "name": {
@@ -867,7 +811,6 @@
             "name": "task",
             "description": "Launch a subagent (`subagent_type` required) for complex multi-step research or parallel work.\n\nSkip Task when Read, Glob, or Grep on a few known files is faster.\n\nRules:\n- Launch independent subagents in parallel in one message; do not duplicate delegated work.\n- Subagent output is returned only to you; summarize key results for the user.\n- Each fresh call starts with empty context (pass `task_id` to resume); include exact goal, files, and verification commands.\n- State clearly whether the subagent should research only or edit code.\n\n\nBackground mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.\nAvailable agent types and the tools they have access to:\n- explore: Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. \"src/components/**/*.tsx\"), search code for keywords (eg. \"API endpoints\"), or answer questions about the codebase (eg. \"how do API endpoints work?\"). When calling this agent, specify the desired thoroughness level: \"quick\" for basic searches, \"medium\" for moderate exploration, or \"very thorough\" for comprehensive analysis across multiple locations and naming conventions.\n- general: General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "description": {
@@ -909,7 +852,6 @@
             "name": "todowrite",
             "description": "Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.\n\nStates: `pending`, `in_progress` (at most one at a time), `completed` (only after verified done), `cancelled`.\nUpdate status in real time and preserve exact user commands verbatim.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "todos": {
@@ -951,7 +893,6 @@
             "name": "webfetch",
             "description": "- Fetches content from a specified URL\n- Takes a URL and optional format as input\n- Fetches the URL content, converts to requested format (markdown by default)\n- Returns the content in the specified format\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: if another tool is present that offers better web fetching capabilities, is more targeted to the task, or has fewer restrictions, prefer using that tool instead of this one.\n  - The URL must be a fully-formed valid URL\n  - HTTP URLs will be automatically upgraded to HTTPS\n  - Format options: \"markdown\" (default), \"text\", or \"html\"\n  - This tool is read-only and does not modify any files\n  - Results may be summarized if the content is very large\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "url": {
@@ -983,39 +924,13 @@
           "type": "function",
           "function": {
             "name": "websearch",
-            "description": "- Search the web using the session's web search provider - performs real-time web searches and can scrape content from specific URLs\n- Provides up-to-date information for current events and recent data\n- Supports configurable result counts and returns the content from the most relevant websites\n- Use this tool for accessing information beyond knowledge cutoff\n- Searches are performed automatically within a single API call\n\nUsage notes:\n  - Supports live crawling modes when available: 'fallback' (backup if cached unavailable) or 'preferred' (prioritize live crawling)\n  - Search types when available: 'auto' (balanced), 'fast' (quick results), 'deep' (comprehensive search)\n  - Configurable context length for optimal LLM integration\n  - Domain filtering and advanced search options available\n\nThe current year is <year>. You MUST use this year when searching for recent information or current events\n- Example: If the current year is 2026 and the user asks for \"latest AI news\", search for \"AI news 2026\", NOT \"AI news 2025\"\n",
+            "description": "Search the web for up-to-date information and current events. Returns matching titles, URLs, and snippets. The current year is <year>. Include the current year when searching for recent information.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "query": {
                   "type": "string",
-                  "description": "Websearch query"
-                },
-                "numResults": {
-                  "type": "number",
-                  "description": "Number of search results to return (default: 8)"
-                },
-                "livecrawl": {
-                  "type": "string",
-                  "enum": [
-                    "fallback",
-                    "preferred"
-                  ],
-                  "description": "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "auto",
-                    "fast",
-                    "deep"
-                  ],
-                  "description": "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"
-                },
-                "contextMaxCharacters": {
-                  "type": "number",
-                  "description": "Maximum characters for context string optimized for LLMs (default: 10000)"
+                  "description": "Web search query"
                 }
               },
               "required": [
@@ -1030,7 +945,6 @@
             "name": "write",
             "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "content": {
@@ -1066,7 +980,7 @@
         },
         {
           "role": "system",
-          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <name>customize-praex</name>\n    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>\n    <location><built-in></location>\n  </skill>\n</available_skills>\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
+          "content": "Instructions from: <project>/AGENTS.md\nKeep answers short.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n## Available Skills\n- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.\nYou are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: <project>\n  Workspace root folder: <project>\n  Is directory a git repo: yes\n  Platform: <platform>\n  Today's date: <date>\n</env>"
         },
         {
           "role": "user",
@@ -1107,7 +1021,6 @@
             "name": "bash",
             "description": "Executes a given bash command with optional timeout, ensuring proper handling and security measures.\nOS: <platform>, Shell: bash. Use `workdir` instead of `cd` to run in another directory. Temp dir (pre-approved): `<tmp>/praex`.\n\nRules:\n- Quote paths with spaces in double quotes.\n- Default timeout: 120000ms (override with `timeout`).\n- For long-running commands (servers, watchers, long builds), pass `background: true`; read the returned log file instead of sleeping.\n- Output over 2000 lines or 51200 bytes is truncated and saved to a file you can inspect with Read or Grep.\n- Prefer dedicated tools over shell equivalents: Glob (find/ls), Grep (grep/rg), Read (cat/head/tail), Edit (sed/awk), Write (echo/heredoc).\n- Run independent commands as parallel tool calls; chain dependent commands with `&&` on one line (avoid newlines between commands).\n\nGit/GitHub:\n- Only commit, amend, push, force-push, skip hooks, edit git config, or open PRs when explicitly asked; never use interactive `-i` flags (stdin is non-interactive).\n- Inspect `git status` and `git diff` before committing; never commit secrets; create a new commit if hooks reject one.\n- Use `gh` for GitHub operations and return PR URLs when created.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "command": {
@@ -1115,10 +1028,8 @@
                   "description": "The command to execute"
                 },
                 "timeout": {
-                  "minimum": -9007199254740991,
                   "exclusiveMinimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "Optional timeout in milliseconds"
                 },
                 "workdir": {
@@ -1147,7 +1058,6 @@
             "name": "cancel",
             "description": "Stop background work you started in this session:\n- a background subagent: its id is the one in the <task id=\"...\"> tag of the task call that started it\n- a background command: its pid, from the shell call that started it\n\nPass several ids at once. A stopped subagent sends no result and a stopped command sends no exit message: this call's result is the last word on them. Work started by another session cannot be stopped here.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "ids": {
@@ -1170,7 +1080,6 @@
             "name": "edit",
             "description": "Performs exact string replacements in files. \n\nUsage:\n- You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file. \n- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + colon + space (e.g., `1: `). Everything after that space is the actual file content to match. Never include any part of the line number prefix in the oldString or newString.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.\n- The edit will FAIL if `oldString` is not found in the file with an error \"oldString not found in content\".\n- The edit will FAIL if `oldString` is found multiple times in the file with an error \"Found multiple matches for oldString. Provide more surrounding lines in oldString to identify the correct match.\" Either provide a larger string with more surrounding context to make it unique or use `replaceAll` to change every instance of `oldString`. \n- Use `replaceAll` for replacing and renaming strings across the file. This parameter is useful if you want to rename a variable for instance.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -1204,7 +1113,6 @@
             "name": "glob",
             "description": "- Fast file pattern matching tool that works with any codebase size\n- Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\"\n- Returns matching file paths\n- Use this tool when you need to find files by name patterns\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n- You have the capability to call multiple tools in a single response. It is always better to speculatively perform multiple searches as a batch that are potentially useful.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -1228,7 +1136,6 @@
             "name": "grep",
             "description": "- Fast content search tool that works with any codebase size\n- Searches file contents using regular expressions\n- Supports full regex syntax (eg. \"log.*Error\", \"function\\s+\\w+\", etc.)\n- Filter files by pattern with the include parameter (eg. \"*.js\", \"*.{ts,tsx}\")\n- Returns file paths and line numbers with matching lines\n- Use this tool when you need to find files containing specific patterns\n- If you need to identify/count the number of matches within files, use the Bash tool with `rg` (ripgrep) directly. Do NOT use `grep`.\n- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "pattern": {
@@ -1256,7 +1163,6 @@
             "name": "memory",
             "description": "Your persistent memory across sessions — this is how you remember the user between conversations.\naction=\"remember\": save a durable fact explicitly stated by the user (a preference, an ongoing project or goal, a\ncorrection, or a useful reference). Only save facts the user actually told you or asked you to remember; never guess\nor overwrite an existing memory unless updating it with overwrite=true.\naction=\"recall\": read your memories (omit slug to list the index, or pass a slug for one memory).\naction=\"forget\": remove a memory by slug when it becomes wrong or the user asks you to forget it.\nNever store secrets, credentials, or one-off task details. One fact per remember call.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "action": {
@@ -1297,7 +1203,6 @@
             "name": "question",
             "description": "Use this tool when you need to ask the user questions during execution. This allows you to:\n1. Gather user preferences or requirements\n2. Clarify ambiguous instructions\n3. Get decisions on implementation choices as you work\n4. Offer choices to the user about what direction to take.\n\nUsage notes:\n- When `custom` is enabled (default), a \"Type your own answer\" option is added automatically; don't include \"Other\" or catch-all options\n- Answers are returned as arrays of labels; set `multiple: true` to allow selecting more than one\n- If you recommend a specific option, make that the first option in the list and add \"(Recommended)\" at the end of the label\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "questions": {
@@ -1360,7 +1265,6 @@
             "name": "read",
             "description": "Read a file or directory from the local filesystem. If the path does not exist, an error is returned.\n\nUsage:\n- The filePath parameter should be an absolute path.\n- By default, this tool returns up to 2000 lines from the start of the file.\n- The offset parameter is the line number to start from (1-indexed).\n- To read later sections, call this tool again with a larger offset.\n- Use the grep tool to find specific content in large files or files with long lines.\n- If you are unsure of the correct file path, use the glob tool to look up filenames by glob pattern.\n- Contents are returned with each line prefixed by its line number as `<line>: <content>`. For example, if a file has contents \"foo\\n\", you will receive \"1: foo\\n\". For directories, entries are returned one per line (without line numbers) with a trailing `/` for subdirectories.\n- Any line longer than 2000 characters is truncated.\n- Call this tool in parallel when you know there are multiple files you want to read.\n- Avoid tiny repeated slices (30 line chunks). If you need more context, read a larger window.\n- This tool can read image files and PDFs and return them as file attachments.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "filePath": {
@@ -1370,13 +1274,11 @@
                 "offset": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The line number to start reading from (1-indexed)"
                 },
                 "limit": {
                   "minimum": 0,
                   "type": "integer",
-                  "maximum": 9007199254740991,
                   "description": "The maximum number of lines to read (defaults to 2000)"
                 }
               },
@@ -1392,7 +1294,6 @@
             "name": "skill",
             "description": "Load a specialized skill when the task at hand matches one of the skills listed in the system prompt.\n\nUse this tool to inject the skill's instructions and resources into current conversation. The output may contain detailed workflow guidance as well as references to scripts, files, etc in the same directory as the skill.\n\nThe skill name must match one of the skills listed in your system prompt.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "name": {
@@ -1412,7 +1313,6 @@
             "name": "task",
             "description": "Launch a subagent (`subagent_type` required) for complex multi-step research or parallel work.\n\nSkip Task when Read, Glob, or Grep on a few known files is faster.\n\nRules:\n- Launch independent subagents in parallel in one message; do not duplicate delegated work.\n- Subagent output is returned only to you; summarize key results for the user.\n- Each fresh call starts with empty context (pass `task_id` to resume); include exact goal, files, and verification commands.\n- State clearly whether the subagent should research only or edit code.\n\n\nBackground mode: background=true launches the subagent asynchronously and returns immediately. Foreground is the default; use it when you need the result before continuing. Use background only for independent work that can run while you continue elsewhere. You will be notified automatically when it finishes.\nAvailable agent types and the tools they have access to:\n- explore: Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. \"src/components/**/*.tsx\"), search code for keywords (eg. \"API endpoints\"), or answer questions about the codebase (eg. \"how do API endpoints work?\"). When calling this agent, specify the desired thoroughness level: \"quick\" for basic searches, \"medium\" for moderate exploration, or \"very thorough\" for comprehensive analysis across multiple locations and naming conventions.\n- general: General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "description": {
@@ -1454,7 +1354,6 @@
             "name": "todowrite",
             "description": "Track a structured todo list for non-trivial tasks (3+ distinct steps). Skip for simple one-step tasks or pure Q&A.\n\nStates: `pending`, `in_progress` (at most one at a time), `completed` (only after verified done), `cancelled`.\nUpdate status in real time and preserve exact user commands verbatim.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "todos": {
@@ -1496,7 +1395,6 @@
             "name": "webfetch",
             "description": "- Fetches content from a specified URL\n- Takes a URL and optional format as input\n- Fetches the URL content, converts to requested format (markdown by default)\n- Returns the content in the specified format\n- Use this tool when you need to retrieve and analyze web content\n\nUsage notes:\n  - IMPORTANT: if another tool is present that offers better web fetching capabilities, is more targeted to the task, or has fewer restrictions, prefer using that tool instead of this one.\n  - The URL must be a fully-formed valid URL\n  - HTTP URLs will be automatically upgraded to HTTPS\n  - Format options: \"markdown\" (default), \"text\", or \"html\"\n  - This tool is read-only and does not modify any files\n  - Results may be summarized if the content is very large\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "url": {
@@ -1528,39 +1426,13 @@
           "type": "function",
           "function": {
             "name": "websearch",
-            "description": "- Search the web using the session's web search provider - performs real-time web searches and can scrape content from specific URLs\n- Provides up-to-date information for current events and recent data\n- Supports configurable result counts and returns the content from the most relevant websites\n- Use this tool for accessing information beyond knowledge cutoff\n- Searches are performed automatically within a single API call\n\nUsage notes:\n  - Supports live crawling modes when available: 'fallback' (backup if cached unavailable) or 'preferred' (prioritize live crawling)\n  - Search types when available: 'auto' (balanced), 'fast' (quick results), 'deep' (comprehensive search)\n  - Configurable context length for optimal LLM integration\n  - Domain filtering and advanced search options available\n\nThe current year is <year>. You MUST use this year when searching for recent information or current events\n- Example: If the current year is 2026 and the user asks for \"latest AI news\", search for \"AI news 2026\", NOT \"AI news 2025\"\n",
+            "description": "Search the web for up-to-date information and current events. Returns matching titles, URLs, and snippets. The current year is <year>. Include the current year when searching for recent information.",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "query": {
                   "type": "string",
-                  "description": "Websearch query"
-                },
-                "numResults": {
-                  "type": "number",
-                  "description": "Number of search results to return (default: 8)"
-                },
-                "livecrawl": {
-                  "type": "string",
-                  "enum": [
-                    "fallback",
-                    "preferred"
-                  ],
-                  "description": "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')"
-                },
-                "type": {
-                  "type": "string",
-                  "enum": [
-                    "auto",
-                    "fast",
-                    "deep"
-                  ],
-                  "description": "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"
-                },
-                "contextMaxCharacters": {
-                  "type": "number",
-                  "description": "Maximum characters for context string optimized for LLMs (default: 10000)"
+                  "description": "Web search query"
                 }
               },
               "required": [
@@ -1575,7 +1447,6 @@
             "name": "write",
             "description": "Writes a file to the local filesystem.\n\nUsage:\n- This tool will overwrite the existing file if there is one at the provided path.\n- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.\n- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.\n- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.\n- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked.\n",
             "parameters": {
-              "$schema": "https://json-schema.org/draft/2020-12/schema",
               "type": "object",
               "properties": {
                 "content": {

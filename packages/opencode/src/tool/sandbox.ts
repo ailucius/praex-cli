@@ -311,6 +311,7 @@ export function buildMacOSSandboxProfile(input: {
 }
 
 export function wrapCommand(input: WrapCommandInput): WrappedCommand {
+  assertSafeSandboxPaths(input.workspace, input.cwd)
   const platform = input.platform ?? process.platform
   const detection = detectSandbox({ platform, which: input.which })
 

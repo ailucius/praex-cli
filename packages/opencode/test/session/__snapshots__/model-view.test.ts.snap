@@ -80,13 +80,8 @@ Keep answers short.
 
 Skills provide specialized instructions and workflows for specific tasks.
 Use the skill tool to load a skill when a task matches its description.
-<available_skills>
-  <skill>
-    <name>customize-praex</name>
-    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>
-    <location><built-in></location>
-  </skill>
-</available_skills>
+## Available Skills
+- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.
 You are powered by the model named faber-test. The exact model ID is test/faber-test
 Here is some useful information about the environment you are running in:
 <env>
@@ -106,7 +101,6 @@ exports[`model view: faber-test (praex prompt) snapshot: tool list, in the order
     "name": "bash",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "command": {
@@ -114,10 +108,8 @@ exports[`model view: faber-test (praex prompt) snapshot: tool list, in the order
           "description": "The command to execute"
         },
         "timeout": {
-          "minimum": -9007199254740991,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "Optional timeout in milliseconds"
         },
         "workdir": {
@@ -164,7 +156,6 @@ Git/GitHub:
     "name": "cancel",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "ids": {
@@ -195,7 +186,6 @@ Pass several ids at once. A stopped subagent sends no result and a stopped comma
     "name": "edit",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -242,7 +232,6 @@ Usage:
     "name": "glob",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -275,7 +264,6 @@ Usage:
     "name": "grep",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -314,7 +302,6 @@ Usage:
     "name": "memory",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "action": {
@@ -364,7 +351,6 @@ Never store secrets, credentials, or one-off task details. One fact per remember
     "name": "question",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "questions": {
@@ -440,7 +426,6 @@ Usage notes:
     "name": "read",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -450,13 +435,11 @@ Usage notes:
         "offset": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The line number to start reading from (1-indexed)"
         },
         "limit": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The maximum number of lines to read (defaults to 2000)"
         }
       },
@@ -489,7 +472,6 @@ Usage:
     "name": "skill",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "name": {
@@ -517,7 +499,6 @@ The skill name must match one of the skills listed in your system prompt.
     "name": "task",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "description": {
@@ -576,7 +557,6 @@ Available agent types and the tools they have access to:
     "name": "todowrite",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "todos": {
@@ -625,7 +605,6 @@ Update status in real time and preserve exact user commands verbatim.
     "name": "webfetch",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "url": {
@@ -675,7 +654,6 @@ Usage notes:
     "name": "write",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "content": {
@@ -884,13 +862,8 @@ Keep answers short.
 
 Skills provide specialized instructions and workflows for specific tasks.
 Use the skill tool to load a skill when a task matches its description.
-<available_skills>
-  <skill>
-    <name>customize-praex</name>
-    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>
-    <location><built-in></location>
-  </skill>
-</available_skills>
+## Available Skills
+- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.
 You are powered by the model named test-model. The exact model ID is test/test-model
 Here is some useful information about the environment you are running in:
 <env>
@@ -910,7 +883,6 @@ exports[`model view: test-model (default prompt) snapshot: tool list, in the ord
     "name": "bash",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "command": {
@@ -918,10 +890,8 @@ exports[`model view: test-model (default prompt) snapshot: tool list, in the ord
           "description": "The command to execute"
         },
         "timeout": {
-          "minimum": -9007199254740991,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "Optional timeout in milliseconds"
         },
         "workdir": {
@@ -968,7 +938,6 @@ Git/GitHub:
     "name": "cancel",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "ids": {
@@ -999,7 +968,6 @@ Pass several ids at once. A stopped subagent sends no result and a stopped comma
     "name": "edit",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -1046,7 +1014,6 @@ Usage:
     "name": "glob",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -1079,7 +1046,6 @@ Usage:
     "name": "grep",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -1118,7 +1084,6 @@ Usage:
     "name": "memory",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "action": {
@@ -1168,7 +1133,6 @@ Never store secrets, credentials, or one-off task details. One fact per remember
     "name": "question",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "questions": {
@@ -1244,7 +1208,6 @@ Usage notes:
     "name": "read",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -1254,13 +1217,11 @@ Usage notes:
         "offset": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The line number to start reading from (1-indexed)"
         },
         "limit": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The maximum number of lines to read (defaults to 2000)"
         }
       },
@@ -1293,7 +1254,6 @@ Usage:
     "name": "skill",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "name": {
@@ -1321,7 +1281,6 @@ The skill name must match one of the skills listed in your system prompt.
     "name": "task",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "description": {
@@ -1380,7 +1339,6 @@ Available agent types and the tools they have access to:
     "name": "todowrite",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "todos": {
@@ -1429,7 +1387,6 @@ Update status in real time and preserve exact user commands verbatim.
     "name": "webfetch",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "url": {
@@ -1479,7 +1436,6 @@ Usage notes:
     "name": "write",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "content": {
@@ -1664,13 +1620,8 @@ Keep answers short.
 
 Skills provide specialized instructions and workflows for specific tasks.
 Use the skill tool to load a skill when a task matches its description.
-<available_skills>
-  <skill>
-    <name>customize-praex</name>
-    <description>Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.</description>
-    <location><built-in></location>
-  </skill>
-</available_skills>
+## Available Skills
+- **customize-praex**: Use ONLY when the user is editing or creating praex's own configuration: praex.json, praex.jsonc, opencode.json(c), files under .praex/ or .opencode/, or files under ~/.config/praex/. Also use when creating or fixing praex agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring praex itself.
 You are powered by the model named velox-ii-baked. The exact model ID is praex-cloud/velox-ii-baked
 Here is some useful information about the environment you are running in:
 <env>
@@ -1690,7 +1641,6 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
     "name": "bash",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "command": {
@@ -1698,10 +1648,8 @@ exports[`model view: praex-cloud/velox-ii-baked (praex prompt, hosted provider) 
           "description": "The command to execute"
         },
         "timeout": {
-          "minimum": -9007199254740991,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "Optional timeout in milliseconds"
         },
         "workdir": {
@@ -1748,7 +1696,6 @@ Git/GitHub:
     "name": "cancel",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "ids": {
@@ -1779,7 +1726,6 @@ Pass several ids at once. A stopped subagent sends no result and a stopped comma
     "name": "edit",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -1826,7 +1772,6 @@ Usage:
     "name": "glob",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -1859,7 +1804,6 @@ Usage:
     "name": "grep",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "pattern": {
@@ -1898,7 +1842,6 @@ Usage:
     "name": "memory",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "action": {
@@ -1948,7 +1891,6 @@ Never store secrets, credentials, or one-off task details. One fact per remember
     "name": "question",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "questions": {
@@ -2024,7 +1966,6 @@ Usage notes:
     "name": "read",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "filePath": {
@@ -2034,13 +1975,11 @@ Usage notes:
         "offset": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The line number to start reading from (1-indexed)"
         },
         "limit": {
           "minimum": 0,
           "type": "integer",
-          "maximum": 9007199254740991,
           "description": "The maximum number of lines to read (defaults to 2000)"
         }
       },
@@ -2073,7 +2012,6 @@ Usage:
     "name": "skill",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "name": {
@@ -2101,7 +2039,6 @@ The skill name must match one of the skills listed in your system prompt.
     "name": "task",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "description": {
@@ -2160,7 +2097,6 @@ Available agent types and the tools they have access to:
     "name": "todowrite",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "todos": {
@@ -2209,7 +2145,6 @@ Update status in real time and preserve exact user commands verbatim.
     "name": "webfetch",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "url": {
@@ -2259,37 +2194,11 @@ Usage notes:
     "name": "websearch",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Websearch query"
-        },
-        "numResults": {
-          "type": "number",
-          "description": "Number of search results to return (default: 8)"
-        },
-        "livecrawl": {
-          "type": "string",
-          "enum": [
-            "fallback",
-            "preferred"
-          ],
-          "description": "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')"
-        },
-        "type": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "fast",
-            "deep"
-          ],
-          "description": "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"
-        },
-        "contextMaxCharacters": {
-          "type": "number",
-          "description": "Maximum characters for context string optimized for LLMs (default: 10000)"
+          "description": "Web search query"
         }
       },
       "required": [
@@ -2299,21 +2208,7 @@ Usage notes:
   }
 }
 --- description ---
-- Search the web using the session's web search provider - performs real-time web searches and can scrape content from specific URLs
-- Provides up-to-date information for current events and recent data
-- Supports configurable result counts and returns the content from the most relevant websites
-- Use this tool for accessing information beyond knowledge cutoff
-- Searches are performed automatically within a single API call
-
-Usage notes:
-  - Supports live crawling modes when available: 'fallback' (backup if cached unavailable) or 'preferred' (prioritize live crawling)
-  - Search types when available: 'auto' (balanced), 'fast' (quick results), 'deep' (comprehensive search)
-  - Configurable context length for optimal LLM integration
-  - Domain filtering and advanced search options available
-
-The current year is <year>. You MUST use this year when searching for recent information or current events
-- Example: If the current year is 2026 and the user asks for "latest AI news", search for "AI news 2026", NOT "AI news 2025"
-
+Search the web for up-to-date information and current events. Returns matching titles, URLs, and snippets. The current year is <year>. Include the current year when searching for recent information.
 === tool 14 of 14: write ===
 {
   "type": "function",
@@ -2321,7 +2216,6 @@ The current year is <year>. You MUST use this year when searching for recent inf
     "name": "write",
     "description": "<printed below>",
     "parameters": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
         "content": {

@@ -2,7 +2,7 @@ import { jsonSchema, tool as aiTool, type Tool as AITool } from "ai"
 import { Wildcard } from "@opencode-ai/core/util/wildcard"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 
-export const DEFAULT_LAZY_MCP_THRESHOLD = 12
+export const DEFAULT_LAZY_MCP_THRESHOLD = 4
 export const MCP_LOAD_TOOL_ID = "mcp_load"
 export const MAX_QUERY_ACTIVATIONS = 8
 export const MAX_ACTIVATED_SESSIONS = 500

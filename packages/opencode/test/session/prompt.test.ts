@@ -3558,7 +3558,7 @@ it.instance(
         `Instructions from: ${shared.rules}`,
         `Instructions from: ${path.join(directory, "AGENTS.md")}`,
         "<memory-index>",
-        "<available_skills>",
+        "## Available Skills",
       ]
       const placed = parts.map((part) => {
         const at = system.indexOf(part)
@@ -3594,7 +3594,7 @@ it.instance(
       // the shared start holds the instructions, memory and skills, not only the per-model prompt
       expect(first).toContain(`Instructions from: ${shared.rules}`)
       expect(first).toContain("<memory-index>")
-      expect(first).toContain("<available_skills>")
+      expect(first).toContain("## Available Skills")
     }),
   30_000,
 )

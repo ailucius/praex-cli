@@ -626,4 +626,70 @@ describe("tool.registry", () => {
       expect(ids).toContain("cowsay")
     }),
   )
+
+  it.instance("uses lean query-only websearch schema on praex-cloud and full schema on non-praex providers", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const build = yield* (yield* Agent.Service).get("build")
+
+      const praexTools = yield* registry.tools({
+        providerID: ProviderV2.ID.make("praex-cloud"),
+        modelID: ModelV2.ID.make("velox-ii-baked"),
+        agent: build!,
+      })
+      const praexSearch = praexTools.find((tool) => tool.id === "websearch")
+      expect(praexSearch).toBeDefined()
+      const praexSchema = ToolJsonSchema.fromTool(praexSearch!)
+      expect(Object.keys((praexSchema.properties ?? {}) as Record<string, unknown>)).toEqual(["query"])
+      expect(praexSearch!.description).not.toContain("livecrawl")
+
+      const nonPraexTools = yield* registry.tools({
+        providerID: ProviderV2.ID.opencode,
+        modelID: ModelV2.ID.make("test"),
+        agent: build!,
+      })
+      const nonPraexSearch = nonPraexTools.find((tool) => tool.id === "websearch")
+      expect(nonPraexSearch).toBeDefined()
+      const nonPraexSchema = ToolJsonSchema.fromTool(nonPraexSearch!)
+      expect(Object.keys((nonPraexSchema.properties ?? {}) as Record<string, unknown>)).toContain("livecrawl")
+    }),
+  )
+
+  it.instance("omits question tool in headless mode and omits memory tool for subagents", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const agents = yield* Agent.Service
+      const build = yield* agents.get("build")
+      const general = yield* agents.get("general")
+
+      const prevHeadless = process.env.PRAEX_HEADLESS
+      try {
+        delete process.env.PRAEX_HEADLESS
+        const interactiveTools = yield* registry.tools({
+          providerID: ProviderV2.ID.make("praex-cloud"),
+          modelID: ModelV2.ID.make("velox-ii-baked"),
+          agent: build!,
+        })
+        expect(interactiveTools.some((t) => t.id === "memory")).toBe(true)
+
+        process.env.PRAEX_HEADLESS = "1"
+        const headlessTools = yield* registry.tools({
+          providerID: ProviderV2.ID.make("praex-cloud"),
+          modelID: ModelV2.ID.make("velox-ii-baked"),
+          agent: build!,
+        })
+        expect(headlessTools.some((t) => t.id === "question")).toBe(false)
+
+        const subagentTools = yield* registry.tools({
+          providerID: ProviderV2.ID.make("praex-cloud"),
+          modelID: ModelV2.ID.make("velox-ii-baked"),
+          agent: general!,
+        })
+        expect(subagentTools.some((t) => t.id === "memory")).toBe(false)
+      } finally {
+        if (prevHeadless === undefined) delete process.env.PRAEX_HEADLESS
+        else process.env.PRAEX_HEADLESS = prevHeadless
+      }
+    }),
+  )
 })

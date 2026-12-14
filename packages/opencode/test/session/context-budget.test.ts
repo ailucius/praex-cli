@@ -266,10 +266,11 @@ describe("session.context-budget", () => {
 })
 
 describe("mcp.lazy-loading", () => {
-  test("shouldLazyLoadMcpTools respects default threshold (12), boolean overrides, and numeric threshold", () => {
+  test("shouldLazyLoadMcpTools respects default threshold (4), boolean overrides, and numeric threshold", () => {
     expect(McpLazy.shouldLazyLoadMcpTools(0)).toBe(false)
-    expect(McpLazy.shouldLazyLoadMcpTools(12)).toBe(false)
-    expect(McpLazy.shouldLazyLoadMcpTools(13)).toBe(true)
+    expect(McpLazy.shouldLazyLoadMcpTools(4)).toBe(false)
+    expect(McpLazy.shouldLazyLoadMcpTools(5)).toBe(true)
+    expect(McpLazy.shouldLazyLoadMcpTools(12)).toBe(true)
     expect(McpLazy.shouldLazyLoadMcpTools(25, false)).toBe(false)
     expect(McpLazy.shouldLazyLoadMcpTools(3, true)).toBe(true)
     expect(McpLazy.shouldLazyLoadMcpTools(5, 5)).toBe(false)
@@ -321,13 +322,13 @@ describe("mcp.lazy-loading", () => {
     expect(recovered.has("sentry_action_02")).toBe(true)
   })
 
-  const eagerIt = testEffect(mcpLayer(() => makeRichMcpTools(12)))
-  eagerIt.instance("keeps <= 12 MCP tools eager without adding mcp_load", () =>
+  const eagerIt = testEffect(mcpLayer(() => makeRichMcpTools(4)))
+  eagerIt.instance("keeps <= 4 MCP tools eager without adding mcp_load", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service
       const build = yield* agents.get("build")
       const model = makePraexModel("velox-ii-baked", "Velox IV")
-      const sid = SessionID.make("ses_eager_12")
+      const sid = SessionID.make("ses_eager_4")
       McpLazy.clearActivatedMcpTools(sid)
 
       const resolved = yield* SessionTools.resolve({
@@ -342,13 +343,13 @@ describe("mcp.lazy-loading", () => {
 
       expect(resolved[McpLazy.MCP_LOAD_TOOL_ID]).toBeUndefined()
       expect(resolved["github_action_01"]).toBeDefined()
-      expect(resolved["sentry_action_12"]).toBeDefined()
+      expect(resolved["postgres_action_04"]).toBeDefined()
     }),
   )
 
   const calls: string[] = []
   const lazyIt = testEffect(mcpLayer(() => makeRichMcpTools(20, calls)))
-  lazyIt.instance("collapses > 12 MCP tools into compact mcp_load discovery and activates requested tools on demand", () =>
+  lazyIt.instance("collapses > 4 MCP tools into compact mcp_load discovery and activates requested tools on demand", () =>
     Effect.gen(function* () {
       calls.length = 0
       const agents = yield* Agent.Service
@@ -433,7 +434,7 @@ describe("mcp.lazy-loading", () => {
   )
 
   const disabledLazyIt = testEffect(mcpLayer(() => makeRichMcpTools(16), false))
-  disabledLazyIt.instance("experimental.lazy_mcp_tools: false keeps > 12 MCP tools eager", () =>
+  disabledLazyIt.instance("experimental.lazy_mcp_tools: false keeps > 4 MCP tools eager", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service
       const build = yield* agents.get("build")

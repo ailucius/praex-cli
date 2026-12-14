@@ -2,7 +2,6 @@
 
 exports[`tool parameters JSON Schema (wire shape) apply_patch 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "patchText": {
       "description": "The full patch text that describes all changes to be made",
@@ -18,7 +17,6 @@ exports[`tool parameters JSON Schema (wire shape) apply_patch 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) bash 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "background": {
       "description": "Run the command in the background and return at once. Use it for dev servers, watchers and long builds. Its output goes to a log file you can Read; you get a message when it exits on its own.",
@@ -35,8 +33,6 @@ exports[`tool parameters JSON Schema (wire shape) bash 1`] = `
     "timeout": {
       "description": "Optional timeout in milliseconds",
       "exclusiveMinimum": 0,
-      "maximum": 9007199254740991,
-      "minimum": -9007199254740991,
       "type": "integer",
     },
     "workdir": {
@@ -54,7 +50,6 @@ exports[`tool parameters JSON Schema (wire shape) bash 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) edit 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "filePath": {
       "description": "The absolute path to the file to modify",
@@ -84,7 +79,6 @@ exports[`tool parameters JSON Schema (wire shape) edit 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) glob 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "path": {
       "description": "The directory to search in. If not specified, the current working directory will be used. IMPORTANT: Omit this field to use the default directory. DO NOT enter "undefined" or "null" - simply omit it for the default behavior. Must be a valid directory path if provided.",
@@ -104,7 +98,6 @@ exports[`tool parameters JSON Schema (wire shape) glob 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) grep 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "include": {
       "description": "File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")",
@@ -128,7 +121,6 @@ exports[`tool parameters JSON Schema (wire shape) grep 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) invalid 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "error": {
       "type": "string",
@@ -147,11 +139,9 @@ exports[`tool parameters JSON Schema (wire shape) invalid 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) lsp 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "character": {
       "description": "The character offset (1-based, as shown in editors)",
-      "maximum": 9007199254740991,
       "minimum": 1,
       "type": "integer",
     },
@@ -161,7 +151,6 @@ exports[`tool parameters JSON Schema (wire shape) lsp 1`] = `
     },
     "line": {
       "description": "The line number (1-based, as shown in editors)",
-      "maximum": 9007199254740991,
       "minimum": 1,
       "type": "integer",
     },
@@ -197,7 +186,6 @@ exports[`tool parameters JSON Schema (wire shape) lsp 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) plan 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {},
   "type": "object",
 }
@@ -205,7 +193,6 @@ exports[`tool parameters JSON Schema (wire shape) plan 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) question 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "questions": {
       "description": "Questions to ask",
@@ -264,7 +251,6 @@ exports[`tool parameters JSON Schema (wire shape) question 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) read 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "filePath": {
       "description": "The absolute path to the file or directory to read",
@@ -272,13 +258,11 @@ exports[`tool parameters JSON Schema (wire shape) read 1`] = `
     },
     "limit": {
       "description": "The maximum number of lines to read (defaults to 2000)",
-      "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer",
     },
     "offset": {
       "description": "The line number to start reading from (1-indexed)",
-      "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer",
     },
@@ -292,7 +276,6 @@ exports[`tool parameters JSON Schema (wire shape) read 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) skill 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "name": {
       "description": "The name of the skill from available_skills",
@@ -308,7 +291,6 @@ exports[`tool parameters JSON Schema (wire shape) skill 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) task 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "background": {
       "description": "Run the agent in the background. You will be notified when it completes. DO NOT sleep, poll, or proactively check on its progress",
@@ -346,7 +328,6 @@ exports[`tool parameters JSON Schema (wire shape) task 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) todo 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "todos": {
       "description": "The updated todo list",
@@ -384,7 +365,6 @@ exports[`tool parameters JSON Schema (wire shape) todo 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) webfetch 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "format": {
       "default": "markdown",
@@ -414,7 +394,6 @@ exports[`tool parameters JSON Schema (wire shape) webfetch 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) websearch 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "contextMaxCharacters": {
       "description": "Maximum characters for context string optimized for LLMs (default: 10000)",
@@ -455,7 +434,6 @@ exports[`tool parameters JSON Schema (wire shape) websearch 1`] = `
 
 exports[`tool parameters JSON Schema (wire shape) write 1`] = `
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
     "content": {
       "description": "The content to write to the file",

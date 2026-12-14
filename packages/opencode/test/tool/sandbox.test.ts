@@ -193,6 +193,41 @@ describe("tool.sandbox", () => {
     ).toThrow("working directory '/'")
   })
 
+  test("refuses cwd === '/' and workspace === '/' even when bwrap or sandbox-exec is unavailable", () => {
+    expect(() =>
+      Sandbox.wrapCommand({
+        shell: "/bin/bash",
+        command: "id",
+        cwd: "/",
+        workspace: "/work/repo",
+        platform: "linux",
+        which: () => null,
+      }),
+    ).toThrow("working directory '/'")
+
+    expect(() =>
+      Sandbox.wrapCommand({
+        shell: "/bin/bash",
+        command: "id",
+        cwd: "/work/repo",
+        workspace: "/",
+        platform: "linux",
+        which: () => null,
+      }),
+    ).toThrow("mount '/' writable")
+
+    expect(() =>
+      Sandbox.wrapCommand({
+        shell: "/bin/zsh",
+        command: "id",
+        cwd: "/",
+        workspace: "/Users/dev/project",
+        platform: "darwin",
+        which: () => null,
+      }),
+    ).toThrow("working directory '/'")
+  })
+
   test("never auto-mounts arbitrary cwd outside workspace or tmpDirs writable", () => {
     const linux = Sandbox.wrapCommand({
       shell: "/bin/bash",
