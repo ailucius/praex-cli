@@ -84,10 +84,15 @@ async function loadWithEnv(channel: string, tag: string, overrides: Record<strin
   const keys = [
     "OPENCODE_CHANNEL",
     "AZURE_CLIENT_ID",
+    "AZURE_TENANT_ID",
+    "AZURE_CLIENT_SECRET",
     "AZURE_SIGNING_ENDPOINT",
     "AZURE_TRUSTED_SIGNING_ENDPOINT",
+    "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME",
+    "AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE",
     "CSC_LINK",
     "CSC_NAME",
+    "WIN_CSC_LINK",
     "APPLE_API_KEY",
     "APPLE_API_KEY_ID",
     "APPLE_API_ISSUER",
@@ -116,33 +121,79 @@ async function loadWithEnv(channel: string, tag: string, overrides: Record<strin
   }
 }
 
-test("enables Windows update signature verification when AZURE_CLIENT_ID, AZURE_SIGNING_ENDPOINT, or CSC_LINK is configured", async () => {
+const azureSigning = {
+  AZURE_TRUSTED_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+  AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: "account",
+  AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: "profile",
+}
+
+test("verifies Windows update signatures only when the Windows build is really signed", async () => {
   const unsigned = await loadWithEnv("prod", "winsign-off", {})
   expect(unsigned.win?.verifyUpdateCodeSignature).toBe(false)
+  expect(typeof unsigned.win?.signtoolOptions?.sign).toBe("function")
 
-  const azureClient = await loadWithEnv("prod", "winsign-azure-client", {
-    AZURE_CLIENT_ID: "azure-client-id",
-  })
-  expect(azureClient.win?.verifyUpdateCodeSignature).toBe(true)
-  expect(typeof azureClient.win?.signtoolOptions?.sign).toBe("function")
+  const azure = await loadWithEnv("prod", "winsign-azure", azureSigning)
+  expect(azure.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(typeof azure.win?.signtoolOptions?.sign).toBe("function")
 
-  const azureEndpoint = await loadWithEnv("prod", "winsign-azure-endpoint", {
-    AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
-  })
-  expect(azureEndpoint.win?.verifyUpdateCodeSignature).toBe(true)
-  expect(typeof azureEndpoint.win?.signtoolOptions?.sign).toBe("function")
+  const winCert = await loadWithEnv("prod", "winsign-win-csc", { WIN_CSC_LINK: "base64-cert-payload" })
+  expect(winCert.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(winCert.win?.signtoolOptions).toBeUndefined()
 
-  const azureTrustedEndpoint = await loadWithEnv("prod", "winsign-azure-trusted-endpoint", {
-    AZURE_TRUSTED_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
-  })
-  expect(azureTrustedEndpoint.win?.verifyUpdateCodeSignature).toBe(true)
-  expect(typeof azureTrustedEndpoint.win?.signtoolOptions?.sign).toBe("function")
+  const both = await loadWithEnv("prod", "winsign-both", { ...azureSigning, WIN_CSC_LINK: "base64-cert-payload" })
+  expect(both.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(typeof both.win?.signtoolOptions?.sign).toBe("function")
+})
 
-  const cscLink = await loadWithEnv("prod", "winsign-csc", {
-    CSC_LINK: "base64-cert-payload",
+test("Azure sign-in secrets or a partial signing set leave the Windows build unsigned and unverified", async () => {
+  // script/sign-windows.ps1 skips signing unless endpoint, account and profile are all set.
+  const cases: Record<string, Record<string, string>> = {
+    "client-only": { AZURE_CLIENT_ID: "id", AZURE_TENANT_ID: "tenant", AZURE_CLIENT_SECRET: "secret" },
+    "endpoint-only": { AZURE_TRUSTED_SIGNING_ENDPOINT: azureSigning.AZURE_TRUSTED_SIGNING_ENDPOINT },
+    "no-profile": {
+      AZURE_TRUSTED_SIGNING_ENDPOINT: azureSigning.AZURE_TRUSTED_SIGNING_ENDPOINT,
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: azureSigning.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME,
+    },
+  }
+  for (const [name, env] of Object.entries(cases)) {
+    const config = await loadWithEnv("prod", `winsign-partial-${name}`, env)
+    expect(config.win?.verifyUpdateCodeSignature).toBe(false)
+    expect(typeof config.win?.signtoolOptions?.sign).toBe("function")
+  }
+})
+
+test("the macOS certificate in CSC_LINK never signs or verifies the Windows build", async () => {
+  // electron-builder falls back to CSC_LINK on Windows. The hook stays in place so it is not used.
+  const macOnly = await loadWithEnv("prod", "winsign-mac-csc", {
+    CSC_LINK: "base64-apple-cert",
+    CSC_NAME: "Developer ID Application: Example",
   })
-  expect(cscLink.win?.verifyUpdateCodeSignature).toBe(true)
-  expect(cscLink.win?.signtoolOptions).toBeUndefined()
+  expect(macOnly.win?.verifyUpdateCodeSignature).toBe(false)
+  expect(typeof macOnly.win?.signtoolOptions?.sign).toBe("function")
+  expect(macOnly.mac?.identity).toBeUndefined()
+  expect(macOnly.mac?.hardenedRuntime).toBe(true)
+})
+
+test("the desktop workflow keeps each certificate on its own OS and feeds the signing script", () => {
+  const workflow = readFileSync(path.join(rootDir, ".github/workflows/desktop.yml"), "utf8")
+  expect(workflow).not.toContain("CSC_LINK: ${{ secrets.CSC_LINK }}")
+  expect(workflow).not.toContain("CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}")
+  expect(workflow).toContain("CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || '' }}")
+  expect(workflow).toContain("WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}")
+  // notarytool takes the API key as a file path.
+  expect(workflow).toContain('export APPLE_API_KEY="$key"')
+
+  // The workflow has no Azure login step, so the script must accept the service principal from
+  // the environment, and must read the three names the workflow and the config agree on.
+  const script = readFileSync(path.join(rootDir, "script/sign-windows.ps1"), "utf8")
+  expect(script).toMatch(/ExcludeEnvironmentCredential\s*=\s*\$false/)
+  for (const name of Object.keys(azureSigning)) {
+    expect(script).toContain(`$env:${name}`)
+    expect(workflow).toContain(`${name}: \${{`)
+  }
+  for (const name of ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"]) {
+    expect(workflow).toContain(`${name}: \${{ secrets.${name} }}`)
+  }
 })
 
 test("gates macOS notarization cleanly on complete Apple credentials while keeping unsigned builds working", async () => {
@@ -191,8 +242,9 @@ test("desktop.yml passes every signing and notarization env var read by electron
   expect(postPackageStart).toBeGreaterThan(packageStepStart)
 
   const buildStep = workflow.slice(buildStepStart, packageStepStart)
-  expect(buildStep).toContain("CSC_LINK: ${{ secrets.CSC_LINK }}")
-  expect(buildStep).toContain("CSC_NAME: ${{ secrets.CSC_NAME }}")
+  // The macOS certificate reaches macOS runners only (see the certificate test above).
+  expect(buildStep).toContain("CSC_LINK: ${{ runner.os == 'macOS' && secrets.CSC_LINK || '' }}")
+  expect(buildStep).toContain("CSC_NAME: ${{ runner.os == 'macOS' && secrets.CSC_NAME || '' }}")
 
   const packageStep = workflow.slice(packageStepStart, postPackageStart)
   expect(packageStep).toContain(
@@ -203,6 +255,8 @@ test("desktop.yml passes every signing and notarization env var read by electron
     "CSC_LINK",
     "CSC_KEY_PASSWORD",
     "CSC_NAME",
+    "WIN_CSC_LINK",
+    "WIN_CSC_KEY_PASSWORD",
     "APPLE_API_KEY",
     "APPLE_API_KEY_ID",
     "APPLE_API_ISSUER",

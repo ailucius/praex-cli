@@ -11,18 +11,21 @@ const packageDir = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(packageDir, "../..")
 const signScript = path.join(rootDir, "script", "sign-windows.ps1")
 
-// Windows code signing goes through Azure Trusted Signing (script/sign-windows.ps1).
-// Only run it when the Azure credentials are present in the environment; an unsigned
-// build is still a valid build for testers.
+// Windows code signing goes through Azure Trusted Signing (script/sign-windows.ps1). The script
+// signs only when the endpoint, the account name and the certificate profile are all set, so the
+// same three decide here whether a Windows build counts as signed. Sign-in credentials alone
+// (AZURE_CLIENT_ID and the like) do not: the script would leave that build unsigned.
+const hasAzureWinSign = Boolean(
+  process.env.AZURE_TRUSTED_SIGNING_ENDPOINT &&
+    process.env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME &&
+    process.env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE,
+)
+
+// An unsigned build is still a valid build for testers.
 async function signWindows(configuration: { path: string }) {
   if (process.platform !== "win32") return
   if (process.env.GITHUB_ACTIONS !== "true") return
-  if (
-    !process.env.AZURE_CLIENT_ID &&
-    !process.env.AZURE_SIGNING_ENDPOINT &&
-    !process.env.AZURE_TRUSTED_SIGNING_ENDPOINT
-  )
-    return
+  if (!hasAzureWinSign) return
 
   await execFileAsync(
     "pwsh",
@@ -64,13 +67,10 @@ const notarize = hasAppleApiKey || hasAppleIdCredentials
 // only matters for notarization, so it stays off until there is a certificate.
 const macCert = Boolean(process.env.CSC_LINK || process.env.CSC_NAME)
 
-// Windows update signature verification turns on automatically whenever Azure Trusted Signing
-// (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT / AZURE_TRUSTED_SIGNING_ENDPOINT) or a standard
-// Authenticode certificate (CSC_LINK) is configured.
-const hasAzureWinSign = Boolean(
-  process.env.AZURE_CLIENT_ID || process.env.AZURE_SIGNING_ENDPOINT || process.env.AZURE_TRUSTED_SIGNING_ENDPOINT,
-)
-const winCert = Boolean(hasAzureWinSign || process.env.CSC_LINK)
+// A Windows Authenticode certificate comes in WIN_CSC_LINK. CSC_LINK is the macOS certificate;
+// electron-builder falls back to it on Windows, so it never counts as a Windows one here.
+const hasWinAuthenticode = Boolean(process.env.WIN_CSC_LINK)
+const winCert = hasAzureWinSign || hasWinAuthenticode
 
 // The macOS native helper (packages/desktop/native) is only built on macOS runners.
 const nativeDir = path.join(packageDir, "native")
@@ -154,7 +154,9 @@ const getBase = (appId: string): Configuration => ({
   },
   win: {
     icon: `resources/icons/icon.ico`,
-    ...(process.env.CSC_LINK && !hasAzureWinSign
+    // With only WIN_CSC_LINK, electron-builder signs with that certificate itself. In every other
+    // case the hook below is in charge, so a macOS CSC_LINK is never used to sign a Windows build.
+    ...(hasWinAuthenticode && !hasAzureWinSign
       ? {}
       : {
           signtoolOptions: {
@@ -162,8 +164,10 @@ const getBase = (appId: string): Configuration => ({
           },
         }),
     target: ["nsis"],
-    // Auto-enabled when Azure Trusted Signing (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT) or CSC_LINK is set;
-    // unsigned tester builds keep it off so updater checks do not reject unsigned local/test installers.
+    // On only for a signed build (Azure Trusted Signing or WIN_CSC_LINK); unsigned tester builds
+    // keep it off so the updater does not reject them. The updater compares against a publisher
+    // name that electron-builder reads from a local certificate. Azure signing has none, so until
+    // signtoolOptions.publisherName is set to the certificate's name this checks nothing there.
     verifyUpdateCodeSignature: winCert,
   },
   nsis: {
