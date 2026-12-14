@@ -72,10 +72,12 @@ test("ships packaged icons once in extraResources and deduplicates static assets
   expect(files).toContain("!out/renderer/oc-theme-preload.js")
 })
 
-test("minifies the desktop server bundle and disables linked sourcemaps by default", () => {
-  const src = readFileSync(path.join(rootDir, "packages/opencode/script/build-node.ts"), "utf8")
-  expect(src).toContain("minify: true")
-  expect(src).toContain('sourcemap: process.env.PRAEX_SOURCEMAPS === "1" ? "linked" : "none"')
+test("desktop server bundle disables linked sourcemaps by default and minifies via electron-vite", () => {
+  const buildNode = readFileSync(path.join(rootDir, "packages/opencode/script/build-node.ts"), "utf8")
+  const viteCfg = readFileSync(path.join(rootDir, "packages/desktop/electron.vite.config.ts"), "utf8")
+  expect(buildNode).toContain("minify: false")
+  expect(buildNode).toContain('sourcemap: process.env.PRAEX_SOURCEMAPS === "1" ? "linked" : "none"')
+  expect(viteCfg).toContain("minify: true")
 })
 
 async function loadWithEnv(channel: string, tag: string, overrides: Record<string, string | undefined>) {
@@ -222,4 +224,6 @@ test("desktop.yml passes every signing and notarization env var read by electron
   for (const match of signScript.matchAll(/\$env:(AZURE_TRUSTED_SIGNING_[A-Z0-9_]+)/g)) {
     expect(packageStep).toContain(`${match[1]}:`)
   }
+  // Empty GitHub secret env vars must be unset so electron-builder does not treat CSC_LINK="" as cwd.
+  expect(packageStep).toContain('unset "$v"')
 })

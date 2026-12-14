@@ -99,6 +99,7 @@ jobs:
 
       - name: Package
         working-directory: packages/desktop
+        shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ (secrets.CSC_LINK != '' || secrets.CSC_NAME != '') && 'true' || 'false' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -117,7 +118,12 @@ jobs:
           AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || secrets.AZURE_CERT_ACCOUNT_NAME }}
           AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_CERT_PROFILE_NAME }}
-        run: npx electron-builder ${{ matrix.settings.platform_flag }} --publish never --config electron-builder.config.ts
+        run: |
+          # Unset empty secret env vars: electron-builder treats CSC_LINK="" as a path to the cwd.
+          for v in CSC_LINK CSC_KEY_PASSWORD CSC_NAME APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ENDPOINT AZURE_TRUSTED_SIGNING_ACCOUNT_NAME AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE; do
+            [ -z "${!v:-}" ] && unset "$v"
+          done
+          npx electron-builder ${{ matrix.settings.platform_flag }} --publish never --config electron-builder.config.ts
 
       # Stage 2 item 14 part C (6 Dec): the web build of the app ships as an extra resource (web-ui) so a phone on
       # Remote Control gets the app from this computer. Without it the phone would see the "no web app" page.
