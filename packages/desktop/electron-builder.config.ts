@@ -17,7 +17,12 @@ const signScript = path.join(rootDir, "script", "sign-windows.ps1")
 async function signWindows(configuration: { path: string }) {
   if (process.platform !== "win32") return
   if (process.env.GITHUB_ACTIONS !== "true") return
-  if (!process.env.AZURE_CLIENT_ID && !process.env.AZURE_SIGNING_ENDPOINT) return
+  if (
+    !process.env.AZURE_CLIENT_ID &&
+    !process.env.AZURE_SIGNING_ENDPOINT &&
+    !process.env.AZURE_TRUSTED_SIGNING_ENDPOINT
+  )
+    return
 
   await execFileAsync(
     "pwsh",
@@ -60,8 +65,11 @@ const notarize = hasAppleApiKey || hasAppleIdCredentials
 const macCert = Boolean(process.env.CSC_LINK || process.env.CSC_NAME)
 
 // Windows update signature verification turns on automatically whenever Azure Trusted Signing
-// (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT) or a standard Authenticode certificate (CSC_LINK) is configured.
-const hasAzureWinSign = Boolean(process.env.AZURE_CLIENT_ID || process.env.AZURE_SIGNING_ENDPOINT)
+// (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT / AZURE_TRUSTED_SIGNING_ENDPOINT) or a standard
+// Authenticode certificate (CSC_LINK) is configured.
+const hasAzureWinSign = Boolean(
+  process.env.AZURE_CLIENT_ID || process.env.AZURE_SIGNING_ENDPOINT || process.env.AZURE_TRUSTED_SIGNING_ENDPOINT,
+)
 const winCert = Boolean(hasAzureWinSign || process.env.CSC_LINK)
 
 // The macOS native helper (packages/desktop/native) is only built on macOS runners.
@@ -78,7 +86,32 @@ const getBase = (appId: string): Configuration => ({
   extraMetadata: {
     desktopName: `${appId}.desktop`,
   },
-  files: ["out/**/*", "resources/**/*", "!**/*.map", "!**/*.d.ts", "!node_modules/**/*.ts"],
+  // Packaged icons live in extraResources/icons (windows.ts and index.ts read process.resourcesPath/icons),
+  // so resources/**/* is omitted from app.asar. Duplicated static public fonts, web-only files, and legacy
+  // KaTeX .ttf/.woff fallbacks (Electron's Chromium always uses .woff2) live once in extraResources/web-ui
+  // and resolve via the oc://renderer fallback (src/main/renderer-origin.ts) when requested.
+  files: [
+    "out/**/*",
+    "!**/*.map",
+    "!**/*.d.ts",
+    "!node_modules/**/*.ts",
+    "!out/renderer/_headers",
+    "!out/renderer/oc-theme-preload.js",
+    "!out/renderer/site.webmanifest",
+    "!out/renderer/web-app-manifest-*.png",
+    "!out/renderer/social-share*.png",
+    "!out/renderer/apple-touch-icon*.png",
+    "!out/renderer/favicon.ico",
+    "!out/renderer/favicon.svg",
+    "!out/renderer/favicon-96x96.png",
+    "!out/renderer/assets/JetBrainsMonoNerdFontMono-Regular.woff2",
+    "!out/renderer/assets/Inter.ttf",
+    "!out/renderer/assets/hanken-grotesk*.woff2",
+    "!out/renderer/assets/marcellus*.woff2",
+    "!out/renderer/assets/geist-mono.woff2",
+    "!out/renderer/assets/KaTeX_*.ttf",
+    "!out/renderer/assets/KaTeX_*.woff",
+  ],
   extraResources: [
     { from: "resources/icons", to: "icons" },
     // Stage 2 item 14 part C (6 Dec): the web build of the app (scripts/prebuild.ts builds it), which the local server

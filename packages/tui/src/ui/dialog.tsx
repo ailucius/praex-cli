@@ -1,6 +1,6 @@
 import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { batch, createContext, createEffect, onCleanup, Show, useContext, type JSX, type ParentProps } from "solid-js"
-import { useTheme } from "../context/theme"
+import { tint, useTheme } from "../context/theme"
 import { MouseButton, Renderable, RGBA } from "@opentui/core"
 import { createStore } from "solid-js/store"
 import { useToast } from "./toast"
@@ -32,6 +32,15 @@ export function Dialog(
     return Math.max(2, Math.min(4, Math.floor(h / 10)))
   }
   const panelMaxHeight = () => Math.max(8, dimensions().height - topPad() - 6)
+  // Force an opaque backdrop (alpha = 1) even on the terminal-adaptive "system" theme
+  // (where theme.background.a === 0), so OpenTUI clears underlying cells across the whole
+  // frame instead of alpha-blending and leaking sliced text on the margins next to dialogs.
+  const backdrop = () => {
+    const base = RGBA.fromValues(theme.background.r, theme.background.g, theme.background.b, 1)
+    return tint(base, RGBA.fromInts(0, 0, 0), 0.15)
+  }
+  const panelBackground = () =>
+    RGBA.fromValues(theme.backgroundPanel.r, theme.backgroundPanel.g, theme.backgroundPanel.b, 1)
 
   return (
     <box
@@ -53,7 +62,7 @@ export function Dialog(
       paddingTop={topPad()}
       left={0}
       top={0}
-      backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
+      backgroundColor={backdrop()}
     >
       <box
         onMouseUp={(e: { stopPropagation(): void }) => {
@@ -63,7 +72,7 @@ export function Dialog(
         width={width()}
         maxWidth={dimensions().width - 2}
         maxHeight={panelMaxHeight()}
-        backgroundColor={theme.backgroundPanel}
+        backgroundColor={panelBackground()}
         paddingTop={1}
       >
         {props.children}

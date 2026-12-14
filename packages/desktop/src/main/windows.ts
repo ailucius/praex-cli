@@ -3,7 +3,7 @@ import { resolveThemeVariant } from "@opencode-ai/ui/theme/resolve"
 import type { DesktopTheme } from "@opencode-ai/ui/theme/types"
 import praexThemeJson from "../../../ui/src/theme/themes/praex.json"
 import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol, shell } from "electron"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { Session, WebContents } from "electron"
 import type { TitlebarTheme } from "../preload/types"
@@ -18,7 +18,13 @@ import {
   JS_CALL_STACKS_DOCUMENT_POLICY,
   rendererCsp,
 } from "./renderer-headers"
-import { isRendererUrl, RENDERER_HOST, RENDERER_PROTOCOL, rendererPageUrl } from "./renderer-origin"
+import {
+  isRendererUrl,
+  RENDERER_HOST,
+  RENDERER_PROTOCOL,
+  rendererPageUrl,
+  resolveRendererAssetPath,
+} from "./renderer-origin"
 import { getStore } from "./store"
 import { PINCH_ZOOM_ENABLED_KEY } from "./store-keys"
 import { createUnresponsiveSampler } from "./unresponsive"
@@ -206,12 +212,13 @@ export function registerRendererProtocol() {
       return new Response("Not found", { status: 404 })
     }
 
-    const file = resolve(rendererRoot, `.${decodeURIComponent(url.pathname)}`)
-    const rel = relative(rendererRoot, file)
-    if (rel.startsWith("..") || isAbsolute(rel)) {
-      writeLog("protocol", "rejected path", { url: request.url, file }, "warn")
+    const roots = app.isPackaged ? [rendererRoot, join(process.resourcesPath, "web-ui")] : [rendererRoot]
+    const resolved = resolveRendererAssetPath(url.pathname, roots)
+    if ("rejected" in resolved) {
+      writeLog("protocol", "rejected path", { url: request.url, file: resolved.rejected }, "warn")
       return new Response("Not found", { status: 404 })
     }
+    const file = resolved.file
 
     try {
       const response = await net.fetch(pathToFileURL(file).toString())

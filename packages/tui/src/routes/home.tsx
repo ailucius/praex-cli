@@ -1,5 +1,5 @@
 import { Prompt, type PromptRef } from "../component/prompt"
-import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
+import { For, createEffect, createMemo, createSignal, onMount } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { useSync } from "../context/sync"
 import { Toast } from "../ui/toast"
@@ -32,12 +32,12 @@ const BRAND = RGBA.fromHex("#cf4a93")
 const MARK = ["╭─────╮", "│  ∿  │", "╰─────╯"]
 const MARK_WIDTH = 7
 
-// Compact header: mark on the left; product + version, model, and the session's directory
-// on the right. The directory is ~-abbreviated and cut to one line, and it is the only place
-// the start screen shows it.
+// Compact header: mark on the left; product + version and the session's directory on the
+// right. The active model stays in the prompt meta line so the start screen shows it once.
+// The directory is ~-abbreviated and cut to one line, and it is the only place the start
+// screen shows it.
 function HomeHeader() {
   const pluginRuntime = usePluginRuntime()
-  const local = useLocal()
   const sync = useSync()
   const paths = useTuiPaths()
   const { theme } = useTheme()
@@ -76,21 +76,11 @@ function HomeHeader() {
           </For>
         </box>
       </pluginRuntime.Slot>
-      <box flexDirection="column" minWidth={0} flexShrink={1}>
+      <box flexDirection="column" justifyContent="center" minWidth={0} flexShrink={1}>
         <text wrapMode="none">
           <span style={{ fg: BRAND, bold: true }}>PRAEX</span>
           <span style={{ fg: theme.textMuted }}> {version}</span>
         </text>
-        <Show when={local.model.ready} fallback={<text fg={theme.textMuted}> </text>}>
-          <text fg={theme.text} wrapMode="none">
-            {local.model.parsed().model}
-            <span style={{ fg: theme.textMuted }}>
-              {local.model.current()?.providerID === "praex-cloud" ? "" : ` · ${local.model.parsed().provider}`}
-            </span>
-            {/* 11-25: signed-out state is said once, in the prompt's meta line, with the /login
-                line above the prompt; the header names the model only. */}
-          </text>
-        </Show>
         <text fg={theme.textMuted} wrapMode="none">
           {truncatePath(directory(), room())}
         </text>

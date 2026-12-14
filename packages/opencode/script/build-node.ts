@@ -17,7 +17,8 @@ await Bun.build({
   entrypoints: ["./src/node.ts"],
   outdir: "./dist/node",
   format: "esm",
-  sourcemap: "linked",
+  minify: true,
+  sourcemap: process.env.PRAEX_SOURCEMAPS === "1" ? "linked" : "none",
   external: ["jsonc-parser", "@lydell/node-pty"],
   define: {
     OPENCODE_MODELS_DEV: generated.modelsData,

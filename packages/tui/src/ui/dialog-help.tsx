@@ -147,7 +147,7 @@ export function DialogHelp() {
   const listHeight = createMemo(() => Math.max(6, dimensions().height - 15))
 
   return (
-    <box paddingLeft={2} paddingRight={2} paddingBottom={1} gap={1}>
+    <box width="100%" paddingLeft={2} paddingRight={2} paddingBottom={1} gap={1} backgroundColor={theme.backgroundPanel}>
       <box flexDirection="row" justifyContent="space-between">
         <box flexDirection="row" gap={2}>
           <text attributes={TextAttributes.BOLD} fg={theme.text}>

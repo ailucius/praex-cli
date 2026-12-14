@@ -28,6 +28,6 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
-    sourcemap: true,
+    sourcemap: Boolean(process.env.PRAEX_SOURCEMAPS === "1" || process.env.SENTRY_AUTH_TOKEN),
   },
 })
