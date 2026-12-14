@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { nudgeReason } from "../../src/session/nudge"
+import { nudgeReason, shouldVerifyBeforeFinish } from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
 describe("nudgeReason", () => {
@@ -113,6 +113,57 @@ describe("nudgeReason", () => {
     // a question is never an announcement
     expect(nudgeReason("stop", "Let me run the tests？")).toBeUndefined()
     expect(nudgeReason("stop", "Let me run the tests？", { usedTools: true })).toBeUndefined()
+  })
+
+  test("12-14: Kimi-K3 XTML tool markup leaked inside reasoning or text gets tool-as-text nudge even on Step 1", () => {
+    const xtmlReasoning =
+      '<|open|>response<|sep|><|close|>response<|sep|><|open|>tools<|sep|><|open|>call tool="todowrite" index="1"<|sep|><|open|>argument key="todos" type="array"<|sep|>[]<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>'
+    expect(nudgeReason("stop", "", { usedTools: false, headless: true, reasoning: xtmlReasoning })).toBe("tool-as-text")
+    expect(nudgeReason("stop", "", { usedTools: false, headless: false, reasoning: xtmlReasoning })).toBe("tool-as-text")
+    expect(nudgeReason("stop", '<|open|>call tool="bash" index="1"<|sep|>', { usedTools: false })).toBe("tool-as-text")
+    // Quoted XTML in markdown code remains ignored
+    expect(nudgeReason("stop", "Kimi K3 uses `<|open|>tools<|sep|>` in its chat template.")).toBeUndefined()
+  })
+
+  test("12-14: headless Step-1 empty reply after reasoning or placeholder stub gets empty nudge, normal Q&A does not", () => {
+    expect(nudgeReason("stop", "", { usedTools: false, headless: true, reasoning: "Let me inspect /app first." })).toBe(
+      "empty",
+    )
+    expect(
+      nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: true }),
+    ).toBe("empty")
+    // Normal headless text answers (e.g. identity checks) never trigger a nudge
+    expect(nudgeReason("stop", "I was built by Praex.", { usedTools: false, headless: true })).toBeUndefined()
+    expect(nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: false })).toBeUndefined()
+  })
+})
+
+describe("shouldVerifyBeforeFinish", () => {
+  const base = {
+    enabled: true,
+    alreadyRan: false,
+    headless: true,
+    parentID: undefined,
+    agent: "build",
+    atStepLimit: false,
+    orphan: false,
+    hasError: false,
+    isSummary: false,
+    editedFiles: true,
+    toolCallCount: 6,
+  }
+
+  test("fires at most once on multi-step headless engineering turns when explicitly enabled", () => {
+    expect(shouldVerifyBeforeFinish(base)).toBe(true)
+    expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 5 })).toBe(true)
+    expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 4 })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, enabled: false })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, alreadyRan: true })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, headless: false })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, parentID: "ses_parent" })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, agent: "plan" })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, atStepLimit: true })).toBe(false)
+    expect(shouldVerifyBeforeFinish({ ...base, hasError: true })).toBe(false)
   })
 })
 

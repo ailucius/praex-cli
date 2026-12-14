@@ -21,7 +21,15 @@ import { Instruction } from "./instruction"
 import { Memory } from "./memory"
 import { Plugin } from "../plugin"
 import MAX_STEPS from "../session/prompt/max-steps.txt"
-import { MAX_NUDGES, NUDGE_TEXT, isHeadless, nudgeReason } from "./nudge"
+import {
+  MAX_NUDGES,
+  NUDGE_TEXT,
+  VERIFY_BEFORE_FINISH_PROMPT,
+  isHeadless,
+  isVerifyBeforeFinishEnabled,
+  nudgeReason,
+  shouldVerifyBeforeFinish,
+} from "./nudge"
 import { DoneCheck } from "./done-check"
 import { Sandbox } from "@/tool/sandbox"
 import { ToolRegistry } from "@/tool/registry"
@@ -1199,6 +1207,7 @@ export const layer = Layer.effect(
         let emptySteps = 0
         let nudges = 0
         let doneCheckRetries = 0
+        let verifyAuditSent = false
         // 12-08: the "question" nudge comes at most once per turn: each one has the model write its reply again.
         let questioned = false
         // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
@@ -1302,6 +1311,9 @@ export const layer = Layer.effect(
                           m.parts.some((part) => part.type === "tool"),
                       ),
                       headless: isHeadless() && !session.parentID,
+                      reasoning: (lastAssistantMsg?.parts ?? [])
+                        .flatMap((part) => (part.type === "reasoning" && !part.metadata?.compacted ? [part.text] : []))
+                        .join("\n"),
                     },
                   )
                 : undefined
@@ -1309,10 +1321,10 @@ export const layer = Layer.effect(
             if (reason) {
               nudges++
               if (reason === "question") questioned = true
-              // 12-12: when a model hits the output token limit while still reasoning (0 visible text and 0
-              // tool calls, e.g. 32k tokens of unfinished thinking), clear that unfinished reasoning block
-              // from subsequent model inputs so the retry does not re-ingest a 32k reasoning loop.
-              if (reason === "cut" && lastAssistantMsg) {
+              // 12-12/12-14: when a model hits the output token limit while still reasoning OR emits malformed
+              // tool-call markup inside reasoning (0 visible text and 0 tool calls), clear that broken reasoning
+              // block from subsequent model inputs so the retry starts clean instead of repeating the broken format.
+              if ((reason === "cut" || reason === "tool-as-text") && lastAssistantMsg) {
                 const hasText = lastAssistantMsg.parts.some(
                   (part) => part.type === "text" && !part.synthetic && part.text.trim().length > 0,
                 )
@@ -1420,6 +1432,54 @@ export const layer = Layer.effect(
                 } satisfies SessionV1.TextPart)
                 continue
               }
+            }
+            let turnToolCalls = 0
+            for (const m of msgs) {
+              if (m.info.role !== "assistant" || m.info.id <= realUserID) continue
+              for (const part of m.parts) {
+                if (part.type === "tool") turnToolCalls++
+              }
+            }
+            if (
+              shouldVerifyBeforeFinish({
+                enabled: isVerifyBeforeFinishEnabled(),
+                alreadyRan: verifyAuditSent,
+                headless: isHeadless(),
+                parentID: session.parentID,
+                agent: lastUser.agent,
+                atStepLimit,
+                orphan: Boolean(orphan),
+                hasError: Boolean(lastAssistant.error),
+                isSummary: Boolean(lastAssistant.summary),
+                editedFiles: DoneCheck.turnEditedFiles(msgs, realUserID),
+                toolCallCount: turnToolCalls,
+              })
+            ) {
+              verifyAuditSent = true
+              yield* Effect.logInfo("running opt-in pre-exit verification pass", {
+                "session.id": sessionID,
+                turnToolCalls,
+              })
+              const verifyMsg: SessionV1.User = {
+                id: MessageID.ascending(),
+                sessionID,
+                role: "user",
+                time: { created: Date.now() },
+                agent: lastUser.agent,
+                model: lastUser.model,
+                ...(lastUser.format ? { format: lastUser.format } : {}),
+                ...(lastUser.system ? { system: lastUser.system } : {}),
+              }
+              yield* sessions.updateMessage(verifyMsg)
+              yield* sessions.updatePart({
+                id: PartID.ascending(),
+                messageID: verifyMsg.id,
+                sessionID,
+                type: "text",
+                text: VERIFY_BEFORE_FINISH_PROMPT,
+                synthetic: true,
+              } satisfies SessionV1.TextPart)
+              continue
             }
             yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
             break

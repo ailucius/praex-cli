@@ -16,7 +16,7 @@ export const NUDGE_TEXT: Record<NudgeReason, string> = {
   announce:
     "Continue: carry out the step you just described, using your tools. If the task is already complete, say so in one line.",
   "tool-as-text":
-    "Your last message contained a tool call written as plain text, so it did not run. Make the call again with the tool calling format.",
+    "Your last message contained a tool call written as plain text or inside your thinking block, so it did not run. Close your thinking block cleanly and make the call again with the tool calling format.",
   // 10-23 A/B: most cut steps are a model thinking past the output limit before acting. "Continue" let it
   // keep deliberating until the task timed out; this asks for the next action instead.
   cut: "Your last message hit the output limit before you acted. Do not start the analysis over: take the next concrete step now with a tool call. Write large files in smaller parts.",
@@ -43,7 +43,7 @@ const ANNOUNCE = new RegExp(
 )
 
 const TOOL_AS_TEXT =
-  /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+name=|<[|｜]tool[_▁]call|<\/?[|｜]DSML[|｜]/i
+  /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+name=|<[|｜]tool[_▁]call|<\/?[|｜]DSML[|｜]|<\|open\|>(?:tools<\|sep\|>|call\s+tool=)/i
 
 // 10-24 (audit C10): tool-call markup quoted in a code block or `inline code` is an explanation, not a call.
 const withoutCode = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
@@ -84,13 +84,19 @@ function tailWithoutCode(text: string, limit = 4000): string {
 export function nudgeReason(
   finish: string | undefined,
   text: string,
-  ctx?: { usedTools?: boolean; headless?: boolean },
+  ctx?: { usedTools?: boolean; headless?: boolean; reasoning?: string },
 ): NudgeReason | undefined {
   const t = text.trim()
+  const r = ctx?.reasoning?.trim() ?? ""
   if (finish === "length") return "cut"
   if (finish !== "stop") return
-  // An empty reply with no tool use in the turn (a bare chat answer) still ends the turn.
-  if (!t) return ctx?.usedTools ? "empty" : undefined
+  // 12-14: Kimi-K3 XTML can skip <|close|>think<|sep|> and emit <|open|>tools<|sep|> inside reasoning_content,
+  // leaving text empty and tool_calls=[] even on Step 1. Catch it before the empty-text exit.
+  if (r && TOOL_AS_TEXT.test(tailWithoutCode(r))) return "tool-as-text"
+  // An empty reply with no tool use in the turn (a bare chat answer) still ends the turn, except in headless
+  // runs when the model produced reasoning with zero visible output or a synthetic placeholder stub.
+  if (!t) return ctx?.usedTools || (ctx?.headless && r.length > 0) ? "empty" : undefined
+  if (ctx?.headless && !ctx?.usedTools && /^placeholder\s+only\b/i.test(t)) return "empty"
   if (TOOL_AS_TEXT.test(tailWithoutCode(t))) return "tool-as-text"
   if (t.endsWith("```")) return
   const lines = t.split("\n").map((l) => l.trim()).filter(Boolean)
@@ -108,3 +114,33 @@ export function nudgeReason(
 // 12-08: set by `praex run` (cli/cmd/run.ts) when nobody is watching the run. It gates the "question" nudge.
 // The loop passes it as ctx.headless only for a top-level session (a subagent's question goes to its parent).
 export const isHeadless = () => process.env.PRAEX_HEADLESS === "1"
+
+// 12-14: opt-in pre-exit verification pass for multi-step headless engineering runs (default off).
+export const isVerifyBeforeFinishEnabled = () => process.env.PRAEX_VERIFY_BEFORE_FINISH === "1"
+
+export const VERIFY_BEFORE_FINISH_PROMPT = [
+  "Before finalizing, run one brief end-to-end verification pass against the original request:",
+  "1. Re-read every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case in the prompt.",
+  "2. Run a concrete check or test confirming your final outputs on disk satisfy every constraint (including clean read-back, no unfinished stubs/placeholders/axioms, and no leftover temporary files).",
+  "3. If everything passes, give your concise final summary. If anything fails or is borderline, fix it and re-verify first.",
+].join("\n")
+
+export function shouldVerifyBeforeFinish(input: {
+  enabled: boolean
+  alreadyRan: boolean
+  headless: boolean
+  parentID?: unknown
+  agent: string
+  atStepLimit: boolean
+  orphan: boolean
+  hasError: boolean
+  isSummary: boolean
+  editedFiles: boolean
+  toolCallCount: number
+}): boolean {
+  if (!input.enabled || input.alreadyRan) return false
+  if (!input.headless || input.parentID) return false
+  if (input.agent === "plan") return false
+  if (input.atStepLimit || input.orphan || input.hasError || input.isSummary) return false
+  return input.editedFiles || input.toolCallCount >= 5
+}
