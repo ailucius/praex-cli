@@ -1,9 +1,10 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useComments, type LineComment } from "@/context/comments"
 import { usePrompt } from "@/context/prompt"
 import {
   addDocumentLineComment,
+  EMPTY_DOCUMENT_REVIEW_DRAFT,
   formatDocumentPreview,
   groupCommentsByLine,
   isLineCommentSubmitKey,
@@ -11,6 +12,8 @@ import {
   removeDocumentLineComment,
   updateDocumentLineComment,
   type DocumentLine,
+  type DocumentReviewDraft,
+  type DocumentReviewEditorState,
   type ReviewableDocument,
 } from "./document-review-helpers"
 
@@ -19,12 +22,12 @@ export * from "./document-review-helpers"
 export type DocumentReviewProps = {
   document: ReviewableDocument
   markdown: string
+  draftState?: DocumentReviewDraft
+  onDraftStateChange?: (next: DocumentReviewDraft) => void
   onSizeChange?: () => void
 }
 
-type EditorState =
-  | { mode: "add"; line: number }
-  | { mode: "edit"; line: number; id: string }
+type EditorState = DocumentReviewEditorState
 
 export function DocumentReview(props: DocumentReviewProps) {
   const comments = useComments()
@@ -32,13 +35,34 @@ export function DocumentReview(props: DocumentReviewProps) {
   const panelId = createUniqueId()
   const inputId = createUniqueId()
 
-  const [open, setOpen] = createSignal(false)
-  const [editor, setEditor] = createSignal<EditorState | null>(null)
-  const [draft, setDraft] = createSignal("")
+  const [localReviewState, setLocalReviewState] = createSignal<DocumentReviewDraft>(
+    props.draftState ?? EMPTY_DOCUMENT_REVIEW_DRAFT,
+  )
+  const reviewState = () => (props.onDraftStateChange ? (props.draftState ?? EMPTY_DOCUMENT_REVIEW_DRAFT) : localReviewState())
+  const updateReviewState = (patch: Partial<DocumentReviewDraft>) => {
+    const next: DocumentReviewDraft = { ...reviewState(), ...patch }
+    if (props.onDraftStateChange) {
+      props.onDraftStateChange(next)
+    } else {
+      setLocalReviewState(next)
+    }
+  }
+  const open = () => reviewState().open
+  const editor = () => reviewState().editor
+  const draft = () => reviewState().draft
+  const setOpen = (value: boolean) => updateReviewState({ open: value })
+  const setEditor = (value: EditorState | null) => updateReviewState({ editor: value })
+  const setDraft = (value: string) => updateReviewState({ draft: value })
 
   const lineButtons = new Map<number, HTMLButtonElement>()
   const commentEls = new Map<string, HTMLDivElement>()
   let textareaRef: HTMLTextAreaElement | undefined
+
+  onCleanup(() => {
+    lineButtons.clear()
+    commentEls.clear()
+    textareaRef = undefined
+  })
 
   const documentPath = createMemo(() => props.document.documentPath)
   const lines = createMemo(() => parseDocumentLines(props.markdown))
@@ -78,10 +102,10 @@ export function DocumentReview(props: DocumentReviewProps) {
 
   const toggleOpen = () => {
     const next = !open()
-    setOpen(next)
     if (!next) {
-      setEditor(null)
-      setDraft("")
+      updateReviewState({ open: false, editor: null, draft: "" })
+    } else {
+      setOpen(true)
     }
     notifySizeChange()
   }
@@ -92,23 +116,20 @@ export function DocumentReview(props: DocumentReviewProps) {
       closeEditor(true)
       return
     }
-    setEditor({ mode: "add", line: line.line })
-    setDraft("")
+    updateReviewState({ open: true, editor: { mode: "add", line: line.line }, draft: "" })
     notifySizeChange()
     focusTextarea()
   }
 
   const openEditEditor = (line: DocumentLine, existing: LineComment) => {
-    setEditor({ mode: "edit", line: line.line, id: existing.id })
-    setDraft(existing.comment)
+    updateReviewState({ open: true, editor: { mode: "edit", line: line.line, id: existing.id }, draft: existing.comment })
     notifySizeChange()
     focusTextarea()
   }
 
   const closeEditor = (restoreFocus: boolean) => {
     const prevLine = editor()?.line
-    setEditor(null)
-    setDraft("")
+    updateReviewState({ editor: null, draft: "" })
     notifySizeChange()
     if (restoreFocus && prevLine !== undefined) {
       requestAnimationFrame(() => {
@@ -150,8 +171,7 @@ export function DocumentReview(props: DocumentReviewProps) {
     removeDocumentLineComment({ comments, prompt }, { documentPath: documentPath(), id })
     const current = editor()
     if (current?.mode === "edit" && current.id === id) {
-      setEditor(null)
-      setDraft("")
+      updateReviewState({ editor: null, draft: "" })
     }
     notifySizeChange()
   }
@@ -226,12 +246,19 @@ export function DocumentReview(props: DocumentReviewProps) {
                 const lineComments = () => commentsByLine().get(line.line) ?? []
                 const isEditingLine = () => editor()?.line === line.line
                 const preview = () => formatDocumentPreview(line, 80)
+                let buttonEl: HTMLButtonElement | undefined
+                onCleanup(() => {
+                  if (buttonEl && lineButtons.get(line.line) === buttonEl) {
+                    lineButtons.delete(line.line)
+                  }
+                })
 
                 return (
                   <div class="flex flex-col rounded-md" data-document-line={line.line}>
                     <button
                       type="button"
                       ref={(el) => {
+                        buttonEl = el
                         lineButtons.set(line.line, el)
                       }}
                       data-action="document-review-line"
@@ -278,9 +305,16 @@ export function DocumentReview(props: DocumentReviewProps) {
                         <For each={lineComments()}>
                           {(item) => {
                             const isFocused = () => focusedCommentID() === item.id
+                            let commentEl: HTMLDivElement | undefined
+                            onCleanup(() => {
+                              if (commentEl && commentEls.get(item.id) === commentEl) {
+                                commentEls.delete(item.id)
+                              }
+                            })
                             return (
                               <div
                                 ref={(el) => {
+                                  commentEl = el
                                   commentEls.set(item.id, el)
                                 }}
                                 data-slot="document-review-comment"

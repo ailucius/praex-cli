@@ -362,46 +362,21 @@ export const layer = Layer.effect(
         } as const
       }
 
-      const out: string[] = []
-      let i = 0
-      let bytes = 0
-      let hitBytes = false
-
-      if (direction === "head-only") {
-        for (i = 0; i < lines.length && i < maxLines; i++) {
-          const size = Buffer.byteLength(lines[i], "utf-8") + (i > 0 ? 1 : 0)
-          if (bytes + size > maxBytes) {
-            hitBytes = true
-            break
-          }
-          out.push(lines[i])
-          bytes += size
-        }
-      } else {
-        for (i = lines.length - 1; i >= 0 && out.length < maxLines; i--) {
-          const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
-          if (bytes + size > maxBytes) {
-            hitBytes = true
-            break
-          }
-          out.unshift(lines[i])
-          bytes += size
-        }
-      }
-
-      const preview = out.join("\n")
+      const taken =
+        direction === "head-only" ? takeHead(lines, maxLines, maxBytes) : takeTail(lines, maxLines, maxBytes)
+      const preview = taken.text
       const file = yield* write(text)
-      const removedLines = Math.max(0, lines.length - out.length)
+      const removedLines = Math.max(0, lines.length - taken.count)
       const removedBytes = Math.max(0, totalBytes - size(preview))
       const note = divider(
         {
           cut: true,
           head: direction === "head-only" ? preview : "",
           tail: direction === "head-only" ? "" : preview,
-          removed: hitBytes ? removedBytes : removedLines,
+          removed: taken.hitBytes ? removedBytes : removedLines,
           removedLines,
           removedBytes,
-          unit: hitBytes ? "bytes" : "lines",
+          unit: taken.hitBytes ? "bytes" : "lines",
           lines: lines.length,
           bytes: totalBytes,
         },

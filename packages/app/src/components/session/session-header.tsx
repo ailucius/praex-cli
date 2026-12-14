@@ -8,7 +8,7 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { showToast } from "@/utils/toast"
 import { Tooltip, TooltipKeybind } from "@opencode-ai/ui/tooltip"
 import { getFilename } from "@opencode-ai/core/util/path"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
 import { useCommand } from "@/context/command"
@@ -205,19 +205,25 @@ export function SessionHeader() {
       partsByMessage: (messageID) => sync().data.part[messageID],
     })
   })
+  const isBusy = createMemo(() => Boolean(liveFocus()))
   const [busySince, setBusySince] = createSignal<number | undefined>()
   const [now, setNow] = createSignal(Date.now())
-  createEffect(() => {
-    if (!liveFocus()) {
-      setBusySince(undefined)
-      return
-    }
-    const current = Date.now()
-    setBusySince((prev) => prev ?? current)
-    setNow(current)
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    onCleanup(() => window.clearInterval(timer))
-  })
+  createEffect(
+    on(
+      () => [params.id, isBusy()] as const,
+      ([, busy]) => {
+        if (!busy) {
+          setBusySince(undefined)
+          return
+        }
+        const current = Date.now()
+        setBusySince(current)
+        setNow(current)
+        const timer = window.setInterval(() => setNow(Date.now()), 1000)
+        onCleanup(() => window.clearInterval(timer))
+      },
+    ),
+  )
   const focusPillState = createMemo<SessionLiveFocusState | undefined>(() => {
     const current = liveFocus()
     if (!current) return undefined

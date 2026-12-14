@@ -10,6 +10,7 @@ import { Config } from "@/config/config"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { MCP } from "@/mcp"
 import { McpLazy } from "@/mcp/lazy"
+import { LLMRequestPrep } from "@/session/llm/request"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import type { Provider } from "@/provider/provider"
@@ -453,6 +454,85 @@ describe("mcp.lazy-loading", () => {
       expect(resolved[McpLazy.MCP_LOAD_TOOL_ID]).toBeUndefined()
       expect(resolved["github_action_01"]).toBeDefined()
       expect(resolved["github_action_16"]).toBeDefined()
+    }),
+  )
+
+  test("matchMcpTools caps wildcard expansions at MAX_QUERY_ACTIVATIONS and LRU-caps activatedBySession", () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      name: `tool_${String(i + 1).padStart(2, "0")}`,
+      description: `Tool ${i + 1}`,
+    }))
+    const wildcardAll = McpLazy.matchMcpTools(many, { tools: ["*"] })
+    expect(wildcardAll).toHaveLength(McpLazy.MAX_QUERY_ACTIVATIONS)
+    expect(wildcardAll[0]).toBe("tool_01")
+
+    // LRU cap: activating more than MAX_ACTIVATED_SESSIONS evicts oldest entries
+    const prefix = `ses_lru_${Date.now()}_`
+    for (let i = 0; i < McpLazy.MAX_ACTIVATED_SESSIONS + 5; i++) {
+      McpLazy.activateMcpTools(`${prefix}${i}`, ["tool_01"])
+    }
+    expect(McpLazy.activatedSessionCount()).toBeLessThanOrEqual(McpLazy.MAX_ACTIVATED_SESSIONS)
+    expect(McpLazy.getActivatedMcpTools(`${prefix}0`).size).toBe(0)
+    expect(McpLazy.getActivatedMcpTools(`${prefix}${McpLazy.MAX_ACTIVATED_SESSIONS + 4}`).has("tool_01")).toBe(true)
+    for (let i = 0; i < McpLazy.MAX_ACTIVATED_SESSIONS + 5; i++) {
+      McpLazy.clearActivatedMcpTools(`${prefix}${i}`)
+    }
+  })
+
+  lazyIt.instance("LLMRequestPrep exempts mcp_load from wildcard deny and appends activated MCP tools after built-ins", () =>
+    Effect.gen(function* () {
+      const sid = SessionID.make("ses_prep_order")
+      McpLazy.clearActivatedMcpTools(sid)
+      McpLazy.activateMcpTools(sid, ["aaa_mcp_tool", "bbb_mcp_tool"])
+      try {
+        const model = makePraexModel("velox-ii-baked", "Velox IV")
+        const stubTool = { description: "stub", inputSchema: {}, execute: async () => "ok" } as any
+        const prepared = yield* LLMRequestPrep.prepare({
+          user: {
+            id: MessageID.make("msg_u_prep"),
+            sessionID: sid,
+            role: "user",
+            time: { created: Date.now() },
+            agent: "restricted",
+            model: { providerID: model.providerID, modelID: model.id },
+          },
+          sessionID: sid,
+          model,
+          agent: {
+            name: "restricted",
+            mode: "primary",
+            permission: Permission.fromConfig({
+              "*": "deny",
+              read: "allow",
+              edit: "allow",
+              aaa_mcp_tool: "allow",
+              bbb_mcp_tool: "allow",
+            }),
+            options: {},
+          } as any,
+          system: [],
+          messages: [],
+          tools: {
+            write: stubTool,
+            aaa_mcp_tool: stubTool,
+            read: stubTool,
+            [McpLazy.MCP_LOAD_TOOL_ID]: stubTool,
+            bbb_mcp_tool: stubTool,
+            bash: stubTool,
+          },
+          provider: { id: model.providerID, options: {} } as any,
+          auth: undefined,
+          plugin: { trigger: (_name: any, _input: any, output: any) => Effect.succeed(output) } as unknown as Plugin.Interface,
+          flags: yield* RuntimeFlags.Service,
+          isWorkflow: false,
+        })
+
+        // mcp_load is preserved despite "*": "deny", bash is filtered out, and activated MCP tools come AFTER built-ins
+        const keys = Object.keys(prepared.tools)
+        expect(keys).toEqual([McpLazy.MCP_LOAD_TOOL_ID, "read", "write", "aaa_mcp_tool", "bbb_mcp_tool"])
+      } finally {
+        McpLazy.clearActivatedMcpTools(sid)
+      }
     }),
   )
 })

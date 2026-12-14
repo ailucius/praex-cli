@@ -12,6 +12,7 @@ import { Config } from "@/config/config"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Permission } from "@/permission"
+import { Provider } from "@/provider/provider"
 import type { SessionPrompt } from "@/session/prompt"
 import { SessionRunState } from "@/session/run-state"
 import { MessageID, PartID } from "@/session/schema"
@@ -212,6 +213,22 @@ describe("tool.task subagent_model routing", () => {
       variant: undefined,
       routedByConfig: false,
     })
+
+    // Malformed configSubagentModel with empty providerID or modelID falls back to parent
+    for (const malformed of ["/", "praex-cloud/", "/velox-ii-baked", "  /  ", "no-slash"]) {
+      expect(
+        resolveSubagentModel({
+          agent: exploreAgent,
+          parent: parentModel,
+          parentVariant: "high",
+          configSubagentModel: malformed,
+        }),
+      ).toEqual({
+        model: parentModel,
+        variant: "high",
+        routedByConfig: false,
+      })
+    }
   })
 
   it.instance(
@@ -321,4 +338,64 @@ describe("tool.task subagent_model routing", () => {
       expect(seen?.variant).toBe("high")
     }),
   )
+
+  {
+    const providerLayer = Layer.mergeAll(
+      Agent.defaultLayer,
+      BackgroundJob.defaultLayer,
+      EventV2Bridge.defaultLayer,
+      Config.defaultLayer,
+      CrossSpawnSpawner.defaultLayer,
+      Session.defaultLayer,
+      SessionRunState.defaultLayer,
+      SessionStatus.defaultLayer,
+      Truncate.defaultLayer,
+      ToolRegistry.defaultLayer,
+      Database.defaultLayer,
+      RuntimeFlags.layer({}),
+      Layer.mock(Provider.Service)({
+        getModel: (providerID, modelID) =>
+          Effect.fail(new Provider.ModelNotFoundError({ providerID, modelID })),
+      }),
+    ).pipe(Layer.provide(Ripgrep.defaultLayer))
+
+    const validatedIt = testEffect(providerLayer)
+    validatedIt.instance(
+      "falls back to parent model and variant when Provider.getModel rejects configured subagent_model",
+      () =>
+        Effect.gen(function* () {
+          const { chat, assistant } = yield* seed()
+          const tool = yield* TaskTool
+          const def = yield* tool.init()
+          let seen: SessionPrompt.PromptInput | undefined
+          const promptOps = stubOps((input) => (seen = input))
+
+          yield* def.execute(
+            {
+              description: "explore with invalid model",
+              prompt: "list files",
+              subagent_type: "explore",
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+
+          expect(seen?.model).toEqual(parentModel)
+          expect(seen?.variant).toBe("high")
+        }),
+      {
+        config: {
+          subagent_model: "bogus-provider/nonexistent-model",
+        },
+      },
+    )
+  }
 })

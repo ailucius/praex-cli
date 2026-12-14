@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store"
 import { dirname } from "node:path"
-import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { createEffect, createMemo, For, Match, on, Show, Switch } from "solid-js"
 import { Portal, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import type { TextareaRenderable } from "@opentui/core"
 import { useTheme, selectedForeground } from "../../context/theme"
@@ -19,6 +19,25 @@ import { usePathFormatter } from "../../context/path-format"
 import { useLocal } from "../../context/local"
 
 type PermissionStage = "permission" | "always" | "reject"
+
+export type PermissionOptionKey = "once" | "always" | "reject"
+
+export function buildPermissionOptions(
+  request: Pick<PermissionRequest, "permission" | "always">,
+  guarded: boolean,
+): Partial<Record<PermissionOptionKey, string>> & Record<"once" | "reject", string> {
+  if (guarded || !request.always.length) {
+    return { once: "1 Allow once", reject: "2 Reject / tell Praex" }
+  }
+  const alwaysLabel = (() => {
+    if (request.permission === "edit") return "2 Allow edits (session)"
+    if (request.permission === "memory") return "2 Allow memory (project)"
+    const first = request.always[0]
+    if (first && first !== "*" && first.length <= 24) return `2 Allow "${first}" (project)`
+    return "2 Allow in project"
+  })()
+  return { once: "1 Allow once", always: alwaysLabel, reject: "3 Reject / tell Praex" }
+}
 
 function EditBody(props: { request: PermissionRequest }) {
   const themeState = useTheme()
@@ -145,6 +164,14 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
     stage: "permission" as PermissionStage,
     amend: false,
   })
+  createEffect(
+    on(
+      () => props.request.id,
+      () => {
+        setStore({ stage: "permission", amend: false })
+      },
+    ),
+  )
   const pathFormatter = usePathFormatter()
 
   const session = createMemo(() => sync.data.session.find((s) => s.id === props.request.sessionID))
@@ -174,6 +201,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
     <Switch>
       <Match when={store.stage === "always"}>
         <Prompt
+          requestId={props.request.id}
           title="Always allow"
           body={
             <Switch>
@@ -235,6 +263,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                 : "Tell Praex what to do instead and Praex carries on. Leave it empty to stop the turn."
           }
           onConfirm={(message) => {
+            setStore({ stage: "permission", amend: false })
             void sdk.client.permission.reply({
               reply: "reject",
               requestID: props.request.id,
@@ -469,13 +498,6 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
 
           const current = info()
 
-          const alwaysLabel = (() => {
-            if (props.request.permission === "edit") return "2 Allow edits (session)"
-            if (props.request.permission === "memory") return "2 Allow memory (project)"
-            const first = props.request.always[0]
-            if (first && first !== "*" && first.length <= 24) return `2 Allow "${first}" (project)`
-            return "2 Allow in project"
-          })()
           const questionTitle = (() => {
             if (props.request.permission === "edit") return `Do you want to ${current.title.charAt(0).toLowerCase()}${current.title.slice(1)}?`
             if (props.request.permission === "bash") return "Do you want to run this command?"
@@ -510,15 +532,12 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
 
           const body = (
             <Prompt
+              requestId={props.request.id}
               title={questionTitle}
               header={header()}
               body={current.body}
-              // 5 Dec: nothing to save (a web fetch of an unusual URL), so no "Allow always"
-              options={
-                props.request.always.length
-                  ? { once: "1 Allow once", always: alwaysLabel, reject: "3 Reject / tell Praex" }
-                  : { once: "1 Allow once", reject: "2 Reject / tell Praex" }
-              }
+              // Guarded prompts and requests without saved patterns omit "Allow always".
+              options={buildPermissionOptions(props.request, Boolean(guard()))}
               escapeKey="reject"
               fullscreen
               onAmend={() => {
@@ -638,7 +657,8 @@ function RejectPrompt(props: {
   )
 }
 
-function Prompt<const T extends Record<string, string>>(props: {
+function Prompt<const T extends Record<string, string | undefined>>(props: {
+  requestId?: string
   title: string
   header?: JSX.Element
   body: JSX.Element
@@ -651,133 +671,153 @@ function Prompt<const T extends Record<string, string>>(props: {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const dimensions = useTerminalDimensions()
-  const keys = Object.keys(props.options) as (keyof T)[]
+  const keys = createMemo(() => (Object.keys(props.options) as (keyof T)[]).filter((k) => props.options[k] !== undefined))
   const [store, setStore] = createStore({
-    selected: keys[0],
+    selected: keys()[0],
     expanded: false,
   })
-  const narrow = createMemo(() => dimensions().width < 80)
+  createEffect(
+    on(
+      () => [props.requestId, keys().join("\0")] as const,
+      () => {
+        setStore({ selected: keys()[0], expanded: false })
+      },
+      { defer: true },
+    ),
+  )
   const fullscreenHint = useCommandShortcut("permission.prompt.fullscreen")
 
-  useBindings(() => ({
-    mode: OPENCODE_BASE_MODE,
-    priority: 10,
-    commands: [
-      {
-        name: "app.exit",
-        title: "Reject permission",
-        category: "Permission",
-        run() {
-          if (!props.escapeKey) return
-          props.onSelect(props.escapeKey)
+  useBindings(() => {
+    const optionKeys = keys()
+    return {
+      mode: OPENCODE_BASE_MODE,
+      priority: 10,
+      commands: [
+        {
+          name: "app.exit",
+          title: "Reject permission",
+          category: "Permission",
+          run() {
+            if (!props.escapeKey) return
+            props.onSelect(props.escapeKey)
+          },
         },
-      },
-      {
-        name: "permission.prompt.fullscreen",
-        title: "Toggle permission fullscreen",
-        category: "Permission",
-        run() {
-          if (!props.fullscreen) return
-          setStore("expanded", (v) => !v)
+        {
+          name: "permission.prompt.fullscreen",
+          title: "Toggle permission fullscreen",
+          category: "Permission",
+          run() {
+            if (!props.fullscreen) return
+            setStore("expanded", (v) => !v)
+          },
         },
-      },
-    ],
-    bindings: [
-      {
-        key: "left",
-        desc: "Previous permission option",
-        group: "Permission",
-        cmd: () => {
-          const idx = keys.indexOf(store.selected)
-          const next = keys[(idx - 1 + keys.length) % keys.length]
-          setStore("selected", next)
+      ],
+      bindings: [
+        {
+          key: "left",
+          desc: "Previous permission option",
+          group: "Permission",
+          cmd: () => {
+            const idx = optionKeys.indexOf(store.selected)
+            const next = optionKeys[(idx - 1 + optionKeys.length) % optionKeys.length]
+            setStore("selected", next)
+          },
         },
-      },
-      {
-        key: "h",
-        desc: "Previous permission option",
-        group: "Permission",
-        cmd: () => {
-          const idx = keys.indexOf(store.selected)
-          const next = keys[(idx - 1 + keys.length) % keys.length]
-          setStore("selected", next)
+        {
+          key: "h",
+          desc: "Previous permission option",
+          group: "Permission",
+          cmd: () => {
+            const idx = optionKeys.indexOf(store.selected)
+            const next = optionKeys[(idx - 1 + optionKeys.length) % optionKeys.length]
+            setStore("selected", next)
+          },
         },
-      },
-      {
-        key: "right",
-        desc: "Next permission option",
-        group: "Permission",
-        cmd: () => {
-          const idx = keys.indexOf(store.selected)
-          const next = keys[(idx + 1) % keys.length]
-          setStore("selected", next)
+        {
+          key: "right",
+          desc: "Next permission option",
+          group: "Permission",
+          cmd: () => {
+            const idx = optionKeys.indexOf(store.selected)
+            const next = optionKeys[(idx + 1) % optionKeys.length]
+            setStore("selected", next)
+          },
         },
-      },
-      {
-        key: "l",
-        desc: "Next permission option",
-        group: "Permission",
-        cmd: () => {
-          const idx = keys.indexOf(store.selected)
-          const next = keys[(idx + 1) % keys.length]
-          setStore("selected", next)
+        {
+          key: "l",
+          desc: "Next permission option",
+          group: "Permission",
+          cmd: () => {
+            const idx = optionKeys.indexOf(store.selected)
+            const next = optionKeys[(idx + 1) % optionKeys.length]
+            setStore("selected", next)
+          },
         },
-      },
-      {
-        key: "return",
-        desc: "Select permission option",
-        group: "Permission",
-        cmd: () => props.onSelect(store.selected),
-      },
-      // Single-key numeric shortcuts (1/2/3) + y/a/n matching Claude Code's approval speed.
-      ...keys.map((k, index) => ({
-        key: String(index + 1),
-        desc: `Pick option ${index + 1}`,
-        group: "Permission",
-        cmd: () => {
-          setStore("selected", k)
-          props.onSelect(k)
+        {
+          key: "return",
+          desc: "Select permission option",
+          group: "Permission",
+          cmd: () => props.onSelect(store.selected),
         },
-      })),
-      ...(keys.includes("once" as keyof T)
-        ? [{ key: "y", desc: "Allow once", group: "Permission", cmd: () => props.onSelect("once" as keyof T) }]
-        : keys.includes("confirm" as keyof T)
-          ? [{ key: "y", desc: "Confirm", group: "Permission", cmd: () => props.onSelect("confirm" as keyof T) }]
+        // Single-key numeric shortcuts (1/2/3) + y/a/n matching Claude Code's approval speed.
+        ...optionKeys.map((k, index) => ({
+          key: String(index + 1),
+          desc: `Pick option ${index + 1}`,
+          group: "Permission",
+          cmd: () => {
+            setStore("selected", k)
+            props.onSelect(k)
+          },
+        })),
+        ...(optionKeys.includes("once" as keyof T)
+          ? [{ key: "y", desc: "Allow once", group: "Permission", cmd: () => props.onSelect("once" as keyof T) }]
+          : optionKeys.includes("confirm" as keyof T)
+            ? [{ key: "y", desc: "Confirm", group: "Permission", cmd: () => props.onSelect("confirm" as keyof T) }]
+            : []),
+        ...(optionKeys.includes("always" as keyof T)
+          ? [{ key: "a", desc: "Allow always", group: "Permission", cmd: () => props.onSelect("always" as keyof T) }]
           : []),
-      ...(keys.includes("always" as keyof T)
-        ? [{ key: "a", desc: "Allow always", group: "Permission", cmd: () => props.onSelect("always" as keyof T) }]
-        : []),
-      ...(keys.includes("reject" as keyof T)
-        ? [{ key: "n", desc: "Reject", group: "Permission", cmd: () => props.onSelect("reject" as keyof T) }]
-        : keys.includes("cancel" as keyof T)
-          ? [{ key: "n", desc: "Cancel", group: "Permission", cmd: () => props.onSelect("cancel" as keyof T) }]
+        ...(optionKeys.includes("reject" as keyof T)
+          ? [{ key: "n", desc: "Reject", group: "Permission", cmd: () => props.onSelect("reject" as keyof T) }]
+          : optionKeys.includes("cancel" as keyof T)
+            ? [{ key: "n", desc: "Cancel", group: "Permission", cmd: () => props.onSelect("cancel" as keyof T) }]
+            : []),
+        ...(props.onAmend
+          ? [
+              {
+                key: "tab",
+                desc: "Amend permission",
+                group: "Permission",
+                cmd: () => props.onAmend!(),
+              },
+            ]
           : []),
-      ...(props.onAmend
-        ? [
-            {
-              key: "tab",
-              desc: "Amend permission",
-              group: "Permission",
-              cmd: () => props.onAmend!(),
-            },
-          ]
-        : []),
-      ...(props.escapeKey
-        ? [
-            {
-              key: "escape",
-              desc: "Reject permission",
-              group: "Permission",
-              cmd: () => props.onSelect(props.escapeKey!),
-            },
-          ]
-        : []),
-      ...(props.escapeKey ? tuiConfig.keybinds.get("app.exit") : []),
-      ...(props.fullscreen ? tuiConfig.keybinds.get("permission.prompt.fullscreen") : []),
-    ],
-  }))
+        ...(props.escapeKey
+          ? [
+              {
+                key: "escape",
+                desc: "Reject permission",
+                group: "Permission",
+                cmd: () => props.onSelect(props.escapeKey!),
+              },
+            ]
+          : []),
+        ...(props.escapeKey ? tuiConfig.keybinds.get("app.exit") : []),
+        ...(props.fullscreen ? tuiConfig.keybinds.get("permission.prompt.fullscreen") : []),
+      ],
+    }
+  })
 
   const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
+  const shortcutHints = createMemo(() => {
+    const items: Array<{ key: string; label: string }> = []
+    if (props.fullscreen) items.push({ key: fullscreenHint(), label: hint() })
+    if (props.onAmend) items.push({ key: "tab", label: "amend" })
+    items.push({ key: `1-${keys().length}`, label: "pick" })
+    items.push({ key: "enter", label: "confirm" })
+    if (props.escapeKey) items.push({ key: "esc", label: props.escapeKey === "cancel" ? "back" : "reject" })
+    return items
+  })
   useRenderer()
 
   const content = () => (
@@ -814,7 +854,7 @@ function Prompt<const T extends Record<string, string>>(props: {
         {props.body}
       </box>
       <box
-        flexDirection={narrow() ? "column" : "row"}
+        flexDirection="column"
         flexShrink={0}
         gap={1}
         paddingTop={1}
@@ -822,11 +862,10 @@ function Prompt<const T extends Record<string, string>>(props: {
         paddingRight={3}
         paddingBottom={1}
         backgroundColor={theme.backgroundElement}
-        justifyContent={narrow() ? "flex-start" : "space-between"}
-        alignItems={narrow() ? "flex-start" : "center"}
+        alignItems="flex-start"
       >
-        <box flexDirection="row" gap={1} flexShrink={0}>
-          <For each={keys}>
+        <box flexDirection="row" flexWrap="wrap" gap={1} flexShrink={0}>
+          <For each={keys()}>
             {(option) => (
               <box
                 paddingLeft={1}
@@ -845,28 +884,19 @@ function Prompt<const T extends Record<string, string>>(props: {
             )}
           </For>
         </box>
-        <box flexDirection="row" gap={2} flexShrink={0}>
-          <Show when={props.fullscreen}>
-            <text fg={theme.text}>
-              {fullscreenHint()} <span style={{ fg: theme.textMuted }}>{hint()}</span>
-            </text>
-          </Show>
-          <Show when={props.onAmend}>
-            <text fg={theme.text}>
-              tab <span style={{ fg: theme.textMuted }}>amend</span>
-            </text>
-          </Show>
-          <text fg={theme.text}>
-            1-{keys.length} <span style={{ fg: theme.textMuted }}>pick</span>
-          </text>
-          <text fg={theme.text}>
-            enter <span style={{ fg: theme.textMuted }}>confirm</span>
-          </text>
-          <Show when={props.escapeKey}>
-            <text fg={theme.text}>
-              esc <span style={{ fg: theme.textMuted }}>{props.escapeKey === "cancel" ? "back" : "reject"}</span>
-            </text>
-          </Show>
+        <box flexDirection="row" flexWrap="wrap" gap={1} flexShrink={0}>
+          <For each={shortcutHints()}>
+            {(item, index) => (
+              <>
+                <Show when={index() > 0}>
+                  <text fg={theme.textMuted}>·</text>
+                </Show>
+                <text fg={theme.text}>
+                  {item.key} <span style={{ fg: theme.textMuted }}>{item.label}</span>
+                </text>
+              </>
+            )}
+          </For>
         </box>
       </box>
     </box>

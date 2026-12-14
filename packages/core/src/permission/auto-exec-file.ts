@@ -27,10 +27,25 @@ const PACKAGE_CONFIG_FILES = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", ".pypi
 const HOOK_CONFIG_FILES = new Set([".pre-commit-config.yaml"])
 
 function splitSegments(filePath: string): string[] {
-  return filePath
-    .toLowerCase()
-    .split(/[\\/]/)
-    .filter((segment) => segment.length > 0 && segment !== ".")
+  const isAbsolute = filePath.startsWith("/") || filePath.startsWith("\\") || /^[a-zA-Z]:[\\/]/.test(filePath)
+  const raw = filePath.toLowerCase().split(/[\\/]/)
+  const out: string[] = []
+  for (const segment of raw) {
+    if (!segment || segment === ".") continue
+    if (segment === "..") {
+      if (out.length > 0 && out[out.length - 1] !== "..") {
+        // Keep Windows drive letter root intact (e.g. "c:").
+        if (!(out.length === 1 && /^[a-z]:$/.test(out[0]!))) {
+          out.pop()
+        }
+      } else if (!isAbsolute) {
+        out.push("..")
+      }
+      continue
+    }
+    out.push(segment)
+  }
+  return out
 }
 
 function endsWithSegments(parts: readonly string[], suffix: readonly string[]): boolean {

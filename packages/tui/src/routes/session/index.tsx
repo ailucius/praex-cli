@@ -45,7 +45,7 @@ import { Locale } from "../../util/locale"
 import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util/status-line"
 import { queuedMessageIDs } from "../../util/queue"
 import { groupActivity, sameActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
-import { cleanCopyText } from "../../util/copy-clean"
+import { stripAnsiCodes } from "../../util/copy-clean"
 import {
   INITIAL_SCROLL_FOLLOW_STATE,
   normalizeMouseScrollDirection,
@@ -56,7 +56,7 @@ import {
   type ScrollMetrics,
 } from "../../util/scroll-follow"
 import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
-import { runReceipt } from "../../util/receipt"
+import { runReceipt, visibleReceipt } from "../../util/receipt"
 import { toolDenied, toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
@@ -400,6 +400,26 @@ export function Session() {
     scroll.scrollTo(scroll.scrollHeight)
   }
 
+  createEffect(() => {
+    // Re-check overflow after resize or content-shrinking toggles so paused auto-follow clears
+    // whenever the transcript fits within the viewport again.
+    dimensions()
+    messages().length
+    revert()?.messageID
+    showDetails()
+    showThinking()
+    permissions().length
+    questions().length
+    if (scrollFollow().following) return
+    const syncViewport = () => {
+      const metrics = readScrollMetrics()
+      if (metrics) dispatchScrollFollow({ type: "viewportChange", metrics })
+    }
+    queueMicrotask(syncViewport)
+    const timer = setTimeout(syncViewport, 16)
+    onCleanup(() => clearTimeout(timer))
+  })
+
   let lastSwitch: string | undefined = undefined
   event.on("message.part.delta", (evt) => {
     if (evt.properties.sessionID !== route.sessionID) return
@@ -429,8 +449,11 @@ export function Session() {
   let seeded = false
   let scroll: ScrollBoxRenderable
   let prompt: PromptRef | undefined
+  const [boundPrompt, setBoundPrompt] = createSignal<PromptRef | undefined>()
+  const promptHasText = createMemo(() => (boundPrompt()?.current.input.length ?? 0) > 0)
   const bind = (r: PromptRef | undefined) => {
     prompt = r
+    setBoundPrompt(r)
     promptRef.set(r)
     if (seeded || !route.prompt || !r) return
     seeded = true
@@ -1023,7 +1046,7 @@ export function Session() {
           return
         }
 
-        const text = cleanCopyText(textParts.map((part) => part.text).join("\n")).trim()
+        const text = stripAnsiCodes(textParts.map((part) => part.text).join("\n")).trim()
         if (!text) {
           toast.show({
             message: "No text content found in last assistant message",
@@ -1052,17 +1075,15 @@ export function Session() {
           const sessionData = session()
           if (!sessionData) return
           const sessionMessages = messages()
-          const transcript = cleanCopyText(
-            formatTranscript(
-              sessionData,
-              sessionMessages.map((msg) => ({ info: msg, parts: sync.data.part[msg.id] ?? [] })),
-              {
-                thinking: showThinking(),
-                toolDetails: showDetails(),
-                assistantMetadata: showAssistantMetadata(),
-                providers: sync.data.provider,
-              },
-            ),
+          const transcript = formatTranscript(
+            sessionData,
+            sessionMessages.map((msg) => ({ info: msg, parts: sync.data.part[msg.id] ?? [] })),
+            {
+              thinking: showThinking(),
+              toolDetails: showDetails(),
+              assistantMetadata: showAssistantMetadata(),
+              providers: sync.data.provider,
+            },
           )
           await clipboard.write?.(transcript)
           toast.show({ message: "Session transcript copied to clipboard", variant: "success" })
@@ -1246,8 +1267,7 @@ export function Session() {
   }))
 
   useBindings(() => ({
-    enabled: () =>
-      dialog.stack.length === 0 && !scrollFollow().following && (!prompt || prompt.current.input.length === 0),
+    enabled: () => dialog.stack.length === 0 && !scrollFollow().following && !promptHasText(),
     priority: 1,
     bindings: tuiConfig.keybinds.get("session.last"),
   }))
@@ -1460,8 +1480,10 @@ export function Session() {
                       onMouseUp={jumpToBottom}
                     >
                       <text fg={theme.text}>
-                        <span style={{ fg: theme.primary }}>↓</span> New output below{" "}
-                        <span style={{ fg: theme.textMuted }}>· End to jump</span>
+                        <span style={{ fg: theme.primary }}>↓</span> New output below
+                        <Show when={!promptHasText()}>
+                          <span style={{ fg: theme.textMuted }}> · End to jump</span>
+                        </Show>
                       </text>
                     </box>
                   </box>
@@ -1872,9 +1894,9 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     )
   })
 
-  // The run receipt (util/receipt) under the closing reply of a finished turn: show it when a turn
-  // is substantial enough to need a rollup (multiple files/steps, failures, or installs) so tiny
-  // 1-2 tool turns do not repeat the exact tool lines sitting directly above.
+  // The run receipt (util/receipt) under the closing reply of a finished turn: suppress redundant
+  // Changed/Ran lines when inline tool rows already rendered above, keeping caveats (Could not run
+  // / Installed) or the full receipt when inline tool details are hidden.
   const receipt = createMemo(() => {
     if (!final() || props.message.error) return []
     const list = messages()
@@ -1884,14 +1906,7 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
     const parts = (role: string) => turn.flatMap((x) => (x.role === role ? (sync.data.part[x.id] ?? []) : []))
     const assistantParts = parts("assistant")
     const asked = parts("user").flatMap((part) => (part.type === "text" && !part.synthetic ? part.text : []))
-    const lines = runReceipt(assistantParts, asked.join("\n"))
-    if (lines.length === 0) return []
-    const toolCount = assistantParts.filter((p) => p.type === "tool").length
-    const hasNotable = lines.some(
-      (l) => l.label === "Could not run" || l.label === "Installed" || l.text.includes("failed") || l.text.includes(","),
-    )
-    if (toolCount <= 3 && !hasNotable) return []
-    return lines
+    return visibleReceipt(runReceipt(assistantParts, asked.join("\n")), ctx.showDetails())
   })
 
   return (
@@ -3038,7 +3053,9 @@ function Task(props: ToolProps) {
     const first = messages().find((x) => x.role === "user")?.time.created
     const assistant = messages().findLast((x) => x.role === "assistant")?.time.completed
     if (!first || !assistant) return 0
-    return assistant - first
+    const sid = sessionID()
+    const waited = sid ? sync.waitMsBetween(sid, first, assistant) : 0
+    return Math.max(0, assistant - first - waited)
   })
 
   const title = createMemo(() =>

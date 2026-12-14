@@ -4,9 +4,10 @@ import type { SessionV1 } from "@opencode-ai/core/v1/session"
 
 export const DEFAULT_LAZY_MCP_THRESHOLD = 12
 export const MCP_LOAD_TOOL_ID = "mcp_load"
+export const MAX_QUERY_ACTIVATIONS = 8
+export const MAX_ACTIVATED_SESSIONS = 500
 
 const MAX_SUMMARY_CHARS = 100
-const MAX_QUERY_ACTIVATIONS = 8
 
 export type LazyMcpSetting = boolean | number | undefined
 
@@ -34,8 +35,23 @@ export function summarizeMcpTool(name: string, description: string | undefined):
   return { name, description: compact }
 }
 
+function touchSessionLru(sessionID: string, set: Set<string>): void {
+  if (activatedBySession.has(sessionID)) {
+    activatedBySession.delete(sessionID)
+  }
+  activatedBySession.set(sessionID, set)
+  while (activatedBySession.size > MAX_ACTIVATED_SESSIONS) {
+    const oldest = activatedBySession.keys().next().value
+    if (oldest === undefined) break
+    activatedBySession.delete(oldest)
+  }
+}
+
 export function getActivatedMcpTools(sessionID: string, messages?: readonly SessionV1.WithParts[]): Set<string> {
-  const active = new Set<string>(activatedBySession.get(sessionID))
+  const existing = activatedBySession.get(sessionID)
+  if (existing) touchSessionLru(sessionID, existing)
+  const active = new Set<string>(existing)
+  let recovered = false
   if (messages) {
     for (const msg of messages) {
       if (msg.info.role !== "assistant") continue
@@ -45,25 +61,28 @@ export function getActivatedMcpTools(sessionID: string, messages?: readonly Sess
         const loaded = part.state.metadata?.activatedTools
         if (Array.isArray(loaded)) {
           for (const name of loaded) {
-            if (typeof name === "string" && name) active.add(name)
+            if (typeof name === "string" && name && !active.has(name)) {
+              active.add(name)
+              recovered = true
+            }
           }
         }
       }
     }
   }
+  if (recovered) {
+    touchSessionLru(sessionID, new Set(active))
+  }
   return active
 }
 
 export function activateMcpTools(sessionID: string, toolNames: readonly string[]): string[] {
-  let set = activatedBySession.get(sessionID)
-  if (!set) {
-    set = new Set<string>()
-    activatedBySession.set(sessionID, set)
-  }
+  const set = activatedBySession.get(sessionID) ?? new Set<string>()
   const unique = Array.from(new Set(toolNames.filter((name) => name.length > 0))).toSorted((a, b) =>
     a.localeCompare(b),
   )
   for (const name of unique) set.add(name)
+  touchSessionLru(sessionID, set)
   return unique
 }
 
@@ -71,25 +90,42 @@ export function clearActivatedMcpTools(sessionID: string): void {
   activatedBySession.delete(sessionID)
 }
 
+export function activatedSessionCount(): number {
+  return activatedBySession.size
+}
+
 export function matchMcpTools(
   available: readonly McpToolSummary[],
   request: { tools?: readonly string[]; query?: string },
 ): string[] {
   const matched = new Set<string>()
+  const wildcardMatched = new Set<string>()
 
   if (Array.isArray(request.tools)) {
+    const sortedAvailable = available.toSorted((a, b) => a.name.localeCompare(b.name))
     for (const raw of request.tools) {
       const pattern = raw.trim()
       if (!pattern) continue
       const lower = pattern.toLowerCase()
       const hasWildcard = /[*?]/.test(pattern)
-      for (const item of available) {
+      for (const item of sortedAvailable) {
         const nameLower = item.name.toLowerCase()
-        if (nameLower === lower || (hasWildcard && Wildcard.match(nameLower, lower))) {
-          matched.add(item.name)
+        if (!hasWildcard) {
+          if (nameLower === lower) matched.add(item.name)
+        } else if (Wildcard.match(nameLower, lower)) {
+          wildcardMatched.add(item.name)
         }
       }
     }
+  }
+
+  // Cap wildcard expansions (e.g. tools: ["*"]) so a single broad pattern cannot flood context.
+  if (wildcardMatched.size > 0) {
+    const capped = Array.from(wildcardMatched)
+      .filter((name) => !matched.has(name))
+      .toSorted((a, b) => a.localeCompare(b))
+      .slice(0, MAX_QUERY_ACTIVATIONS)
+    for (const name of capped) matched.add(name)
   }
 
   const query = request.query?.trim().toLowerCase()

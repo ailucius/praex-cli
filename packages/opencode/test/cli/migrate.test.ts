@@ -211,4 +211,78 @@ describe("praex migrate", () => {
       expect(existsSync(configFile)).toBe(false)
     })
   })
+
+  test("prefers existing praex.jsonc preserving comments, enforces 0o600 chmod, skips unchanged instructions, reports skipped settings keys, and sorts backups numerically", async () => {
+    await withTempEnv(async ({ homeDir, configDir }) => {
+      await fs.mkdir(path.join(homeDir, ".claude"), { recursive: true })
+
+      // Existing praex.jsonc with comments and loose 0o644 permissions
+      const jsoncFile = path.join(configDir, "praex.jsonc")
+      const originalJsonc = [
+        "{",
+        "  // Keep my personal comment intact",
+        '  "model": "praex-cloud/faber-ii"',
+        "}",
+        "",
+      ].join("\n")
+      await fs.writeFile(jsoncFile, originalJsonc)
+      if (process.platform !== "win32") await fs.chmod(jsoncFile, 0o644)
+
+      await fs.writeFile(
+        path.join(homeDir, ".claude", "settings.json"),
+        JSON.stringify({
+          theme: "dark",
+          hooks: { PreToolUse: [] },
+          env: {
+            ANTHROPIC_API_KEY: "sk-secret",
+            CUSTOM_FLAG: "1",
+          },
+          mcpServers: {
+            gh: { command: "npx", args: ["-y", "@mcp/gh"] },
+          },
+        }),
+      )
+      await fs.writeFile(path.join(homeDir, ".claude", "CLAUDE.md"), "# Rules\nBe concise.\n")
+
+      const fixedDate = new Date("2026-12-14T07:00:00.000Z")
+      const first = await runMigrate({ source: "claude", homeDir, configDir, now: () => fixedDate })
+      expect(first.action).toBe("migrate")
+      expect(first.configFile).toBe(jsoncFile)
+      expect(first.skipped.some((s) => s.includes("hooks") && s.includes("theme"))).toBe(true)
+      expect(first.skipped.some((s) => s.includes("CUSTOM_FLAG"))).toBe(true)
+
+      const updatedRaw = await fs.readFile(jsoncFile, "utf8")
+      expect(updatedRaw).toContain("// Keep my personal comment intact")
+      expect(updatedRaw).toContain('"gh"')
+      if (process.platform !== "win32") {
+        expect((await fs.stat(jsoncFile)).mode & 0o777).toBe(0o600)
+        expect((await fs.stat(path.join(first.backupDir!, "manifest.json"))).mode & 0o777).toBe(0o600)
+        expect((await fs.stat(path.join(first.backupDir!, "praex.jsonc"))).mode & 0o777).toBe(0o600)
+      }
+
+      // Second identical run is a clean noop (does not rewrite unchanged instruction file or create another backup)
+      const second = await runMigrate({ source: "claude", homeDir, configDir, now: () => fixedDate })
+      expect(second.action).toBe("noop")
+      expect(second.backupDir).toBeUndefined()
+      expect(second.skipped.some((s) => s.includes("already up to date"))).toBe(true)
+
+      // Numeric backup sorting: -10 must sort newer than -2
+      const backupsRoot = path.join(configDir, "backups")
+      const b2 = path.join(backupsRoot, "migrate-20261214T080000-000-2")
+      const b10 = path.join(backupsRoot, "migrate-20261214T080000-000-10")
+      await fs.mkdir(b2, { recursive: true })
+      await fs.mkdir(b10, { recursive: true })
+      await fs.writeFile(
+        path.join(b2, "manifest.json"),
+        JSON.stringify({ version: 1, timestamp: "2026-12-14T08:00:00.000Z", sources: ["claude"], files: [] }),
+      )
+      await fs.writeFile(
+        path.join(b10, "manifest.json"),
+        JSON.stringify({ version: 1, timestamp: "2026-12-14T08:00:00.000Z", sources: ["claude"], files: [] }),
+      )
+      const rev = await runMigrate({ revert: true, configDir })
+      expect(rev.action).toBe("revert")
+      expect(rev.backupDir).toBe(b10)
+    })
+  })
 })

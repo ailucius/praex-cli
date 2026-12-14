@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { parse as parseJsonc, type ParseError } from "jsonc-parser"
+import { applyEdits, modify, parse as parseJsonc, type ParseError } from "jsonc-parser"
 import { Global } from "@opencode-ai/core/global"
 import { cmd } from "./cmd"
 
@@ -138,7 +138,47 @@ function hasSensitiveEnvOrHeaders(entry: Record<string, unknown>): boolean {
   return false
 }
 
-async function readJsonFile(filePath: string): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; missing?: boolean; error?: string }> {
+async function writePrivateFile(filePath: string, content: string | Buffer): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  await fs.writeFile(filePath, content, { mode: 0o600 })
+  if (process.platform !== "win32") {
+    await fs.chmod(filePath, 0o600)
+  }
+}
+
+function resolveConfigFile(configDir: string): string {
+  const jsonc = path.join(configDir, "praex.jsonc")
+  if (existsSync(jsonc)) return jsonc
+  return path.join(configDir, "praex.json")
+}
+
+function patchJsoncConfig(
+  rawText: string,
+  updates: {
+    addSchema?: string
+    addedMcp: Record<string, Record<string, unknown>>
+    instructions?: string[]
+  },
+): string {
+  const formattingOptions = { insertSpaces: true, tabSize: 2 }
+  let text = rawText
+  const setPath = (jsonPath: (string | number)[], value: unknown) => {
+    const edits = modify(text, jsonPath, value, { formattingOptions })
+    text = applyEdits(text, edits)
+  }
+  if (updates.addSchema) setPath(["$schema"], updates.addSchema)
+  for (const [name, entry] of Object.entries(updates.addedMcp)) {
+    setPath(["mcp", name], entry)
+  }
+  if (updates.instructions) {
+    setPath(["instructions"], updates.instructions)
+  }
+  return text.endsWith("\n") ? text : text + "\n"
+}
+
+async function readJsonFile(
+  filePath: string,
+): Promise<{ ok: true; data: Record<string, unknown>; raw: string } | { ok: false; missing?: boolean; error?: string }> {
   let raw: string
   try {
     raw = await fs.readFile(filePath, "utf8")
@@ -151,7 +191,7 @@ async function readJsonFile(filePath: string): Promise<{ ok: true; data: Record<
   if (errors.length > 0 || !isRecord(parsed)) {
     return { ok: false, error: `Could not parse JSON object in ${filePath}` }
   }
-  return { ok: true, data: parsed }
+  return { ok: true, data: parsed, raw }
 }
 
 async function readTomlFile(filePath: string): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; missing?: boolean; error?: string }> {
@@ -183,23 +223,41 @@ async function createBackupDir(backupsRoot: string, now: Date): Promise<string> 
   return candidate
 }
 
+const BACKUP_DIR_RE = /^migrate-(\d{8}T\d{6}-\d{3})(?:-(\d+))?$/
+
 async function findLatestBackupDir(backupsRoot: string): Promise<string | undefined> {
   const entries = await fs.readdir(backupsRoot, { withFileTypes: true }).catch(() => [])
-  const dirs = entries
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith("migrate-"))
-    .map((entry) => entry.name)
-    .toSorted()
-    .toReversed()
-  for (const dir of dirs) {
-    const full = path.join(backupsRoot, dir)
-    if (existsSync(path.join(full, "manifest.json"))) return full
+  const candidates: Array<{ full: string; name: string; ts?: string; seq: number; mtimeMs: number }> = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith("migrate-")) continue
+    const full = path.join(backupsRoot, entry.name)
+    const manifestPath = path.join(full, "manifest.json")
+    if (!existsSync(manifestPath)) continue
+    const st = await fs.stat(manifestPath).catch(() => undefined)
+    const match = BACKUP_DIR_RE.exec(entry.name)
+    candidates.push({
+      full,
+      name: entry.name,
+      ts: match?.[1],
+      seq: match?.[2] ? Number.parseInt(match[2], 10) : 0,
+      mtimeMs: st?.mtimeMs ?? 0,
+    })
   }
-  return undefined
+  candidates.sort((a, b) => {
+    if (a.ts && b.ts) {
+      const tsCmp = b.ts.localeCompare(a.ts)
+      if (tsCmp !== 0) return tsCmp
+      if (b.seq !== a.seq) return b.seq - a.seq
+    }
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs
+    return b.name.localeCompare(a.name, undefined, { numeric: true })
+  })
+  return candidates[0]?.full
 }
 
 export async function revertMigration(opts: Pick<MigrateOptions, "configDir"> = {}): Promise<MigrateResult> {
   const configDir = opts.configDir ?? Global.Path.config
-  const configFile = path.join(configDir, "praex.json")
+  const configFile = resolveConfigFile(configDir)
   const backupsRoot = path.join(configDir, "backups")
 
   const latestDir = await findLatestBackupDir(backupsRoot)
@@ -228,8 +286,7 @@ export async function revertMigration(opts: Pick<MigrateOptions, "configDir"> = 
     if (record.existed && record.backupName) {
       const backupPath = path.join(latestDir, record.backupName)
       const content = await fs.readFile(backupPath)
-      await fs.mkdir(path.dirname(record.target), { recursive: true })
-      await fs.writeFile(record.target, content, { mode: 0o600 })
+      await writePrivateFile(record.target, content)
       restoredFiles.push(record.target)
       changes.push(`Restored ${record.target}`)
     } else if (!record.existed) {
@@ -272,7 +329,8 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
   const dryRun = opts.dryRun === true
   const homeDir = opts.homeDir ?? os.homedir()
   const configDir = opts.configDir ?? Global.Path.config
-  const configFile = path.join(configDir, "praex.json")
+  const configFile = resolveConfigFile(configDir)
+  const configName = path.basename(configFile)
   const now = (opts.now ?? (() => new Date()))()
 
   const detectedSources: Array<"claude" | "codex"> = []
@@ -282,22 +340,27 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
   const importedMcp: string[] = []
   const importedInstructions: string[] = []
 
-  // Load existing Praex config if present (preserving all existing user settings)
+  // Load existing Praex config if present (preserving all existing user settings and JSONC comments)
   let existingConfig: Record<string, unknown> = {}
+  let existingConfigRaw: string | undefined
   const existingRead = await readJsonFile(configFile)
   if (existingRead.ok) {
     existingConfig = existingRead.data
+    existingConfigRaw = existingRead.raw
   } else if (!existingRead.missing && existingRead.error) {
     throw new Error(`Existing ${configFile} is invalid JSON: ${existingRead.error}`)
   }
 
   const mergedConfig: Record<string, unknown> = structuredClone(existingConfig)
-  if (!mergedConfig.$schema) mergedConfig.$schema = "https://praex.ai/config.json"
+  const addedSchema = !mergedConfig.$schema ? "https://praex.ai/config.json" : undefined
+  if (addedSchema) mergedConfig.$schema = addedSchema
 
   const existingMcp: Record<string, unknown> = isRecord(mergedConfig.mcp) ? { ...mergedConfig.mcp } : {}
+  const addedMcp: Record<string, Record<string, unknown>> = {}
   const existingInstructions: string[] = Array.isArray(mergedConfig.instructions)
     ? mergedConfig.instructions.filter((item): item is string => typeof item === "string")
     : []
+  const initialInstructionsCount = existingInstructions.length
 
   const pendingInstructionFiles: Array<{ target: string; content: string; label: string }> = []
 
@@ -308,13 +371,36 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
       return
     }
     if (name in existingMcp) {
-      skipped.push(`mcp.${name} (already configured in praex.json)`)
+      skipped.push(`mcp.${name} (already configured in ${configName})`)
       return
     }
     existingMcp[name] = converted
+    addedMcp[name] = converted
     importedMcp.push(name)
     const redactedNote = hasSensitiveEnvOrHeaders(converted) ? " (credentials preserved privately, values omitted from log)" : ""
     changes.push(`Import MCP server "${name}" from ${origin} (${String(converted.type)})${redactedNote}`)
+  }
+
+  const queueInstructionFile = async (sourceLabel: string, sourcePath: string, targetPath: string, content: string) => {
+    const priorContent = await fs.readFile(targetPath, "utf8").catch(() => undefined)
+    const alreadyRegistered = existingInstructions.includes(targetPath)
+    const contentUnchanged = priorContent === content
+    if (contentUnchanged && alreadyRegistered) {
+      skipped.push(`${sourceLabel} instructions (${targetPath} already up to date)`)
+      return
+    }
+    if (!contentUnchanged) {
+      pendingInstructionFiles.push({
+        target: targetPath,
+        content,
+        label: sourcePath,
+      })
+    }
+    if (!alreadyRegistered) {
+      existingInstructions.push(targetPath)
+    }
+    importedInstructions.push(targetPath)
+    changes.push(`Import ${sourceLabel} instructions from ${sourcePath} to ${targetPath}`)
   }
 
   // 1. Claude Code (~/.claude/settings.json, ~/.claude.json, ~/.claude/CLAUDE.md)
@@ -331,10 +417,23 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
         }
       }
       if (isRecord(claudeSettings.data.env)) {
-        const secretCount = Object.keys(claudeSettings.data.env).filter((k) => SECRET_KEY_RE.test(k)).length
-        if (secretCount > 0) {
-          skipped.push(`Claude settings env (${secretCount} secret environment variable${secretCount === 1 ? "" : "s"} not copied into praex.json)`)
+        const envKeys = Object.keys(claudeSettings.data.env)
+        const secretKeys = envKeys.filter((k) => SECRET_KEY_RE.test(k))
+        const nonSecretKeys = envKeys.filter((k) => !SECRET_KEY_RE.test(k))
+        if (secretKeys.length > 0) {
+          skipped.push(
+            `Claude settings env (${secretKeys.length} secret environment variable${secretKeys.length === 1 ? "" : "s"} not copied into ${configName})`,
+          )
         }
+        if (nonSecretKeys.length > 0) {
+          skipped.push(`Claude settings env keys not imported: ${nonSecretKeys.toSorted().join(", ")}`)
+        }
+      }
+      const unsupportedKeys = Object.keys(claudeSettings.data)
+        .filter((k) => k !== "mcpServers" && k !== "env")
+        .toSorted()
+      if (unsupportedKeys.length > 0) {
+        skipped.push(`Claude settings keys not imported: ${unsupportedKeys.join(", ")}`)
       }
     } else if (!claudeSettings.missing && claudeSettings.error) {
       warnings.push(claudeSettings.error)
@@ -358,16 +457,7 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
     if (claudeMd !== undefined && claudeMd.trim().length > 0) {
       foundClaude = true
       const targetPath = path.join(configDir, "imported", "claude-instructions.md")
-      pendingInstructionFiles.push({
-        target: targetPath,
-        content: claudeMd,
-        label: "~/.claude/CLAUDE.md",
-      })
-      if (!existingInstructions.includes(targetPath)) {
-        existingInstructions.push(targetPath)
-      }
-      importedInstructions.push(targetPath)
-      changes.push(`Import Claude instructions from ${claudeMdPath} to ${targetPath}`)
+      await queueInstructionFile("Claude", claudeMdPath, targetPath, claudeMd)
     }
 
     if (foundClaude) detectedSources.push("claude")
@@ -398,16 +488,7 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
         const text = await fs.readFile(resolved, "utf8").catch(() => undefined)
         if (text && text.trim().length > 0) {
           const targetPath = path.join(configDir, "imported", "codex-instructions.md")
-          pendingInstructionFiles.push({
-            target: targetPath,
-            content: text,
-            label: resolved,
-          })
-          if (!existingInstructions.includes(targetPath)) {
-            existingInstructions.push(targetPath)
-          }
-          importedInstructions.push(targetPath)
-          changes.push(`Import Codex instructions from ${resolved} to ${targetPath}`)
+          await queueInstructionFile("Codex", resolved, targetPath, text)
         }
       }
     } else if (!codexConfig.missing && codexConfig.error) {
@@ -415,7 +496,10 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
     }
   }
 
-  if (detectedSources.length === 0 || (importedMcp.length === 0 && pendingInstructionFiles.length === 0)) {
+  const instructionsConfigChanged = existingInstructions.length !== initialInstructionsCount
+  const configChanged = importedMcp.length > 0 || instructionsConfigChanged
+
+  if (detectedSources.length === 0 || (!configChanged && pendingInstructionFiles.length === 0)) {
     return {
       action: dryRun ? "dry-run" : "noop",
       sources: detectedSources,
@@ -452,24 +536,35 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
   const backupDir = await createBackupDir(backupsRoot, now)
   const manifestFiles: BackupFileRecord[] = []
 
-  const targetsToWrite: Array<{ target: string; content: string; backupName: string }> = [
-    {
+  const targetsToWrite: Array<{ target: string; content: string; backupName: string }> = []
+  if (configChanged) {
+    const serializedConfig =
+      configFile.endsWith(".jsonc") && existingConfigRaw !== undefined
+        ? patchJsoncConfig(existingConfigRaw, {
+            addSchema: addedSchema,
+            addedMcp,
+            ...(instructionsConfigChanged ? { instructions: existingInstructions } : {}),
+          })
+        : JSON.stringify(mergedConfig, null, 2) + "\n"
+    targetsToWrite.push({
       target: configFile,
-      content: JSON.stringify(mergedConfig, null, 2) + "\n",
-      backupName: "praex.json",
-    },
-    ...pendingInstructionFiles.map((item, idx) => ({
+      content: serializedConfig,
+      backupName: configName,
+    })
+  }
+  for (const [idx, item] of pendingInstructionFiles.entries()) {
+    targetsToWrite.push({
       target: item.target,
       content: item.content,
       backupName: `instruction-${idx}-${path.basename(item.target)}`,
-    })),
-  ]
+    })
+  }
 
   for (const item of targetsToWrite) {
     const existed = existsSync(item.target)
     if (existed) {
       const prior = await fs.readFile(item.target)
-      await fs.writeFile(path.join(backupDir, item.backupName), prior, { mode: 0o600 })
+      await writePrivateFile(path.join(backupDir, item.backupName), prior)
       manifestFiles.push({ target: item.target, existed: true, backupName: item.backupName })
     } else {
       manifestFiles.push({ target: item.target, existed: false })
@@ -482,12 +577,11 @@ export async function runMigrate(opts: MigrateOptions = {}): Promise<MigrateResu
     sources: detectedSources,
     files: manifestFiles,
   }
-  await fs.writeFile(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 })
+  await writePrivateFile(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
 
-  // Write imported files and updated praex.json
+  // Write imported files and updated Praex config with strict 0o600 permissions
   for (const item of targetsToWrite) {
-    await fs.mkdir(path.dirname(item.target), { recursive: true })
-    await fs.writeFile(item.target, item.content, { mode: 0o600 })
+    await writePrivateFile(item.target, item.content)
   }
 
   return {

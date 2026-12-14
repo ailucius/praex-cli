@@ -41,8 +41,12 @@ export const OPEN_WITH_APPS: Record<string, readonly string[]> = {
 
 export type OpenPlan =
   | { kind: "default" }
-  | { kind: "exec"; cmd: string; args: string[] }
+  | { kind: "exec"; cmd: string; args: string[]; cwd?: string }
   | { kind: "refused"; reason: string }
+
+function isWindowsBatchShim(filePath: string): boolean {
+  return /\.(?:cmd|bat)$/i.test(filePath)
+}
 
 /**
  * How to open `path` with `app`. Only absolute paths, and only apps from the allowlist; on
@@ -64,8 +68,18 @@ export async function planOpenPath(
     const resolved = await Promise.resolve(resolveAppPath(app)).catch(() => null)
     // not installed: fall back to the default opener, as before
     if (!resolved) return { kind: "default" }
+    if (app === "powershell") {
+      if (isWindowsBatchShim(resolved)) {
+        return { kind: "exec", cmd: "cmd.exe", args: ["/d", "/c", resolved, "-NoExit"], cwd: path }
+      }
+      return { kind: "exec", cmd: resolved, args: ["-NoExit"], cwd: path }
+    }
+    if (isWindowsBatchShim(resolved)) {
+      return { kind: "exec", cmd: "cmd.exe", args: ["/d", "/c", resolved, path], cwd: path }
+    }
     return { kind: "exec", cmd: resolved, args: [path] }
   }
+  if (app === "Sublime Text") return { kind: "exec", cmd: "subl", args: [path] }
   if (app === "ghostty") return { kind: "exec", cmd: app, args: [`--working-directory=${path}`] }
   if (app === "gnome-terminal") return { kind: "exec", cmd: app, args: ["--working-directory", path] }
   if (app === "konsole") return { kind: "exec", cmd: app, args: ["--workdir", path] }

@@ -1940,6 +1940,23 @@ describe("symlinks", () => {
     expect(asks(`rm -f ${scratch}/lnk/x`, temp)).toBe(`${OUTSIDE} (through the link ${scratch}/lnk/x)`)
     expect(asks(`rm -rf ${scratch}/lnk/x`, temp)).toBe(`${OUTSIDE} (through the link ${scratch}/lnk/x)`)
   })
+
+  test("checkWritePaths resolves symlinks before inside, inScratch, and runsCode checks", () => {
+    const temp = { ...links, scratch: [scratch] }
+    // Symlink inside project pointing outside project (existing dir + non-existent child)
+    expect(checkWritePaths([path.join(proj, "out", "new-file.txt")], temp)).toContain("outside the project folder")
+    // Dangling symlink inside project pointing outside project
+    expect(checkWritePaths([path.join(proj, "gone")], temp)).toContain("outside the project folder")
+    // Symlink inside project pointing to a git hook
+    expect(checkWritePaths([path.join(proj, "hook")], temp)).toContain("git's own files")
+    expect(checkWritePaths([path.join(proj, "hooks", "new-hook")], temp)).toContain("git's own files")
+    // Symlink inside project pointing to ~/.bashrc
+    expect(checkWritePaths([path.join(proj, "rc")], temp)).toContain("outside the project folder")
+    // Symlink inside scratch (/tmp) pointing to home folder cannot hide behind inScratch
+    expect(checkWritePaths([path.join(scratch, "lnk", ".bashrc")], temp)).toContain("outside the project folder")
+    // Plain scratch file remains allowed
+    expect(checkWritePaths([path.join(scratch, "plain.txt")], temp)).toBeUndefined()
+  })
 })
 
 describe("browser permissions: the guard reason comes from metadata.risk", () => {

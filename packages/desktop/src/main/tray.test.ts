@@ -10,16 +10,33 @@ import {
   type TrayInstance,
 } from "./tray"
 
-function fakeImage(size: { width: number; height: number } | null): TrayImage {
+function fakeImage(size: { width: number; height: number } | null) {
   let current = size
-  return {
+  let template = false
+  const representations: Array<{ scaleFactor: number; width?: number; height?: number }> = []
+  const img: TrayImage & { readonly isTemplate: boolean; readonly representations: typeof representations } = {
     isEmpty: () => current === null,
     getSize: () => current ?? { width: 0, height: 0 },
     resize(next) {
-      current = next
-      return this
+      return fakeImage({ width: next.width, height: next.height })
+    },
+    setTemplateImage(option) {
+      template = option
+    },
+    toPNG() {
+      return Buffer.from(`png:${current?.width ?? 0}x${current?.height ?? 0}`)
+    },
+    addRepresentation(options) {
+      representations.push({ scaleFactor: options.scaleFactor, width: options.width, height: options.height })
+    },
+    get isTemplate() {
+      return template
+    },
+    get representations() {
+      return representations
     },
   }
+  return img
 }
 
 function makeFakeElectron(opts?: {
@@ -31,6 +48,7 @@ function makeFakeElectron(opts?: {
   let destroyed = 0
   let tooltip = ""
   let menuTemplate: MenuItemConstructorOptions[] = []
+  let createdIcon: ReturnType<typeof fakeImage> | undefined
   const clickHandlers: (() => void)[] = []
   let isDestroyed = false
 
@@ -56,8 +74,9 @@ function makeFakeElectron(opts?: {
       }
       return fakeImage(null)
     },
-    createTray() {
+    createTray(icon) {
       created++
+      createdIcon = icon as ReturnType<typeof fakeImage>
       if (opts?.throwOnCreate) throw new Error("StatusNotifierWatcher unavailable")
       return instance
     },
@@ -81,6 +100,9 @@ function makeFakeElectron(opts?: {
     get menuTemplate() {
       return menuTemplate
     },
+    get createdIcon() {
+      return createdIcon
+    },
     triggerClick() {
       for (const fn of clickHandlers) fn()
     },
@@ -102,7 +124,7 @@ describe("shouldCreateAppTray", () => {
 describe("trayIconCandidates", () => {
   test("picks platform-appropriate icon order across candidate directories", () => {
     expect(trayIconCandidates({ platform: "win32", iconDirs: ["/res/icons"] })[0]).toBe("/res/icons/icon.ico")
-    expect(trayIconCandidates({ platform: "darwin", iconDirs: ["/res/icons"] })[0]).toBe("/res/icons/16x16.png")
+    expect(trayIconCandidates({ platform: "darwin", iconDirs: ["/res/icons"] })[0]).toBe("/res/icons/64x64.png")
     expect(trayIconCandidates({ platform: "linux", iconDirs: ["/res/icons"] })[0]).toBe("/res/icons/24x24.png")
   })
 })
@@ -170,8 +192,8 @@ describe("createAppTray", () => {
     expect(fake.destroyed).toBe(1)
   })
 
-  test("does not bind left-click opener on macOS where menu bar click opens context menu", () => {
-    const fake = makeFakeElectron({ availableIcon: "16x16.png" })
+  test("does not bind left-click opener on macOS, resizes icon to 18x18 (@2x), and marks it template", () => {
+    const fake = makeFakeElectron({ availableIcon: "64x64.png", iconSize: { width: 64, height: 64 } })
     const actions = noopActions()
     const handle = createAppTray({
       isPackaged: true,
@@ -184,6 +206,9 @@ describe("createAppTray", () => {
     })
 
     expect(handle.active).toBe(true)
+    expect(fake.createdIcon?.getSize()).toEqual({ width: 18, height: 18 })
+    expect(fake.createdIcon?.isTemplate).toBe(true)
+    expect(fake.createdIcon?.representations).toEqual([{ scaleFactor: 2, width: 36, height: 36 }])
     fake.triggerClick()
     expect(actions.calls).toEqual([])
     handle.destroy()

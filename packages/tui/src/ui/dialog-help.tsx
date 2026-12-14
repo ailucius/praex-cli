@@ -1,4 +1,4 @@
-import { TextAttributes } from "@opentui/core"
+import { ScrollBoxRenderable, TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, For, onMount, Show } from "solid-js"
 import { useTheme, selectedForeground } from "../context/theme"
@@ -8,16 +8,16 @@ import { useBindings, useCommandShortcut, useCommandSlashes } from "../keymap"
 // Everything here is read from the live keymap and command registry, so the reference can
 // only describe keys and slash commands that exist in this build.
 const KEYS: { command?: string; key?: string; label: string; fallback?: string }[] = [
-  { key: "?", label: "Show this help (empty prompt)" },
-  { command: "command.palette.show", label: "Open command palette" },
+  { key: "?", label: "Show this help" },
+  { command: "command.palette.show", label: "Command palette" },
   { command: "model.list", label: "Switch model", fallback: "alt+p" },
   { command: "variant.cycle", label: "Cycle model effort", fallback: "ctrl+t" },
   { command: "agent.cycle", label: "Switch agent (Build / Plan)" },
-  { command: "permission.mode.cycle", label: "Cycle mode (manual / auto / plan)" },
-  { command: "session.toggle.activity", label: "Expand activity and full diffs", fallback: "ctrl+o" },
+  { command: "permission.mode.cycle", label: "Cycle approval mode" },
+  { command: "session.toggle.activity", label: "Expand activity and diffs", fallback: "ctrl+o" },
   { command: "prompt.stash", label: "Stash or restore prompt", fallback: "ctrl+s" },
-  { command: "prompt.editor", label: "Write prompt in $EDITOR", fallback: "ctrl+g" },
-  { key: "tab", label: "Amend permission (in approval prompt)" },
+  { command: "prompt.editor", label: "Edit prompt in $EDITOR", fallback: "ctrl+g" },
+  { key: "tab", label: "Amend approval prompt" },
   { command: "session.new", label: "Start a new session" },
   { command: "session.list", label: "Browse sessions" },
   { command: "input.newline", label: "Insert a newline", fallback: "shift+enter" },
@@ -53,12 +53,23 @@ export function DialogHelp() {
     shortcut: item.command ? useCommandShortcut(item.command) : () => item.key ?? "",
   }))
   const [tab, setTab] = createSignal<Tab>("General")
+  let scroll: ScrollBoxRenderable | undefined
 
   onMount(() => dialog.setSize("large"))
 
+  const switchTab = (next: Tab) => {
+    setTab(next)
+    if (scroll && !scroll.isDestroyed) scroll.scrollTo(0)
+  }
+
   const stepTab = (dir: -1 | 1) => {
     const idx = TABS.indexOf(tab())
-    setTab(TABS[(idx + dir + TABS.length) % TABS.length]!)
+    switchTab(TABS[(idx + dir + TABS.length) % TABS.length]!)
+  }
+
+  const scrollBy = (delta: number) => {
+    if (!scroll || scroll.isDestroyed) return
+    scroll.scrollBy(delta)
   }
 
   const keys = createMemo(() =>
@@ -67,6 +78,15 @@ export function DialogHelp() {
       return key ? [{ key, label: item.label }] : []
     }),
   )
+  const twoColShortcuts = createMemo(() => dimensions().width >= 88)
+  const keyPairs = createMemo(() => {
+    const list = keys()
+    const half = Math.ceil(list.length / 2)
+    return Array.from({ length: half }, (_, i) => ({
+      left: list[i]!,
+      right: list[i + half],
+    }))
+  })
   const commandPriority = [
     "/help",
     "/models",
@@ -103,7 +123,7 @@ export function DialogHelp() {
         return a.key.localeCompare(b.key)
       }),
   )
-  const keyWidth = createMemo(() => Math.max(12, ...keys().map((item) => item.key.length)) + 1)
+  const keyWidth = createMemo(() => Math.max(11, ...keys().map((item) => item.key.length)) + 1)
   const cmdWidth = createMemo(() => Math.max(12, ...commands().map((item) => item.key.length)) + 1)
 
   useBindings(() => ({
@@ -111,6 +131,12 @@ export function DialogHelp() {
       { key: "left", desc: "Previous help tab", group: "Dialog", cmd: () => stepTab(-1) },
       { key: "right", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
       { key: "tab", desc: "Next help tab", group: "Dialog", cmd: () => stepTab(1) },
+      { key: "up", desc: "Scroll help up", group: "Dialog", cmd: () => scrollBy(-1) },
+      { key: "k", desc: "Scroll help up", group: "Dialog", cmd: () => scrollBy(-1) },
+      { key: "down", desc: "Scroll help down", group: "Dialog", cmd: () => scrollBy(1) },
+      { key: "j", desc: "Scroll help down", group: "Dialog", cmd: () => scrollBy(1) },
+      { key: "pageup", desc: "Scroll help page up", group: "Dialog", cmd: () => scrollBy(-Math.max(4, listHeight() - 2)) },
+      { key: "pagedown", desc: "Scroll help page down", group: "Dialog", cmd: () => scrollBy(Math.max(4, listHeight() - 2)) },
       { key: "?", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
       { key: "return", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
       { key: "escape", desc: "Close help", group: "Dialog", cmd: () => dialog.clear() },
@@ -133,7 +159,7 @@ export function DialogHelp() {
                 paddingLeft={1}
                 paddingRight={1}
                 backgroundColor={tab() === name ? theme.primary : undefined}
-                onMouseUp={() => setTab(name)}
+                onMouseUp={() => switchTab(name)}
               >
                 <text fg={tab() === name ? selectedForeground(theme, theme.primary) : theme.textMuted}>{name}</text>
               </box>
@@ -141,23 +167,47 @@ export function DialogHelp() {
           </For>
         </box>
         <text fg={theme.textMuted} onMouseUp={() => dialog.clear()}>
-          ←/→ tab · esc
+          ↑/↓ scroll · ←/→ tab · esc
         </text>
       </box>
-      <scrollbox maxHeight={listHeight()}>
+      <scrollbox ref={(r) => (scroll = r)} maxHeight={listHeight()}>
         <Show when={tab() === "General"}>
           <box flexDirection="column" gap={1} paddingBottom={1}>
             <text fg={theme.textMuted} wrapMode="word">
               Praex reads, edits and runs code in your repository. Use ! for inline shell, / for commands, @ for files,
-              and ? on an empty prompt for all shortcuts.
+              and ? on an empty prompt for help.
             </text>
             <box flexDirection="column" gap={0}>
               <text attributes={TextAttributes.BOLD} fg={theme.text}>
                 Shortcuts
               </text>
-              <box flexDirection="column" paddingLeft={2}>
-                <For each={keys()}>{(item) => <Row k={item.key} v={item.label} width={keyWidth()} />}</For>
-              </box>
+              <Show
+                when={twoColShortcuts()}
+                fallback={
+                  <box flexDirection="column" paddingLeft={2}>
+                    <For each={keys()}>{(item) => <Row k={item.key} v={item.label} width={keyWidth()} />}</For>
+                  </box>
+                }
+              >
+                <box flexDirection="column" paddingLeft={2}>
+                  <For each={keyPairs()}>
+                    {(pair) => (
+                      <box flexDirection="row" gap={2}>
+                        <box width={40} flexShrink={0}>
+                          <Row k={pair.left.key} v={pair.left.label} width={keyWidth()} />
+                        </box>
+                        <Show when={pair.right}>
+                          {(right) => (
+                            <box flexGrow={1} minWidth={0}>
+                              <Row k={right().key} v={right().label} width={keyWidth()} />
+                            </box>
+                          )}
+                        </Show>
+                      </box>
+                    )}
+                  </For>
+                </box>
+              </Show>
             </box>
             <box flexDirection="column" gap={0}>
               <text attributes={TextAttributes.BOLD} fg={theme.text}>
@@ -165,9 +215,9 @@ export function DialogHelp() {
               </text>
               <box paddingLeft={2}>
                 <text fg={theme.textMuted} wrapMode="word">
-                  Manual is the default: edits, commands and memory writes ask first (press 1 Allow once, 2 Allow
-                  session/project, 3 Reject, or tab to amend). Auto mode runs tools without asking. Switch with
-                  shift+tab or /mode.
+                  Manual is the default: edits, commands and memory writes ask first (1 Allow once, 2 Allow
+                  session/project, 3 Reject, or tab to amend). Auto runs tools without asking. Switch with shift+tab or
+                  /mode.
                 </text>
               </box>
             </box>
@@ -196,8 +246,12 @@ export function DialogHelp() {
                 Files
               </text>
               <box flexDirection="column" paddingLeft={2}>
-                <Row k="~/.config/praex/config.json" v="Global settings (providers, model, MCP servers)." width={30} />
-                <Row k="praex.json" v="Per-project settings in your repository root." width={30} />
+                <Row
+                  k="~/.config/praex/praex.jsonc"
+                  v="Global settings (or praex.json; providers, model, MCP servers)."
+                  width={30}
+                />
+                <Row k="praex.jsonc / praex.json" v="Per-project settings in your repository root." width={30} />
                 <Row k="~/.config/praex/tui.json" v="TUI theme and custom keybindings." width={30} />
               </box>
             </box>

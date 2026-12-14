@@ -39,34 +39,182 @@ export function allowAlwaysPatterns(url: string): string[] {
   return /[*?]/.test(url) ? [] : [url]
 }
 
-const METADATA_HOSTS = new Set(["metadata.google.internal", "metadata.goog", "metadata", "169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254"])
+const METADATA_HOSTS = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "169.254.169.254",
+  "169.254.170.2",
+  "100.100.100.200",
+  "fd00:ec2::254",
+])
+
+const AWS_IMDS_V6 = (0xfd00n << 112n) | (0x0ec2n << 96n) | 0x0254n
+const NAT64_WELL_KNOWN_PREFIX = (0x0064n << 80n) | (0xff9bn << 64n)
+
+function normalizeHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0]!.replace(/\.+$/, "")
+}
+
+function parseIpv4(ip: string): number | undefined {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (!m) return undefined
+  const a = Number(m[1])
+  const b = Number(m[2])
+  const c = Number(m[3])
+  const d = Number(m[4])
+  if (a > 255 || b > 255 || c > 255 || d > 255) return undefined
+  return ((a << 24) | (b << 16) | (c << 8) | d) >>> 0
+}
+
+function parseIpv6(raw: string): bigint | undefined {
+  const ip = normalizeHost(raw)
+  if (!ip.includes(":")) return undefined
+  const halves = ip.split("::")
+  if (halves.length > 2) return undefined
+
+  const parseSide = (side: string, allowEmbeddedV4: boolean): number[] | undefined => {
+    if (!side) return []
+    const parts = side.split(":")
+    const groups: number[] = []
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!
+      if (allowEmbeddedV4 && i === parts.length - 1 && part.includes(".")) {
+        const v4 = parseIpv4(part)
+        if (v4 === undefined) return undefined
+        groups.push((v4 >>> 16) & 0xffff, v4 & 0xffff)
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return undefined
+        groups.push(Number.parseInt(part, 16))
+      }
+    }
+    return groups
+  }
+
+  let groups: number[]
+  if (halves.length === 2) {
+    const left = parseSide(halves[0]!, false)
+    const right = parseSide(halves[1]!, true)
+    if (!left || !right) return undefined
+    const missing = 8 - left.length - right.length
+    if (missing < 1) return undefined
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right]
+  } else {
+    const all = parseSide(halves[0]!, true)
+    if (!all || all.length !== 8) return undefined
+    groups = all
+  }
+
+  let value = 0n
+  for (const g of groups) {
+    value = (value << 16n) | BigInt(g)
+  }
+  return value
+}
+
+function embeddedIpv4FromIpv6(v6: bigint): number | undefined {
+  const hi96 = v6 >> 32n
+  if (hi96 === 0xffffn || hi96 === NAT64_WELL_KNOWN_PREFIX) {
+    return Number(v6 & 0xffffffffn)
+  }
+  return undefined
+}
+
+function isRestrictedIpv4(v4: number): boolean {
+  // 0.0.0.0/8 (unspecified/current network)
+  if (v4 >>> 24 === 0) return true
+  // 169.254.0.0/16 (link-local & AWS/GCP/Azure IMDS)
+  if (v4 >>> 16 === 0xa9fe) return true
+  // 100.64.0.0/10 (CGNAT & Alibaba Cloud metadata 100.100.100.200)
+  if (((v4 & 0xffc00000) >>> 0) === 0x64400000) return true
+  return false
+}
+
+function isLoopbackIpv4(v4: number): boolean {
+  return v4 >>> 24 === 127
+}
+
+function isPrivateOrLoopbackIpv4(v4: number): boolean {
+  if (isRestrictedIpv4(v4) || isLoopbackIpv4(v4)) return true
+  // 10.0.0.0/8
+  if (v4 >>> 24 === 10) return true
+  // 172.16.0.0/12
+  if (((v4 & 0xfff00000) >>> 0) === 0xac100000) return true
+  // 192.168.0.0/16
+  if (v4 >>> 16 === 0xc0a8) return true
+  return false
+}
 
 function isLinkLocalOrMetadataIp(ip: string): boolean {
-  const lower = ip.toLowerCase().replace(/^::ffff:/, "")
-  if (lower === "0.0.0.0" || lower === "::" || lower === "fd00:ec2::254") return true
-  if (lower.startsWith("169.254.") || lower.startsWith("fe80:") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true
+  const host = normalizeHost(ip)
+  const v4 = parseIpv4(host)
+  if (v4 !== undefined) return isRestrictedIpv4(v4)
+  const v6 = parseIpv6(host)
+  if (v6 === undefined) return false
+  // ::/128 (unspecified)
+  if (v6 === 0n) return true
+  // fd00:ec2::254 (AWS IPv6 IMDS)
+  if (v6 === AWS_IMDS_V6) return true
+  // fe80::/10 (link-local)
+  if (v6 >> 118n === 0x3fan) return true
+  // ::ffff:0:0/96 (and NAT64) mapped IPv4
+  const mapped = embeddedIpv4FromIpv6(v6)
+  if (mapped !== undefined) return isRestrictedIpv4(mapped)
   return false
+}
+
+function isLoopbackHost(host: string): boolean {
+  const norm = normalizeHost(host)
+  if (norm === "localhost" || norm.endsWith(".localhost")) return true
+  const v4 = parseIpv4(norm)
+  if (v4 !== undefined) return isLoopbackIpv4(v4)
+  const v6 = parseIpv6(norm)
+  if (v6 === undefined) return false
+  if (v6 === 1n) return true
+  const mapped = embeddedIpv4FromIpv6(v6)
+  return mapped !== undefined ? isLoopbackIpv4(mapped) : false
 }
 
 function isPrivateOrLoopbackIp(ip: string): boolean {
-  const lower = ip.toLowerCase().replace(/^::ffff:/, "")
-  if (isLinkLocalOrMetadataIp(lower)) return true
-  if (lower === "::1" || lower.startsWith("127.") || lower.startsWith("10.") || lower.startsWith("192.168.") || lower.startsWith("fc") || lower.startsWith("fd")) return true
-  const m172 = /^172\.(\d+)\./.exec(lower)
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
-  const m100 = /^100\.(\d+)\./.exec(lower)
-  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true
+  const host = normalizeHost(ip)
+  const v4 = parseIpv4(host)
+  if (v4 !== undefined) return isPrivateOrLoopbackIpv4(v4)
+  const v6 = parseIpv6(host)
+  if (v6 === undefined) return false
+  if (isLinkLocalOrMetadataIp(host)) return true
+  // ::1/128 (loopback)
+  if (v6 === 1n) return true
+  // fc00::/7 (ULA)
+  if (v6 >> 121n === 0x7en) return true
+  // ::ffff:0:0/96 (and NAT64) mapped IPv4
+  const mapped = embeddedIpv4FromIpv6(v6)
+  if (mapped !== undefined) return isPrivateOrLoopbackIpv4(mapped)
   return false
 }
 
-/** Block cloud metadata/link-local SSRF unconditionally and block public hostnames resolving to private/loopback IPs (DNS rebinding). */
-export async function assertSafeFetchTarget(rawUrl: string): Promise<void> {
+function isPrivateOrLoopbackHost(host: string): boolean {
+  const norm = normalizeHost(host)
+  if (norm === "localhost" || norm.endsWith(".localhost")) return true
+  return isPrivateOrLoopbackIp(norm)
+}
+
+/**
+ * Block cloud metadata/link-local SSRF unconditionally, block public-to-private/loopback redirect transitions,
+ * and block public hostnames resolving to private/loopback IPs (DNS rebinding).
+ */
+export async function assertSafeFetchTarget(rawUrl: string, opts?: { fromUrl?: string }): Promise<void> {
   const parsed = new URL(rawUrl)
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  const host = normalizeHost(parsed.hostname)
   if (METADATA_HOSTS.has(host) || isLinkLocalOrMetadataIp(host)) {
     throw new Error(`Blocked fetch to restricted metadata/link-local address: ${host}`)
   }
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || isIP(host)) return
+  if (opts?.fromUrl) {
+    const fromHost = normalizeHost(new URL(opts.fromUrl).hostname)
+    if (!isLoopbackHost(fromHost) && host !== fromHost && isPrivateOrLoopbackHost(host)) {
+      throw new Error(`Blocked fetch: redirect from ${fromHost} to private/loopback address ${host}`)
+    }
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || isIP(host)) return
   try {
     const records = await lookup(host, { all: true })
     for (const r of records) {
@@ -166,7 +314,7 @@ export const WebFetchTool = Tool.define(
                   return yield* Effect.fail(new Error(`Blocked redirect to non-HTTP URL: ${nextUrl}`))
                 }
                 yield* Effect.tryPromise({
-                  try: () => assertSafeFetchTarget(nextUrl),
+                  try: () => assertSafeFetchTarget(nextUrl, { fromUrl: currentUrl }),
                   catch: (err) => (err instanceof Error ? err : new Error(String(err))),
                 })
                 currentUrl = nextUrl

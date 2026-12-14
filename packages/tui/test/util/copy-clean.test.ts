@@ -42,20 +42,24 @@ describe("cleanCopyText", () => {
     expect(cleanCopyText(raw)).toBe("const ok = true\n  const nested = 1")
   })
 
-  test("strips PromptGutter, nested gutters, and corner prefixes cleanly", () => {
-    const raw = [
-      "▎ Write a quick test",
-      "│ ┃   expect(1 + 1).toBe(2)",
-      "╭─ Output",
-      "│ passed",
-      "╰─ done",
+  test("strips at most one outer gutter column only when a majority shares the same glyph", () => {
+    const uniformNested = [
+      "│ ┃ const a = 1",
+      "│ ┃   const b = 2",
+      "│ ┃ return a + b",
     ].join("\n")
+    expect(cleanCopyText(uniformNested)).toBe(["┃ const a = 1", "┃   const b = 2", "┃ return a + b"].join("\n"))
 
-    expect(cleanCopyText(raw)).toBe(["Write a quick test", "  expect(1 + 1).toBe(2)", "Output", "passed", "done"].join("\n"))
+    const promptGutter = ["▎ Write a quick test", "▎ cover edge cases"].join("\n")
+    expect(cleanCopyText(promptGutter)).toBe("Write a quick test\ncover edge cases")
+
+    // Mixed minority glyphs must not be stripped.
+    const mixed = ["plain line 1", "plain line 2", "plain line 3", "│ single bar line"].join("\n")
+    expect(cleanCopyText(mixed)).toBe(mixed)
   })
 
   test("strips stray ANSI SGR and OSC escape codes", () => {
-    const raw = "\u001b[32m┃ \u001b[1mPASS\u001b[0m src/app.test.ts\r\n\u001b[38;5;242m│ \u001b[0m  12 tests passed\u001b[0m"
+    const raw = "\u001b[32m┃ \u001b[1mPASS\u001b[0m src/app.test.ts\r\n\u001b[38;5;242m┃ \u001b[0m  12 tests passed\u001b[0m"
     expect(cleanCopyText(raw)).toBe("PASS src/app.test.ts\n  12 tests passed")
     expect(stripAnsiCodes("\u001b[31merror\u001b[0m")).toBe("error")
   })
@@ -70,6 +74,66 @@ describe("cleanCopyText", () => {
     ].join("\n")
 
     expect(cleanCopyText(raw)).toBe(raw)
+  })
+
+  test("preserves tree command output including deep branches", () => {
+    const tree = [
+      "project/",
+      "├── src/",
+      "│   ├── a.ts",
+      "│   ├── b.ts",
+      "│   ├── c.ts",
+      "│   ├── d.ts",
+      "│   └── e.ts",
+      "└── package.json",
+    ].join("\n")
+
+    expect(cleanCopyText(tree)).toBe(tree)
+
+    // When wrapped inside a TUI panel gutter, only the single outer gutter is stripped.
+    const wrappedTree = tree
+      .split("\n")
+      .map((line) => `┃ ${line}`)
+      .join("\n")
+    expect(cleanCopyText(wrappedTree)).toBe(tree)
+  })
+
+  test("preserves Unicode box tables outside and inside fenced code blocks", () => {
+    const table = [
+      "┌───────┬───────┐",
+      "│ Name  │ Value │",
+      "├───────┼───────┤",
+      "│ alpha │ 1     │",
+      "│ beta  │ 2     │",
+      "└───────┴───────┘",
+    ].join("\n")
+
+    expect(cleanCopyText(table)).toBe(table)
+
+    const wrappedTable = table
+      .split("\n")
+      .map((line) => `┃ ${line}`)
+      .join("\n")
+    expect(cleanCopyText(wrappedTable)).toBe(table)
+  })
+
+  test("never deletes box-drawing lines inside fenced code blocks", () => {
+    const fenced = [
+      "```text",
+      "╭──────────╮",
+      "│ box art  │",
+      "╰──────────╯",
+      "────────────",
+      "```",
+    ].join("\n")
+
+    expect(cleanCopyText(fenced)).toBe(fenced)
+
+    const wrappedFenced = fenced
+      .split("\n")
+      .map((line) => `┃ ${line}`)
+      .join("\n")
+    expect(cleanCopyText(wrappedFenced)).toBe(fenced)
   })
 
   test("returns empty string for pure horizontal box-drawing divider selections", () => {

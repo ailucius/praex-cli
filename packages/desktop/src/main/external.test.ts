@@ -33,7 +33,12 @@ describe("open-link", () => {
 })
 
 describe("open-path", () => {
-  const where = async (name: string) => (name === "code" ? "C:\\Program Files\\VS Code\\Code.exe" : null)
+  const where = async (name: string) => {
+    if (name === "code") return "C:\\Program Files\\VS Code\\Code.exe"
+    if (name === "powershell") return "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+    if (name === "zed") return "C:\\Users\\me\\bin\\zed.cmd"
+    return null
+  }
 
   test("no app: the platform default opener, for absolute paths only", async () => {
     expect(await planOpenPath("/home/me/proj", undefined, "linux", where)).toEqual({ kind: "default" })
@@ -74,11 +79,30 @@ describe("open-path", () => {
       cmd: "konsole",
       args: ["--workdir", "/home/me/proj"],
     })
+    expect(await planOpenPath("/home/me/proj", "Sublime Text", "linux", where)).toEqual({
+      kind: "exec",
+      cmd: "subl",
+      args: ["/home/me/proj"],
+    })
     // Windows: resolved in the main process, not taken from the renderer
     expect(await planOpenPath("C:\\proj", "code", "win32", where)).toEqual({
       kind: "exec",
       cmd: "C:\\Program Files\\VS Code\\Code.exe",
       args: ["C:\\proj"],
+    })
+    // Windows PowerShell launches interactively in dirPath via cwd + -NoExit (not dirPath as script arg)
+    expect(await planOpenPath("C:\\proj", "powershell", "win32", where)).toEqual({
+      kind: "exec",
+      cmd: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      args: ["-NoExit"],
+      cwd: "C:\\proj",
+    })
+    // Windows .cmd/.bat shims launch safely through cmd.exe /d /c
+    expect(await planOpenPath("C:\\proj", "zed", "win32", where)).toEqual({
+      kind: "exec",
+      cmd: "cmd.exe",
+      args: ["/d", "/c", "C:\\Users\\me\\bin\\zed.cmd", "C:\\proj"],
+      cwd: "C:\\proj",
     })
     // allowlisted but not installed: default opener, as the renderer did before
     expect(await planOpenPath("C:\\proj", "cursor", "win32", where)).toEqual({ kind: "default" })

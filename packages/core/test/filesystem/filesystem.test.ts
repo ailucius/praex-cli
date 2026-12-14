@@ -4,6 +4,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { testEffect } from "../lib/effect"
 import path from "path"
+import * as NFS from "fs/promises"
 
 const live = FSUtil.layer.pipe(Layer.provideMerge(NodeFileSystem.layer))
 const { effect: it } = testEffect(live)
@@ -234,6 +235,84 @@ describe("FSUtil", () => {
         expect(exit._tag).toBe("Failure")
         const entries = yield* fs.readDirectoryEntries(tmp)
         expect(entries.map((e) => e.name)).toEqual(["existing-dir"])
+      }),
+    )
+
+    it(
+      "writes through symlinks instead of replacing them",
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const realDir = path.join(tmp, "real")
+        const linkDir = path.join(tmp, "links")
+        yield* filesys.makeDirectory(realDir, { recursive: true })
+        yield* filesys.makeDirectory(linkDir, { recursive: true })
+        const realFile = path.join(realDir, "target.txt")
+        const symlinkPath = path.join(linkDir, "alias.txt")
+        yield* filesys.writeFileString(realFile, "before")
+        yield* Effect.promise(() => NFS.symlink(realFile, symlinkPath))
+
+        yield* fs.writeWithDirs(symlinkPath, "after")
+
+        const lst = yield* Effect.promise(() => NFS.lstat(symlinkPath))
+        expect(lst.isSymbolicLink()).toBe(true)
+        expect(yield* filesys.readFileString(realFile)).toBe("after")
+        expect(yield* filesys.readFileString(symlinkPath)).toBe("after")
+      }),
+    )
+
+    it(
+      "sets requested mode at creation time and preserves existing file mode",
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const secret = path.join(tmp, "secret.json")
+
+        yield* fs.writeJson(secret, { token: "abc" }, 0o600)
+        const st1 = yield* Effect.promise(() => NFS.stat(secret))
+        expect(st1.mode & 0o777).toBe(0o600)
+
+        // Overwrite without passing mode preserves 0o600
+        yield* fs.writeWithDirs(secret, '{"token":"def"}')
+        const st2 = yield* Effect.promise(() => NFS.stat(secret))
+        expect(st2.mode & 0o777).toBe(0o600)
+      }),
+    )
+
+    it(
+      "falls back to direct write when parent dir rejects temp creation on an existing writable file",
+      Effect.gen(function* () {
+        if (process.platform === "win32" || process.getuid?.() === 0) return
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const roDir = path.join(tmp, "ro-parent")
+        const file = path.join(roDir, "editable.txt")
+        yield* filesys.makeDirectory(roDir, { recursive: true })
+        yield* filesys.writeFileString(file, "old")
+        yield* Effect.promise(() => NFS.chmod(file, 0o644))
+        yield* Effect.promise(() => NFS.chmod(roDir, 0o555))
+        yield* Effect.addFinalizer(() => Effect.promise(() => NFS.chmod(roDir, 0o755)).pipe(Effect.ignore))
+
+        yield* fs.writeWithDirs(file, "updated")
+        expect(yield* filesys.readFileString(file)).toBe("updated")
+      }),
+    )
+
+    it(
+      "writeJson creates missing parent directories atomically via writeWithDirs",
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const filesys = yield* FileSystem.FileSystem
+        const tmp = yield* filesys.makeTempDirectoryScoped()
+        const file = path.join(tmp, "nested", "cfg", "settings.json")
+
+        yield* fs.writeJson(file, { ok: true })
+        expect(yield* fs.readJson(file)).toEqual({ ok: true })
       }),
     )
   })

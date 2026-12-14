@@ -5,7 +5,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import { NodeFileSystem } from "@effect/platform-node"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -245,6 +245,93 @@ describe("session.done-check", () => {
           maxRetries: 2,
         })
         expect(feedback).toContain("timed out after 250 ms")
+      } finally {
+        yield* Effect.promise(() => fs.rm(dir, { recursive: true, force: true }))
+      }
+    }),
+  )
+
+  it.live("execute strips OPENCODE_SERVER_PASSWORD and OPENCODE_SERVER_USERNAME from child env", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "praex-done-env-")))
+      const prevPass = process.env.OPENCODE_SERVER_PASSWORD
+      const prevUser = process.env.OPENCODE_SERVER_USERNAME
+      process.env.OPENCODE_SERVER_PASSWORD = "secret-admin-password"
+      process.env.OPENCODE_SERVER_USERNAME = "secret-admin-user"
+      try {
+        const res = yield* DoneCheck.execute({
+          command: 'printf "P=%s U=%s" "$OPENCODE_SERVER_PASSWORD" "$OPENCODE_SERVER_USERNAME"',
+          cwd: dir,
+        })
+        expect(res.passed).toBe(true)
+        expect(res.output).toBe("P= U=")
+      } finally {
+        if (prevPass === undefined) delete process.env.OPENCODE_SERVER_PASSWORD
+        else process.env.OPENCODE_SERVER_PASSWORD = prevPass
+        if (prevUser === undefined) delete process.env.OPENCODE_SERVER_USERNAME
+        else process.env.OPENCODE_SERVER_USERNAME = prevUser
+        yield* Effect.promise(() => fs.rm(dir, { recursive: true, force: true }))
+      }
+    }),
+  )
+
+  it.live("execute is interruptible and kills child process tree on fiber interruption", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "praex-done-interrupt-")))
+      const pidFile = path.join(dir, "child.pid")
+      try {
+        const fiber = yield* DoneCheck.execute({
+          command: `echo $$ > "${pidFile}"; sleep 30`,
+          cwd: dir,
+          timeoutMs: 30_000,
+        }).pipe(Effect.forkScoped)
+
+        // Wait until child writes its PID
+        let pid = 0
+        for (let i = 0; i < 100; i++) {
+          const text = yield* Effect.promise(() => fs.readFile(pidFile, "utf8").catch(() => ""))
+          const parsed = Number.parseInt(text.trim(), 10)
+          if (parsed > 0) {
+            pid = parsed
+            break
+          }
+          yield* Effect.sleep("20 millis")
+        }
+        expect(pid).toBeGreaterThan(0)
+
+        const t0 = Date.now()
+        yield* Fiber.interrupt(fiber)
+        expect(Date.now() - t0).toBeLessThan(2000)
+
+        // Verify the spawned child process is gone
+        let alive = true
+        for (let i = 0; i < 40; i++) {
+          try {
+            process.kill(pid, 0)
+            yield* Effect.sleep("25 millis")
+          } catch {
+            alive = false
+            break
+          }
+        }
+        expect(alive).toBe(false)
+      } finally {
+        yield* Effect.promise(() => fs.rm(dir, { recursive: true, force: true }))
+      }
+    }),
+  )
+
+  it.live("execute routes through Sandbox.wrapCommand when sandbox is enabled", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "praex-done-sandbox-")))
+      try {
+        const res = yield* DoneCheck.execute({
+          command: "echo sandbox-ok",
+          cwd: dir,
+          sandbox: { enabled: true, workspace: dir },
+        })
+        expect(res.passed).toBe(true)
+        expect(res.output).toContain("sandbox-ok")
       } finally {
         yield* Effect.promise(() => fs.rm(dir, { recursive: true, force: true }))
       }

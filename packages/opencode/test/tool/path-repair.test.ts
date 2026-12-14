@@ -131,6 +131,14 @@ describe("path-repair: what the tools get", () => {
     expect(PathRepair.nowhere("/etc/definitely-not-here.conf")).toBe(false)
     expect(PathRepair.nowhere(path.join(dir, "missing.py"))).toBe(false)
   })
+
+  test("normalizes .. segments in absolute paths for existing and target", () => {
+    const { dir } = project("repo", [".git/config", "src/index.ts"])
+    const unnormalizedExisting = `${dir}/src/../.git/config`
+    expect(PathRepair.existing(unnormalizedExisting, dir).path).toBe(path.join(dir, ".git/config"))
+    const unnormalizedTarget = `${dir}/src/../.git/hooks/pre-commit`
+    expect(PathRepair.target(unnormalizedTarget, dir).path).toBe(path.join(dir, ".git/hooks/pre-commit"))
+  })
 })
 
 describe("path-repair: the sentence for a path that could not be repaired", () => {

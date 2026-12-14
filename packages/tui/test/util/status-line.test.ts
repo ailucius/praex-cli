@@ -10,6 +10,7 @@ import {
   formatSteps,
   subagentProgress,
   toolInput,
+  workingElapsedMs,
 } from "../../src/util/status-line"
 import type { Part, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -52,6 +53,12 @@ describe("time formats", () => {
     expect(formatElapsed(14_400)).toBe("14s")
     expect(formatElapsed(65_000)).toBe("1:05")
     expect(formatElapsed(3_723_000)).toBe("1:02:03")
+  })
+
+  test("workingElapsedMs excludes approval wait time and clamps at zero", () => {
+    expect(workingElapsedMs(1_000, 90_000, 85_000)).toBe(4_000)
+    expect(workingElapsedMs(1_000, 5_000, 0)).toBe(4_000)
+    expect(workingElapsedMs(10_000, 12_000, 5_000)).toBe(0)
   })
 
   test("took reads as words", () => {

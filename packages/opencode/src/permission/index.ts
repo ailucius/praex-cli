@@ -151,7 +151,7 @@ export const layer = Layer.effect(
           ? request.metadata.guard
           : undefined
       if (guarded?.action === "ask") needsAsk = true
-      else if (explicitEditGuard && !ruleset.some((rule) => rule.permission === Guard.ID)) needsAsk = true
+      else if (explicitEditGuard && guarded?.action !== "allow") needsAsk = true
 
       if (!needsAsk) return
       // A quiet request (the test browser Praex starts itself) runs where it would ask: the denies above are its only

@@ -155,7 +155,7 @@ function formatEditorContext(selection: EditorSelection) {
   return `<system-reminder>${ranges.join("\n")} This may or may not be relevant to the current task.</system-reminder>\n`
 }
 
-let stashed: { prompt: PromptInfo; cursor: number } | undefined
+let stashed: { prompt: PromptInfo; cursor: number; mode?: "normal" | "shell" } | undefined
 
 export function Prompt(props: PromptProps) {
   let input: TextareaRenderable
@@ -424,6 +424,7 @@ export function Prompt(props: PromptProps) {
     return [
       { key: shortKey(agentShortcut()), label: "agents" },
       { key: shortKey(paletteShortcut()), label: "commands" },
+      { key: "?", label: "help" },
     ].filter((item) => item.key)
   })
 
@@ -778,6 +779,7 @@ export function Prompt(props: PromptProps) {
     if (saved && saved.prompt.input) {
       input.setText(saved.prompt.input)
       setStore("prompt", saved.prompt)
+      setStore("mode", saved.mode ?? "normal")
       restoreExtmarksFromParts(saved.prompt.parts)
       input.cursorOffset = saved.cursor
     }
@@ -785,7 +787,7 @@ export function Prompt(props: PromptProps) {
 
   onCleanup(() => {
     if (store.prompt.input) {
-      stashed = { prompt: unwrap(store.prompt), cursor: input.cursorOffset }
+      stashed = { prompt: unwrap(store.prompt), cursor: input.cursorOffset, mode: store.mode }
     }
     setInputTarget(undefined)
     props.ref?.(undefined)
@@ -910,10 +912,12 @@ export function Prompt(props: PromptProps) {
             stash.push({
               input: liveText,
               parts: store.prompt.parts,
+              mode: store.mode,
             })
             input.extmarks.clear()
             input.clear()
             setStore("prompt", { input: "", parts: [] })
+            setStore("mode", "normal")
             setStore("extmarkToPartIndex", new Map())
             dialog.clear()
             toast.show({
@@ -927,6 +931,7 @@ export function Prompt(props: PromptProps) {
           if (entry) {
             input.setText(entry.input)
             setStore("prompt", { input: entry.input, parts: entry.parts })
+            setStore("mode", entry.mode ?? "normal")
             restoreExtmarksFromParts(entry.parts)
             input.gotoBufferEnd()
             dialog.clear()
@@ -948,6 +953,7 @@ export function Prompt(props: PromptProps) {
           if (entry) {
             input.setText(entry.input)
             setStore("prompt", { input: entry.input, parts: entry.parts })
+            setStore("mode", entry.mode ?? "normal")
             restoreExtmarksFromParts(entry.parts)
             input.gotoBufferEnd()
           }
@@ -965,6 +971,7 @@ export function Prompt(props: PromptProps) {
               onSelect={(entry) => {
                 input.setText(entry.input)
                 setStore("prompt", { input: entry.input, parts: entry.parts })
+                setStore("mode", entry.mode ?? "normal")
                 restoreExtmarksFromParts(entry.parts)
                 input.gotoBufferEnd()
               }}
@@ -1747,6 +1754,7 @@ export function Prompt(props: PromptProps) {
                           <Show when={showVariant()}>
                             <text fg={fadeColor(theme.textMuted, variantMetaAlpha())}>·</text>
                             <text>
+                              <span style={{ fg: fadeColor(theme.textMuted, variantMetaAlpha()) }}>effort: </span>
                               <span
                                 style={{
                                   fg: fadeColor(

@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import os from "os"
-import { createWriteStream } from "node:fs"
+import { createWriteStream, mkdirSync } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import { containsPath, type InstanceContext } from "../project/instance-context"
@@ -290,6 +290,11 @@ function cmd(
 
   const wrappedCommand = Oom.wrap(shell, command)
   if (sandbox?.enabled) {
+    try {
+      mkdirSync(Truncate.DIR, { recursive: true })
+    } catch {
+      // Ignore; Sandbox.buildBwrapArgs verifies existsSync before binding extraWritable dirs.
+    }
     const wrapped = Sandbox.wrapCommand({
       shell,
       command: wrappedCommand,
@@ -533,7 +538,11 @@ export const ShellTool = Tool.define(
                     Effect.andThen((next) =>
                       Effect.sync(() => {
                         file = next
-                        sink = createWriteStream(next, { flags: "a" })
+                        const stream = createWriteStream(next, { flags: "a" })
+                        stream.on("error", () => {
+                          if (sink === stream) sink = undefined
+                        })
+                        sink = stream
                         full = ""
                       }),
                     ),
@@ -628,6 +637,7 @@ export const ShellTool = Tool.define(
       cwd: string,
       params: Parameters,
       ctx: Tool.Context,
+      sandbox: { workspace: string; enabled: boolean },
     ) {
       const ops = ctx.extra?.promptOps as TaskPromptOps | undefined
       const bridge = yield* EffectBridge.make()
@@ -638,6 +648,7 @@ export const ShellTool = Tool.define(
         cwd,
         env,
         owner: ctx.sessionID,
+        sandbox: { enabled: sandbox.enabled, workspace: sandbox.workspace, extraWritable: [Truncate.DIR] },
         onExit: (exit) => {
           // stopped with a signal or the cancel tool: the agent's own doing, and it already knows
           if (exit.signal || exit.stopped || !ops) return
@@ -657,13 +668,17 @@ export const ShellTool = Tool.define(
           )
         },
       })
-      const output = [
+      if (started.warning) yield* Effect.logWarning(started.warning)
+      let output = [
         `Started in the background: ${params.description}`,
         `pid: ${started.pid}`,
         `log: ${started.log}`,
         `Read the log to check on it. Stop it with the cancel tool (id ${started.pid}) or: ${Background.stopHint(started.pid)}`,
         "You get a message when it exits on its own; do not wait for it with sleep.",
       ].join("\n")
+      if (started.warning) {
+        output += `\n\n<shell_metadata>\n${started.warning}\n</shell_metadata>`
+      }
       return {
         title: params.description,
         metadata: { output, exit: null, description: params.description, truncated: false },
@@ -705,10 +720,14 @@ export const ShellTool = Tool.define(
                 }),
               )
 
-              if (params.background) return yield* runInBackground(shell, cwd, params, ctx)
-
               const workspace =
                 instanceCtx.worktree && instanceCtx.worktree !== "/" ? instanceCtx.worktree : instanceCtx.directory
+              const sandboxEnabled = Sandbox.isSandboxEnabled({ configSandbox: cfg.sandbox })
+
+              if (params.background) {
+                return yield* runInBackground(shell, cwd, params, ctx, { workspace, enabled: sandboxEnabled })
+              }
+
               return yield* run(
                 {
                   shell,
@@ -718,7 +737,7 @@ export const ShellTool = Tool.define(
                   timeout,
                   description: params.description,
                   workspace,
-                  sandboxEnabled: Sandbox.isSandboxEnabled({ configSandbox: cfg.sandbox }),
+                  sandboxEnabled,
                 },
                 ctx,
               )

@@ -241,11 +241,72 @@ describe("tool.webfetch allowAlwaysPatterns", () => {
     for (const url of [
       "http://169.254.169.254/latest/meta-data/",
       "http://metadata.google.internal/computeMetadata/v1/",
+      "http://metadata.google.internal./computeMetadata/v1/",
+      "http://metadata.goog./",
+      "http://metadata./",
       "http://metadata.goog/",
       "http://0.0.0.0/",
+      "http://0.1.2.3/",
+      "http://100.64.0.1/",
+      "http://100.100.100.200/latest/meta-data/",
+      "http://[::]/",
+      "http://[0:0:0:0:0:0:0:0]/",
       "http://[fe80::1]/",
+      "http://[febf:ffff::1]/",
+      "http://[fd00:ec2::254]/latest/meta-data/",
+      "http://[fd00:0ec2:0:0:0:0:0:0254]/latest/meta-data/",
+      // IPv4-mapped IPv6 forms (normalized by URL parser to hex groups ::ffff:a9fe:a9fe etc.)
+      "http://[::ffff:169.254.169.254]/latest/meta-data/",
+      "http://[::ffff:a9fe:a9fe]/latest/meta-data/",
+      "http://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/",
+      "http://[::ffff:0.0.0.0]/",
+      "http://[::ffff:0:1]/",
+      "http://[::ffff:100.64.0.1]/",
+      "http://[::ffff:100.100.100.200]/",
     ]) {
       await expect(assertSafeFetchTarget(url)).rejects.toThrow("Blocked fetch")
     }
+  })
+
+  test("blocks redirect transitions from public/non-loopback hosts to loopback, RFC1918, and ULA targets", async () => {
+    const publicOrigin = "https://public.example.com/start"
+    for (const target of [
+      "http://127.0.0.1:8080/admin",
+      "http://127.255.255.254/",
+      "http://localhost:3000/secret",
+      "http://localhost./secret",
+      "http://api.localhost:3000/",
+      "http://[::1]:8080/",
+      "http://[::ffff:127.0.0.1]:8080/",
+      "http://[::ffff:7f00:1]/",
+      "http://10.0.0.1/internal",
+      "http://[::ffff:10.0.0.1]/",
+      "http://172.16.0.1/internal",
+      "http://172.31.255.254/internal",
+      "http://192.168.1.1/router",
+      "http://[::ffff:192.168.1.1]/",
+      "http://[fc00::1]/internal",
+      "http://[fd12:3456:789a::1]/internal",
+    ]) {
+      await expect(assertSafeFetchTarget(target, { fromUrl: publicOrigin })).rejects.toThrow("Blocked fetch")
+    }
+
+    // Non-loopback private host cannot pivot to localhost either
+    await expect(
+      assertSafeFetchTarget("http://127.0.0.1:8080/", { fromUrl: "http://192.168.1.10/start" }),
+    ).rejects.toThrow("Blocked fetch")
+
+    // Loopback-to-loopback redirects remain allowed for local dev servers
+    await expect(
+      assertSafeFetchTarget("http://127.0.0.1:3000/final", { fromUrl: "http://127.0.0.1:3000/start" }),
+    ).resolves.toBeUndefined()
+    await expect(
+      assertSafeFetchTarget("http://localhost:3000/final", { fromUrl: "http://localhost:3000/start" }),
+    ).resolves.toBeUndefined()
+
+    // Direct local fetches to loopback/RFC1918 remain allowed
+    await expect(assertSafeFetchTarget("http://127.0.0.1:3000/")).resolves.toBeUndefined()
+    await expect(assertSafeFetchTarget("http://[::1]:3000/")).resolves.toBeUndefined()
+    await expect(assertSafeFetchTarget("http://192.168.1.50/")).resolves.toBeUndefined()
   })
 })

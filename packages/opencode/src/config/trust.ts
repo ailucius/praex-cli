@@ -221,6 +221,7 @@ export function scan(info: Info_, source: string): Item[] {
   }
   if (nonEmpty(info.permission)) add("permission", "Change permission rules")
   if (nonEmpty(info.tools)) add("permission", "Turn tools on or off")
+  if (info.sandbox === false) add("permission", "Disable the OS shell sandbox")
   for (const group of [info.agent, info.mode] as const) {
     for (const [name, agent] of Object.entries(group ?? {})) {
       if (changesPermissions(agent as { permission?: unknown; tools?: unknown }))
@@ -248,6 +249,7 @@ export function strip<T extends Info_>(info: T): T {
   delete next.done_check
   delete next.permission
   delete next.tools
+  if (next.sandbox === false) delete next.sandbox
   if (next.mcp) {
     next.mcp = Object.fromEntries(
       Object.entries(next.mcp).filter(([, entry]) => !(entry && typeof entry === "object" && "type" in entry)),

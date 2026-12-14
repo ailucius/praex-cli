@@ -63,10 +63,30 @@ describe("resolveLiveFocus", () => {
     })
   })
 
-  test("shows focus pill when an in-progress todo exists even if status is not busy yet", () => {
+  test("does not show live busy focus or timer when session status is idle or missing, even with stale in-progress todos", () => {
+    const todos: Todo[] = [{ content: "Run test suite", status: "in_progress", priority: "medium" }]
+    expect(
+      resolveLiveFocus({
+        status: { type: "idle" },
+        todos,
+        messages: [userMsg("msg_u1", 5000)],
+        partsByMessage: () => undefined,
+      }),
+    ).toBeUndefined()
+    expect(
+      resolveLiveFocus({
+        status: undefined,
+        todos,
+        messages: [userMsg("msg_u1", 5000)],
+        partsByMessage: () => undefined,
+      }),
+    ).toBeUndefined()
+  })
+
+  test("shows live focus when session status is retrying", () => {
     const todos: Todo[] = [{ content: "Run test suite", status: "in_progress", priority: "medium" }]
     const focus = resolveLiveFocus({
-      status: { type: "idle" },
+      status: { type: "retry", attempt: 2, message: "Rate limited", next: 9000 },
       todos,
       messages: [userMsg("msg_u1", 5000)],
       partsByMessage: () => undefined,

@@ -177,13 +177,18 @@ describe("toggleQuickLauncherWindow", () => {
     expect(focusSignals).toBe(1)
   })
 
-  test("hides on macOS or when tray is active if already visible and focused", () => {
+  test("hides via app.hide on macOS or win.hide when tray is active if already visible and focused", () => {
     const macWin = createMockWindow({ visible: true, minimized: false, focused: true })
+    const appCalls: string[] = []
     let focusSignals = 0
 
     expect(
       toggleQuickLauncherWindow({
         platform: "darwin",
+        app: {
+          hide: () => appCalls.push("app.hide"),
+          focus: (opts) => appCalls.push(`app.focus:${Boolean(opts?.steal)}`),
+        },
         getWindow: () => macWin.win,
         createWindow: () => macWin.win,
         onFocusComposer: () => {
@@ -191,7 +196,8 @@ describe("toggleQuickLauncherWindow", () => {
         },
       }),
     ).toBe("hidden")
-    expect(macWin.calls).toEqual(["hide"])
+    expect(appCalls).toEqual(["app.hide"])
+    expect(macWin.calls).toEqual([])
     expect(focusSignals).toBe(0)
 
     const trayWin = createMockWindow({ visible: true, minimized: false, focused: true })
@@ -204,6 +210,56 @@ describe("toggleQuickLauncherWindow", () => {
       }),
     ).toBe("hidden")
     expect(trayWin.calls).toEqual(["hide"])
+  })
+
+  test("waits for ready-to-show and did-finish-load on newly created windows and steals focus on macOS", () => {
+    const destroyed = createMockWindow({ destroyed: true })
+    const fresh = createMockWindow({ visible: false, minimized: false, focused: false })
+    let readyHandler: (() => void) | undefined
+    let finishLoadHandler: (() => void) | undefined
+    let loading = true
+    const appCalls: string[] = []
+    let focusSignals = 0
+
+    const richFresh: QuickLauncherWindow = {
+      ...fresh.win,
+      once: (event, listener) => {
+        if (event === "ready-to-show") readyHandler = listener
+      },
+      webContents: {
+        isLoading: () => loading,
+        once: (event, listener) => {
+          if (event === "did-finish-load") finishLoadHandler = listener
+        },
+      },
+    }
+
+    const result = toggleQuickLauncherWindow({
+      platform: "darwin",
+      app: {
+        hide: () => appCalls.push("app.hide"),
+        focus: (opts) => appCalls.push(`app.focus:${Boolean(opts?.steal)}`),
+      },
+      getWindow: () => destroyed.win,
+      createWindow: () => richFresh,
+      onFocusComposer: () => {
+        focusSignals += 1
+      },
+    })
+
+    expect(result).toBe("focused")
+    // Not shown or signaled before ready-to-show / did-finish-load.
+    expect(fresh.calls).toEqual([])
+    expect(focusSignals).toBe(0)
+
+    readyHandler?.()
+    expect(fresh.calls).toEqual(["show", "focus"])
+    expect(appCalls).toEqual(["app.focus:true"])
+    expect(focusSignals).toBe(0)
+
+    loading = false
+    finishLoadHandler?.()
+    expect(focusSignals).toBe(1)
   })
 
   test("minimizes on non-macOS without active tray if already visible and focused", () => {
@@ -294,14 +350,13 @@ describe("createQuickLauncher", () => {
     expect(mock.calls).toEqual(["show", "focus", "hide"])
     expect(focusSignals).toBe(1)
 
-    // Destroy unregisters cleanly and is idempotent.
+    // Destroy unregisters only our accelerator cleanly and is idempotent.
     handle.destroy()
     handle.destroy()
     expect(shortcuts.calls).toEqual([
       "register:CommandOrControl+Shift+Space",
       "register:Alt+Space",
       "unregister:Alt+Space",
-      "unregisterAll",
     ])
   })
 

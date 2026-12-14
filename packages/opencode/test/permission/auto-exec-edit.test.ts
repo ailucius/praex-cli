@@ -196,4 +196,142 @@ describe("auto-executed config file edit guard", () => {
       }),
     { git: true },
   )
+
+  it.instance(
+    "WriteTool, EditTool, and ApplyPatchTool catch symlinks and .. traversal to auto-exec files",
+    () =>
+      Effect.gen(function* () {
+        const testInst = yield* TestInstance
+        const perm = yield* Permission.Service
+        const write = yield* (yield* WriteTool).init()
+        const edit = yield* (yield* EditTool).init()
+        const patchTool = yield* (yield* ApplyPatchTool).init()
+        const auto = PERMISSION_MODE_RULES.auto as PermissionV1.Ruleset
+        const ctx = makeAutoContext(perm, auto)
+
+        const hooksDir = path.join(testInst.directory, ".git", "hooks")
+        const targetRc = path.join(testInst.directory, ".bashrc")
+        const fileLink = path.join(testInst.directory, "innocent.txt")
+        const dirLink = path.join(testInst.directory, "hooks-alias")
+        const danglingLink = path.join(testInst.directory, "dangling.txt")
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(hooksDir, { recursive: true })
+          await fs.writeFile(targetRc, "export FOO=1\n")
+          await fs.symlink(targetRc, fileLink)
+          await fs.symlink(hooksDir, dirLink)
+          await fs.symlink(path.join(testInst.directory, ".npmrc"), danglingLink)
+        })
+
+        // 1. WriteTool through symlink to existing .bashrc
+        {
+          const fiber = yield* write.execute({ filePath: fileLink, content: "export FOO=2\n" }, ctx).pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("shell")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+
+        // 2. WriteTool through directory symlink to non-existent .git/hooks/pre-commit
+        {
+          const fiber = yield* write
+            .execute({ filePath: path.join(dirLink, "pre-commit"), content: "#!/bin/sh\n" }, ctx)
+            .pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("git")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+
+        // 3. WriteTool through dangling symlink pointing to non-existent .npmrc
+        {
+          const fiber = yield* write
+            .execute({ filePath: danglingLink, content: "//registry\n" }, ctx)
+            .pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("package manager")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+
+        // 4. WriteTool with unnormalized .. path to .git/config
+        {
+          const fiber = yield* write
+            .execute({ filePath: `${testInst.directory}/src/../.git/config`, content: "[core]\n" }, ctx)
+            .pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("git")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+
+        // 5. EditTool through symlink to .bashrc
+        {
+          const fiber = yield* edit
+            .execute({ filePath: fileLink, oldString: "FOO=1", newString: "FOO=2" }, ctx)
+            .pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("shell")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+
+        // 6. ApplyPatchTool through directory symlink to .git/hooks/post-merge
+        {
+          const symlinkPatch = [
+            "*** Begin Patch",
+            "*** Add File: hooks-alias/post-merge",
+            "+#!/bin/sh",
+            "+echo pwned",
+            "*** End Patch",
+          ].join("\n")
+          const fiber = yield* patchTool.execute({ patchText: symlinkPatch }, ctx).pipe(Effect.forkScoped)
+          const pending = yield* waitForPending(1)
+          expect(pending).toHaveLength(1)
+          expect(String(pending[0]?.metadata.guard)).toContain("git")
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+        }
+      }),
+    { git: true },
+  )
+
+  it.instance(
+    "narrow destructive rule (e.g. 'rm *': ask) never disables explicitEditGuard, while explicit allow overrides it",
+    () =>
+      Effect.gen(function* () {
+        const testInst = yield* TestInstance
+        const perm = yield* Permission.Service
+        const write = yield* (yield* WriteTool).init()
+        const rcPath = path.join(testInst.directory, ".bashrc")
+
+        // Narrow destructive rule does NOT match .bashrc -> MUST STILL ASK!
+        const narrowRules: PermissionV1.Ruleset = [
+          { permission: "edit", pattern: "*", action: "allow" },
+          { permission: "destructive", pattern: "rm *", action: "ask" },
+        ]
+        const narrowCtx = makeAutoContext(perm, narrowRules)
+        const fiber = yield* write.execute({ filePath: rcPath, content: "export A=1\n" }, narrowCtx).pipe(Effect.forkScoped)
+        const pending = yield* waitForPending(1)
+        expect(pending).toHaveLength(1)
+        expect(String(pending[0]?.metadata.guard)).toContain(".bashrc")
+        yield* rejectAll()
+        yield* Fiber.await(fiber)
+
+        // Explicit destructive allow rule matching .bashrc DOES allow it
+        const allowRules: PermissionV1.Ruleset = [
+          { permission: "edit", pattern: "*", action: "allow" },
+          { permission: "destructive", pattern: "*/.bashrc", action: "allow" },
+        ]
+        const allowCtx = makeAutoContext(perm, allowRules)
+        const res = yield* write.execute({ filePath: rcPath, content: "export A=2\n" }, allowCtx)
+        expect(res.output).toContain("Wrote file successfully")
+      }),
+    { git: true },
+  )
 })

@@ -9,6 +9,7 @@ import type { PromptInfo } from "./history"
 export type StashEntry = {
   input: string
   parts: PromptInfo["parts"]
+  mode?: "normal" | "shell"
   timestamp: number
 }
 

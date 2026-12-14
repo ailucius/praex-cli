@@ -412,8 +412,9 @@ export async function trustedGateway(
 ): Promise<TrustedGateway> {
   const env = opts.env ?? process.env
   const files = GLOBAL_CONFIG_FILES.map((f) => path.join(opts.configDir ?? Global.Path.config, f))
-  // OPENCODE_CONFIG names a file the user picked, so it counts as their own config.
+  // OPENCODE_CONFIG / PRAEX_CONFIG name files the user picked, so they count as their own config.
   if (env.OPENCODE_CONFIG) files.push(env.OPENCODE_CONFIG)
+  if (env.PRAEX_CONFIG) files.push(env.PRAEX_CONFIG)
   const own = await globalBlock(files)
   const apiKey = typeof own?.options?.apiKey === "string" && own.options.apiKey ? own.options.apiKey : undefined
   const fromEnv = env[GATEWAY_ENV]

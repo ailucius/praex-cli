@@ -54,9 +54,9 @@ export function resolveLiveFocus(input: {
   messages?: readonly Message[]
   partsByMessage: (messageID: string) => readonly Part[] | undefined
 }): LiveFocusState | undefined {
+  const statusType = input.status?.type ?? "idle"
+  if (statusType === "idle") return undefined
   const activeTodo = input.todos?.find((todo) => todo.status === "in_progress" && todo.content.trim().length > 0)
-  const busy = input.status?.type === "busy" || Boolean(activeTodo)
-  if (!busy) return undefined
 
   const messages = input.messages ?? []
   let pendingAssistant: AssistantMessage | undefined

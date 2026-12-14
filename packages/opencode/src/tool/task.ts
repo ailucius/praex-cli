@@ -15,7 +15,7 @@ import { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
 import type { ModelV2 } from "@opencode-ai/core/model"
 import type { ProviderV2 } from "@opencode-ai/core/provider"
-import { Effect, Exit, Schema, Scope } from "effect"
+import { Effect, Exit, Option, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Database } from "@opencode-ai/core/database/database"
@@ -94,6 +94,10 @@ export function isReadOnlySubagent(agent: Pick<Agent.Info, "name" | "permission"
   return Permission.disabled(["edit"], agent.permission).has("edit")
 }
 
+function isValidModelRef(ref: SubagentModelRef | undefined): ref is SubagentModelRef {
+  return Boolean(ref && ref.providerID.trim().length > 0 && ref.modelID.trim().length > 0)
+}
+
 export function resolveSubagentModel(input: {
   agent: Pick<Agent.Info, "name" | "model" | "permission">
   parent: SubagentModelRef
@@ -101,18 +105,21 @@ export function resolveSubagentModel(input: {
   configSubagentModel?: string
   explicitModel?: SubagentModelRef
 }): { model: SubagentModelRef; variant: string | undefined; routedByConfig: boolean } {
-  if (input.agent.model) {
+  if (isValidModelRef(input.agent.model)) {
     return { model: input.agent.model, variant: undefined, routedByConfig: false }
   }
-  if (input.explicitModel) {
+  if (isValidModelRef(input.explicitModel)) {
     return { model: input.explicitModel, variant: undefined, routedByConfig: false }
   }
   const configured = input.configSubagentModel?.trim()
   if (configured && configured.includes("/")) {
-    return {
-      model: Provider.parseModel(configured),
-      variant: undefined,
-      routedByConfig: true,
+    const parsed = Provider.parseModel(configured)
+    if (isValidModelRef(parsed)) {
+      return {
+        model: parsed,
+        variant: undefined,
+        routedByConfig: true,
+      }
     }
   }
   return {
@@ -132,6 +139,7 @@ export const TaskTool = Tool.define(
     const scope = yield* Scope.Scope
     const flags = yield* RuntimeFlags.Service
     const database = yield* Database.Service
+    const providerSvc = yield* Effect.serviceOption(Provider.Service)
 
     const run = Effect.fn("TaskTool.execute")(function* (
       params: Schema.Schema.Type<typeof Parameters>,
@@ -208,18 +216,41 @@ export const TaskTool = Tool.define(
       if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
       const variant = msg.info.variant
 
+      const parentModel: SubagentModelRef = {
+        modelID: msg.info.modelID,
+        providerID: msg.info.providerID,
+      }
       const explicitModel = ctx.extra?.subagentModel as SubagentModelRef | undefined
       const resolved = resolveSubagentModel({
         agent: next,
-        parent: {
-          modelID: msg.info.modelID,
-          providerID: msg.info.providerID,
-        },
+        parent: parentModel,
         parentVariant: variant,
         configSubagentModel: cfg.subagent_model,
         explicitModel,
       })
-      const model = resolved.model
+      let model = resolved.model
+      let modelVariant = resolved.variant
+      if (
+        resolved.routedByConfig &&
+        Option.isSome(providerSvc) &&
+        (model.providerID !== parentModel.providerID || model.modelID !== parentModel.modelID)
+      ) {
+        const valid = yield* providerSvc.value
+          .getModel(model.providerID, model.modelID)
+          .pipe(
+            Effect.as(true),
+            Effect.catch(() => Effect.succeed(false)),
+          )
+        if (!valid) {
+          yield* Effect.logWarning("subagent model unavailable, falling back to parent model", {
+            subagent: next.name,
+            requested: `${model.providerID}/${model.modelID}`,
+            fallback: `${parentModel.providerID}/${parentModel.modelID}`,
+          })
+          model = parentModel
+          modelVariant = variant
+        }
+      }
       const metadata = {
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
@@ -244,7 +275,7 @@ export const TaskTool = Tool.define(
             modelID: model.modelID,
             providerID: model.providerID,
           },
-          variant: resolved.variant,
+          variant: modelVariant,
           agent: next.name,
           parts,
         })

@@ -201,10 +201,25 @@ describe("ConfigTrust.scan and strip", () => {
         mcp: { off: { enabled: false } },
         formatter: false,
         lsp: false,
+        sandbox: true,
       } as unknown as ConfigV1.Info,
       "x",
     )
     expect(items).toEqual([])
+  })
+
+  test("flags and strips sandbox: false while keeping sandbox: true", () => {
+    const items = ConfigTrust.scan({ sandbox: false } as unknown as ConfigV1.Info, "/repo/praex.json")
+    expect(items).toEqual([
+      { kind: "permission", text: "Disable the OS shell sandbox", source: "/repo/praex.json" },
+    ])
+
+    const stripped = ConfigTrust.strip({ sandbox: false, model: "a/b" } as unknown as ConfigV1.Info)
+    expect("sandbox" in stripped).toBe(false)
+    expect(stripped.model).toBe("a/b")
+
+    const kept = ConfigTrust.strip({ sandbox: true } as unknown as ConfigV1.Info)
+    expect(kept.sandbox).toBe(true)
   })
 })
 
@@ -253,6 +268,24 @@ describe("workspace trust in config loading", () => {
       expect(out.trust.status).toBe("restricted")
       expect(out.config.permission).toEqual({ bash: "ask" })
       expect(out.config.plugin?.some((spec) => String(spec).includes("user-plugin"))).toBe(true)
+    } finally {
+      ;(Global.Path as { config: string }).config = prev
+      await Effect.runPromise(Config.use.invalidate().pipe(Effect.scoped, Effect.provide(layer)))
+    }
+  })
+
+  test("untrusted repository cannot disable user global sandbox: true", async () => {
+    await using globalDir = await tmpdir()
+    await using tmp = await tmpdir({ git: true, config: { sandbox: false } as Partial<ConfigV1.Info> })
+    await write(path.join(globalDir.path, "praex.json"), { sandbox: true })
+    const prev = Global.Path.config
+    ;(Global.Path as { config: string }).config = globalDir.path
+    try {
+      await Effect.runPromise(Config.use.invalidate().pipe(Effect.scoped, Effect.provide(layer)))
+      const out = await open(tmp.path)
+      expect(out.trust.status).toBe("restricted")
+      expect(kinds(out.trust)).toEqual(["permission"])
+      expect(out.config.sandbox).toBe(true)
     } finally {
       ;(Global.Path as { config: string }).config = prev
       await Effect.runPromise(Config.use.invalidate().pipe(Effect.scoped, Effect.provide(layer)))

@@ -173,10 +173,11 @@ export function args(file: string, command: string, cwd: string) {
       `
         [[ -f ~/.zshenv ]] && source ~/.zshenv >/dev/null 2>&1 || true
         [[ -f "\${ZDOTDIR:-$HOME}/.zshrc" ]] && source "\${ZDOTDIR:-$HOME}/.zshrc" >/dev/null 2>&1 || true
-        cd -- "$1"
-        eval ${JSON.stringify(command)}
+        cd -- "$2"
+        eval -- "$1"
       `,
       "opencode",
+      command,
       cwd,
     ]
   }
@@ -187,10 +188,11 @@ export function args(file: string, command: string, cwd: string) {
       `
         shopt -s expand_aliases
         [[ -f ~/.bashrc ]] && source ~/.bashrc >/dev/null 2>&1 || true
-        cd -- "$1"
-        eval ${JSON.stringify(command)}
+        cd -- "$2"
+        eval -- "$1"
       `,
       "opencode",
+      command,
       cwd,
     ]
   }

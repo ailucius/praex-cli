@@ -14,6 +14,7 @@ import type { AssistantMessage, Part } from "@opencode-ai/sdk/v2"
 
 const overflow: ScrollMetrics = { scrollTop: 60, scrollHeight: 100, viewportHeight: 40 }
 const oneLineUp: ScrollMetrics = { scrollTop: 59, scrollHeight: 100, viewportHeight: 40 }
+const twoLinesUp: ScrollMetrics = { scrollTop: 58, scrollHeight: 100, viewportHeight: 40 }
 const midScroll: ScrollMetrics = { scrollTop: 25, scrollHeight: 100, viewportHeight: 40 }
 const noOverflow: ScrollMetrics = { scrollTop: 0, scrollHeight: 20, viewportHeight: 40 }
 
@@ -52,7 +53,7 @@ describe("scroll-follow state machine", () => {
     expect(reduceScrollFollow(streamed, { type: "streamOutput" })).toBe(streamed)
   })
 
-  test("stays paused when scrolling down partially or stopping 1 line above bottom", () => {
+  test("stays paused when scrolling down partially, and re-engages within 1-line bottom threshold", () => {
     let state = reduceScrollFollow(INITIAL_SCROLL_FOLLOW_STATE, { type: "userScrollUp", metrics: overflow })
     state = reduceScrollFollow(state, { type: "streamOutput" })
 
@@ -60,12 +61,32 @@ describe("scroll-follow state machine", () => {
     expect(stillMid).toBe(state)
     expect(stillMid.following).toBe(false)
 
-    // Even 1 line above bottom must NOT yank back into auto-follow.
+    // 2 lines above bottom stays paused.
+    expect(distanceFromBottom(twoLinesUp)).toBe(2)
+    expect(isAtBottom(twoLinesUp)).toBe(false)
+    const stillTwoUp = reduceScrollFollow(state, { type: "userScrollDown", metrics: twoLinesUp })
+    expect(stillTwoUp).toBe(state)
+    expect(stillTwoUp.following).toBe(false)
+
+    // Default threshold = 1 treats 1-line rounding at the bottom as at-bottom.
     expect(distanceFromBottom(oneLineUp)).toBe(1)
-    expect(isAtBottom(oneLineUp)).toBe(false)
-    const stillOneUp = reduceScrollFollow(state, { type: "userScrollDown", metrics: oneLineUp })
-    expect(stillOneUp).toBe(state)
-    expect(stillOneUp.following).toBe(false)
+    expect(isAtBottom(oneLineUp)).toBe(true)
+    expect(isAtBottom(oneLineUp, 0)).toBe(false)
+    const atOneUp = reduceScrollFollow(state, { type: "userScrollDown", metrics: oneLineUp })
+    expect(atOneUp).toEqual({ following: true, hasNewOutput: false })
+  })
+
+  test("clears paused state when viewport resize or content shrink removes overflow", () => {
+    let state = reduceScrollFollow(INITIAL_SCROLL_FOLLOW_STATE, { type: "userScrollUp", metrics: overflow })
+    state = reduceScrollFollow(state, { type: "streamOutput" })
+
+    // Still overflowing -> stays paused.
+    expect(reduceScrollFollow(state, { type: "viewportChange", metrics: midScroll })).toBe(state)
+
+    // Content now fits inside viewport -> clears paused and unread pill.
+    const cleared = reduceScrollFollow(state, { type: "viewportChange", metrics: noOverflow })
+    expect(cleared).toEqual({ following: true, hasNewOutput: false })
+    expect(shouldShowNewOutputPill(cleared, true)).toBe(false)
   })
 
   test("re-engages auto-follow and clears pill when scrolled all the way to bottom", () => {
@@ -89,11 +110,13 @@ describe("scroll-follow state machine", () => {
     expect(reset).toEqual({ following: true, hasNewOutput: false })
   })
 
-  test("normalizes shift-modified horizontal wheel events without misclassifying vertical scroll", () => {
+  test("normalizes shift-modified wheel events without remapping horizontal scroll to vertical", () => {
     expect(normalizeMouseScrollDirection("up", false)).toBe("up")
     expect(normalizeMouseScrollDirection("down", false)).toBe("down")
     expect(normalizeMouseScrollDirection("up", true)).toBe("left")
     expect(normalizeMouseScrollDirection("down", true)).toBe("right")
+    expect(normalizeMouseScrollDirection("left", true)).toBe("left")
+    expect(normalizeMouseScrollDirection("right", true)).toBe("right")
     expect(normalizeMouseScrollDirection(undefined, false)).toBeUndefined()
   })
 })

@@ -16,6 +16,7 @@ import {
   subagentProgress,
   toolActivity,
   toolInput,
+  workingElapsedMs,
 } from "../../util/status-line"
 
 export const BRAND_GLYPH = TIDE_GLYPH
@@ -123,7 +124,8 @@ export function WorkingLine(props: { sessionID: string; interrupt: number; inter
     return { text: pickVerb(turn()?.id ?? props.sessionID) }
   })
 
-  // A queued prompt's clock starts when its turn starts, not when it was typed.
+  // A queued prompt's clock starts when its turn starts, not when it was typed,
+  // and excludes time spent paused waiting for approval/question responses.
   const elapsed = createMemo(() => {
     const t = turn()
     if (!t) return
@@ -132,7 +134,9 @@ export function WorkingLine(props: { sessionID: string; interrupt: number; inter
       (m): m is AssistantMessage => m.role === "assistant" && !!m.time.completed && m.parentID !== t.id,
     )
     const start = first?.time.created ?? Math.max(t.time.created, previous?.time.completed ?? 0)
-    return formatElapsed(now() - start)
+    const current = now()
+    const waited = sync.waitMsBetween(props.sessionID, start, current)
+    return formatElapsed(workingElapsedMs(start, current, waited))
   })
 
   const tokens = createMemo(() => {

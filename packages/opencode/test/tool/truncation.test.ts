@@ -229,6 +229,23 @@ describe("Truncate", () => {
       }),
     )
 
+    it.live("head-only and tail keep partial bytes for a single huge line instead of returning 0 bytes", () =>
+      Effect.gen(function* () {
+        const svc = yield* Truncate.Service
+        const singleLine = "H".repeat(500) + "T".repeat(500)
+
+        const headRes = yield* svc.output(singleLine, { maxBytes: 100, direction: "head-only" })
+        expect(headRes.truncated).toBe(true)
+        expect(headRes.content.startsWith("H".repeat(100) + "\n\n")).toBe(true)
+        expect(headRes.content).toContain("...900 bytes truncated (full output: 1 line, 1000 bytes)...")
+
+        const tailRes = yield* svc.output(singleLine, { maxBytes: 100, direction: "tail" })
+        expect(tailRes.truncated).toBe(true)
+        expect(tailRes.content.endsWith("\n\n" + "T".repeat(100))).toBe(true)
+        expect(tailRes.content).toContain("...900 bytes truncated (full output: 1 line, 1000 bytes)...")
+      }),
+    )
+
     test("uses default MAX_LINES and MAX_BYTES", () => {
       expect(Truncate.MAX_LINES).toBe(2000)
       expect(Truncate.MAX_BYTES).toBe(50 * 1024)

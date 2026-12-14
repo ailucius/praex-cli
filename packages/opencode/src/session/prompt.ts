@@ -23,6 +23,7 @@ import { Plugin } from "../plugin"
 import MAX_STEPS from "../session/prompt/max-steps.txt"
 import { MAX_NUDGES, NUDGE_TEXT, isHeadless, nudgeReason } from "./nudge"
 import { DoneCheck } from "./done-check"
+import { Sandbox } from "@/tool/sandbox"
 import { ToolRegistry } from "@/tool/registry"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
@@ -1374,6 +1375,10 @@ export const layer = Layer.effect(
                 shell: cfg.shell,
                 timeoutMs,
                 truncate,
+                sandbox: {
+                  enabled: Sandbox.isSandboxEnabled({ configSandbox: cfg.sandbox }),
+                  workspace: workdir,
+                },
               })
               if (!checkResult.passed) {
                 doneCheckRetries++

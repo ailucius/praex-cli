@@ -44,14 +44,14 @@ const args = hideBin(process.argv)
 if (process.platform === "win32" && !InstallationLocal)
   await Promise.race([cleanupOldBinaries(), new Promise<void>((resolve) => setTimeout(resolve, 1500).unref())])
 
-function show(out: string) {
+function show(out: string, stream: NodeJS.WriteStream = process.stdout) {
   const text = out.trimStart()
   if (!text.startsWith("praex ")) {
-    process.stderr.write(UI.logo() + EOL + EOL)
-    process.stderr.write(text + EOL)
+    stream.write(UI.logo() + EOL + EOL)
+    stream.write(text + EOL)
     return
   }
-  process.stderr.write(out)
+  stream.write(out)
 }
 
 // 10-23: when the reader of our output goes away (a closed pipe), stop quietly like other CLIs instead of
@@ -151,7 +151,7 @@ const cli = yargs(args)
       msg?.startsWith("Invalid values:")
     ) {
       if (err) throw err
-      cli.showHelp(show)
+      cli.showHelp((out) => show(out, process.stderr))
     }
     if (err) throw err
     process.exit(1)
@@ -163,7 +163,7 @@ try {
     await cli.parse(args, (err: Error | undefined, _argv: unknown, out: string) => {
       if (err) throw err
       if (!out) return
-      show(out)
+      show(out, process.stdout)
     })
   } else {
     await cli.parse()

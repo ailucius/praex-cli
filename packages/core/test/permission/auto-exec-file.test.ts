@@ -80,4 +80,18 @@ describe("permission.auto-exec-file", () => {
     expect(reason).toContain(".npmrc")
     expect(autoExecFileGuard(["src/index.ts", "package.json", "Makefile"])).toBeUndefined()
   })
+
+  test("collapses .. segments so traversal cannot bypass auto-exec matching", () => {
+    expect(isAutoExecFile(".git/sub/../config")).toBe(true)
+    expect(isAutoExecFile("/repo/.git/foo/../hooks/pre-commit")).toBe(true)
+    expect(isAutoExecFile(".vscode/sub/../tasks.json")).toBe(true)
+    expect(isAutoExecFile(".cargo/sub/../config.toml")).toBe(true)
+    expect(isAutoExecFile("C:\\repo\\.git\\sub\\..\\config")).toBe(true)
+    expect(isAutoExecFile("/home/user/tmp/../.bashrc")).toBe(true)
+    expect(isAutoExecFile("/home/user/.config/git/sub/../config")).toBe(true)
+    expect(isAutoExecFile(".husky/sub/../pre-commit")).toBe(true)
+    // Legitimate climb out of guarded folder does not false-positive
+    expect(isAutoExecFile(".git/hooks/sub/../../README.md")).toBe(false)
+    expect(isAutoExecFile(".husky/sub/../../src/index.ts")).toBe(false)
+  })
 })

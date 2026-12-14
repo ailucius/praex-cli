@@ -16,12 +16,22 @@ export type QuickLauncherWindow = {
   focus(): void
   hide(): void
   minimize(): void
+  once?: (event: "ready-to-show", listener: () => void) => unknown
+  webContents?: {
+    isLoading?: () => boolean
+    once: (event: "did-finish-load", listener: () => void) => unknown
+  }
+}
+
+export type QuickLauncherAppApi = {
+  hide?: () => void
+  focus?: (options?: { steal: boolean }) => void
 }
 
 export type QuickLauncherShortcutApi = {
   register(accelerator: string, callback: () => void): boolean
   unregister(accelerator: string): void
-  unregisterAll(): void
+  unregisterAll?: () => void
 }
 
 export type QuickLauncherHandle = {
@@ -33,6 +43,7 @@ export type QuickLauncherHandle = {
 export type ToggleQuickLauncherWindowOptions<TWindow extends QuickLauncherWindow> = {
   platform: string
   hideOnToggle?: boolean
+  app?: QuickLauncherAppApi
   getWindow: () => TWindow | null | undefined
   createWindow: () => TWindow | null | undefined
   onFocusComposer?: (win: TWindow) => void
@@ -88,15 +99,20 @@ export function resolveQuickLauncherAccelerators(
 
 /**
  * Summon/dismiss toggle for the main Praex window:
- * - Visible + unminimized + focused -> hide (macOS or tray resident) or minimize.
- * - Hidden, minimized, unfocused, or missing -> restore/create, show, focus, and trigger composer focus.
+ * - Visible + unminimized + focused -> hide (app.hide() on macOS so previous app regains focus, or win.hide() when tray resident) or minimize.
+ * - Hidden, minimized, unfocused, or missing -> restore/create, show, focus (stealing focus on macOS), and trigger composer focus once loaded.
  */
 export function toggleQuickLauncherWindow<TWindow extends QuickLauncherWindow>(
   options: ToggleQuickLauncherWindowOptions<TWindow>,
 ): "focused" | "hidden" | "minimized" | "noop" {
   const existing = options.getWindow()
   if (existing && !existing.isDestroyed() && existing.isVisible() && !existing.isMinimized() && existing.isFocused()) {
-    if (options.platform === "darwin" || options.hideOnToggle) {
+    if (options.platform === "darwin") {
+      if (options.app?.hide) options.app.hide()
+      else existing.hide()
+      return "hidden"
+    }
+    if (options.hideOnToggle) {
       existing.hide()
       return "hidden"
     }
@@ -104,16 +120,53 @@ export function toggleQuickLauncherWindow<TWindow extends QuickLauncherWindow>(
     return "minimized"
   }
 
-  const win = existing && !existing.isDestroyed() ? existing : options.createWindow()
+  const created = !(existing && !existing.isDestroyed())
+  const win = created ? options.createWindow() : existing
   if (!win || win.isDestroyed()) return "noop"
 
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  const showAndFocus = () => {
+    if (win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    if (options.platform === "darwin") {
+      try {
+        options.app?.focus?.({ steal: true })
+      } catch {}
+    }
+    win.focus()
+  }
 
-  try {
-    options.onFocusComposer?.(win)
-  } catch {}
+  const emitFocusComposer = () => {
+    if (win.isDestroyed()) return
+    try {
+      options.onFocusComposer?.(win)
+    } catch {}
+  }
+
+  if (created) {
+    if (win.once) {
+      win.once("ready-to-show", showAndFocus)
+    } else {
+      showAndFocus()
+    }
+    if (win.webContents) {
+      if (win.webContents.isLoading?.() === false) {
+        emitFocusComposer()
+      } else {
+        win.webContents.once("did-finish-load", emitFocusComposer)
+      }
+    } else {
+      emitFocusComposer()
+    }
+    return "focused"
+  }
+
+  showAndFocus()
+  if (win.webContents?.isLoading?.()) {
+    win.webContents.once("did-finish-load", emitFocusComposer)
+  } else {
+    emitFocusComposer()
+  }
 
   return "focused"
 }
@@ -160,9 +213,6 @@ export function createQuickLauncher<TWindow extends QuickLauncherWindow>(
       destroyed = true
       try {
         options.globalShortcut.unregister(boundAccelerator)
-      } catch {}
-      try {
-        options.globalShortcut.unregisterAll()
       } catch {}
     },
   }

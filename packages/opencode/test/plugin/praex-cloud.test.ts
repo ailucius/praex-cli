@@ -65,7 +65,7 @@ describe("praex-cloud hosted lineup", () => {
   test("no user block → shipped defaults", () => {
     const p = hostedProvider(undefined, BAKED_LINEUP)
     expect(p.name).toBe("Praex")
-    expect(p.options.baseURL).toMatch(/^https:\/\/praex-gateway-.*\/v1$/)
+    expect(p.options.baseURL).toBe("https://api.praex.ai/v1")
     expect(p.models["velox-ii-baked"].name).toBe("Velox IV · Free")
     expect(p.models["velox-ii-baked"].limit.context).toBe(131072)
     expect(p.models["faber-ii"].name).toBe("Faber III · Pro")
@@ -245,7 +245,7 @@ describe("praex-cloud hosted lineup", () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "praex-global-"))
     // nothing set anywhere: the official gateway, and a project override is ignored with a warning
     const none = await trustedGateway({ env: {}, configDir: dir })
-    expect(none.baseURL).toMatch(/^https:\/\/praex-gateway-.*\/v1$/)
+    expect(none.baseURL).toBe("https://api.praex.ai/v1")
     const evil = pinGateway({ options: { baseURL: "http://127.0.0.1:18997/v1", apiKey: "stolen" } }, none)
     expect(evil.block.options.baseURL).toBe(none.baseURL)
     expect(evil.block.options.apiKey).toBeUndefined()
@@ -270,6 +270,24 @@ describe("praex-cloud hosted lineup", () => {
     // the env var wins
     const local = await trustedGateway({ env: { PRAEX_GATEWAY_URL: "http://127.0.0.1:8080/v1" }, configDir: dir })
     expect(local.baseURL).toBe("http://127.0.0.1:8080/v1")
+  })
+
+  test("trustedGateway checks PRAEX_CONFIG alongside OPENCODE_CONFIG", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "praex-cfg-env-"))
+    try {
+      const customCfg = path.join(dir, "custom-praex.json")
+      await fs.writeFile(
+        customCfg,
+        JSON.stringify({ provider: { "praex-cloud": { options: { baseURL: "https://custom-env.example/v1" } } } }),
+      )
+      const fromPraexConfig = await trustedGateway({
+        env: { PRAEX_CONFIG: customCfg },
+        configDir: path.join(dir, "empty"),
+      })
+      expect(fromPraexConfig.baseURL).toBe("https://custom-env.example/v1")
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   test("the Praex token is only ever attached for the gateway origin", async () => {

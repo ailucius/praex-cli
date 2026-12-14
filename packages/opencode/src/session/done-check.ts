@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process"
+import { mkdirSync } from "node:fs"
 import { Effect } from "effect"
 import { Shell } from "@opencode-ai/core/shell"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { MessageID, SessionID } from "./schema"
+import { Sandbox } from "@/tool/sandbox"
 import * as Truncate from "@/tool/truncate"
 
 export const DEFAULT_MAX_RETRIES = 2
@@ -68,22 +70,25 @@ export function shouldRun(input: ShouldRunInput): boolean {
 }
 
 function runShellProcess(input: {
-  command: string
+  spawnCommand: string
+  spawnArgs: string[]
   cwd: string
-  shell: string
   timeoutMs: number
-}): Promise<{ exitCode: number | null; timedOut: boolean; output: string }> {
-  return new Promise((resolve) => {
+  abort?: AbortSignal
+}): Effect.Effect<{ exitCode: number | null; timedOut: boolean; output: string }> {
+  return Effect.callback((resume) => {
     const isWin = process.platform === "win32"
-    const args = isWin && Shell.ps(input.shell)
-      ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", input.command]
-      : ["-c", input.command]
+    const env: NodeJS.ProcessEnv = { ...process.env, TERM: "dumb" }
+    // Never leak local sidecar admin HTTP credentials into done_check commands.
+    delete env.OPENCODE_SERVER_PASSWORD
+    delete env.OPENCODE_SERVER_USERNAME
 
-    const child = spawn(input.shell, args, {
+    const child = spawn(input.spawnCommand, input.spawnArgs, {
       cwd: input.cwd,
-      env: { ...process.env, TERM: "dumb" },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: !isWin,
+      windowsHide: true,
     })
 
     const chunks: Buffer[] = []
@@ -104,9 +109,21 @@ function runShellProcess(input: {
 
     const killTree = (signal: NodeJS.Signals) => {
       if (!child.pid) return
+      if (isWin) {
+        try {
+          spawn("taskkill", ["/pid", String(child.pid), "/f", "/t"], {
+            stdio: "ignore",
+            windowsHide: true,
+          })
+        } catch {
+          try {
+            child.kill(signal)
+          } catch {}
+        }
+        return
+      }
       try {
-        if (!isWin) process.kill(-child.pid, signal)
-        else child.kill(signal)
+        process.kill(-child.pid, signal)
       } catch {
         try {
           child.kill(signal)
@@ -115,24 +132,47 @@ function runShellProcess(input: {
     }
 
     let killTimer: ReturnType<typeof setTimeout> | undefined
-    const timer = setTimeout(() => {
-      timedOut = true
+    const scheduleKill = () => {
       killTree("SIGTERM")
       killTimer = setTimeout(() => killTree("SIGKILL"), 500)
       killTimer.unref?.()
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      scheduleKill()
     }, input.timeoutMs)
     timer.unref?.()
+
+    const cleanupListeners = () => {
+      clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      if (input.abort && onAbort) input.abort.removeEventListener("abort", onAbort)
+    }
 
     const finish = (exitCode: number | null) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      if (killTimer) clearTimeout(killTimer)
-      resolve({
-        exitCode,
-        timedOut,
-        output: Buffer.concat(chunks).toString("utf-8"),
-      })
+      cleanupListeners()
+      resume(
+        Effect.succeed({
+          exitCode,
+          timedOut,
+          output: Buffer.concat(chunks).toString("utf-8"),
+        }),
+      )
+    }
+
+    const onAbort = () => {
+      if (settled) return
+      scheduleKill()
+    }
+    if (input.abort) {
+      if (input.abort.aborted) {
+        onAbort()
+      } else {
+        input.abort.addEventListener("abort", onAbort, { once: true })
+      }
     }
 
     child.once("error", (err) => {
@@ -141,6 +181,14 @@ function runShellProcess(input: {
     })
     child.once("close", (code) => {
       finish(code)
+    })
+
+    // Finalizer runs when the Effect fiber is interrupted, terminating the entire child process tree.
+    return Effect.sync(() => {
+      if (settled) return
+      settled = true
+      cleanupListeners()
+      scheduleKill()
     })
   })
 }
@@ -153,20 +201,44 @@ export const execute = Effect.fn("DoneCheck.execute")(function* (input: {
   maxLines?: number
   maxBytes?: number
   truncate?: Truncate.Interface
+  sandbox?: { enabled: boolean; workspace?: string }
+  abort?: AbortSignal
 }) {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxLines = input.maxLines ?? DEFAULT_MAX_LINES
   const maxBytes = input.maxBytes ?? DEFAULT_MAX_BYTES
   const shell = Shell.acceptable(input.shell)
 
-  const raw = yield* Effect.promise(() =>
-    runShellProcess({
+  let spawnCommand = shell
+  let spawnArgs = Shell.args(shell, input.command, input.cwd)
+  if (input.sandbox?.enabled) {
+    try {
+      mkdirSync(Truncate.DIR, { recursive: true })
+    } catch {
+      // Ignore; Sandbox.buildBwrapArgs verifies existsSync before binding extraWritable.
+    }
+    const wrapped = Sandbox.wrapCommand({
+      shell,
       command: input.command,
       cwd: input.cwd,
-      shell,
-      timeoutMs,
-    }),
-  )
+      workspace: input.sandbox.workspace ?? input.cwd,
+      extraWritable: [Truncate.DIR],
+    })
+    if (wrapped.sandboxed) {
+      spawnCommand = wrapped.command
+      spawnArgs = wrapped.args
+    } else if (wrapped.warning) {
+      yield* Effect.logWarning(wrapped.warning)
+    }
+  }
+
+  const raw = yield* runShellProcess({
+    spawnCommand,
+    spawnArgs,
+    cwd: input.cwd,
+    timeoutMs,
+    abort: input.abort,
+  })
 
   const passed = !raw.timedOut && raw.exitCode === 0
   if (passed) {

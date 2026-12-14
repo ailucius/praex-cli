@@ -34,6 +34,11 @@ export function truncatePath(value: string, max: number): string {
   return value.slice(0, keepStart) + "…" + value.slice(value.length - keepEnd)
 }
 
+// Working-line elapsed duration minus time spent paused on approval/question prompts.
+export function workingElapsedMs(start: number, now: number, waitedMs = 0): number {
+  return Math.max(0, now - start - Math.max(0, waitedMs))
+}
+
 // Working-line clock: "14s" under a minute, then "1:05", then "1:02:03".
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000))

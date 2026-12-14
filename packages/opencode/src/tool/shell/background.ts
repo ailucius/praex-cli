@@ -9,6 +9,7 @@ import path from "node:path"
 import { Shell } from "@opencode-ai/core/shell"
 import { TRUNCATION_DIR } from "../truncation-dir"
 import { ToolID } from "../schema"
+import { Sandbox } from "../sandbox"
 import * as Oom from "./oom"
 
 // stopped: ended by stop() (the cancel tool); like a signal exit, the caller does not report it
@@ -108,19 +109,45 @@ export function start(input: {
   cwd: string
   env: NodeJS.ProcessEnv
   owner?: string
+  sandbox?: { enabled: boolean; workspace: string; extraWritable?: readonly string[] }
   onExit: (exit: Exit) => void
-}): { pid: number; log: string } {
+}): { pid: number; log: string; sandboxed: boolean; warning?: string } {
   fs.mkdirSync(logDir(), { recursive: true })
   const log = path.join(logDir(), ToolID.ascending())
   const fd = fs.openSync(log, "a")
   const win = process.platform === "win32"
   let child: ChildProcess
+  let sandboxed = false
+  let warning: string | undefined
   try {
     const options: SpawnOptions = { cwd: input.cwd, env: input.env, stdio: ["ignore", fd, fd], windowsHide: true }
-    child =
-      win && Shell.ps(input.shell)
-        ? spawn(input.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", input.command], options)
-        : spawn(Oom.wrap(input.shell, input.command), { ...options, shell: input.shell, detached: !win })
+    if (win && Shell.ps(input.shell)) {
+      if (input.sandbox?.enabled) {
+        warning =
+          "OS shell sandbox enabled but unavailable (OS shell sandbox is not supported on win32); falling back to direct shell execution."
+      }
+      child = spawn(input.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", input.command], options)
+    } else {
+      const wrappedCommand = Oom.wrap(input.shell, input.command)
+      if (input.sandbox?.enabled) {
+        const wrapped = Sandbox.wrapCommand({
+          shell: input.shell,
+          command: wrappedCommand,
+          cwd: input.cwd,
+          workspace: input.sandbox.workspace,
+          extraWritable: input.sandbox.extraWritable ?? [logDir()],
+        })
+        if (wrapped.sandboxed) {
+          sandboxed = true
+          child = spawn(wrapped.command, wrapped.args, { ...options, detached: !win })
+        } else {
+          warning = wrapped.warning
+          child = spawn(wrappedCommand, { ...options, shell: input.shell, detached: !win })
+        }
+      } else {
+        child = spawn(wrappedCommand, { ...options, shell: input.shell, detached: !win })
+      }
+    }
   } finally {
     fs.closeSync(fd)
   }
@@ -141,5 +168,5 @@ export function start(input: {
     input.onExit({ code, signal, tail: tail(log), ...(entry.stopped ? { stopped: true } : {}) })
   })
   child.unref()
-  return { pid, log }
+  return { pid, log, sandboxed, ...(warning ? { warning } : {}) }
 }

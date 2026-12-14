@@ -4,6 +4,7 @@ import fs from "fs"
 import os from "os"
 import path from "path"
 import * as Background from "../../src/tool/shell/background"
+import { Sandbox } from "../../src/tool/sandbox"
 
 const posix = process.platform !== "win32"
 const sh = "/bin/sh"
@@ -81,5 +82,39 @@ describe.if(posix)("background shell commands", () => {
     expect(() =>
       Background.start({ shell: "/nonexistent/sh", command: "true", cwd: os.tmpdir(), env: process.env, onExit: () => {} }),
     ).toThrow()
+  })
+
+  test("routes background commands through Sandbox.wrapCommand when sandbox is enabled", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "praex-bg-sandbox-"))
+    try {
+      let exit: Background.Exit | undefined
+      const started = Background.start({
+        shell: sh,
+        command: "touch inside.txt && echo BG_OK",
+        cwd: ws,
+        env: process.env,
+        sandbox: { enabled: true, workspace: ws },
+        onExit: (e) => (exit = e),
+      })
+      const done = await waitFor(() => exit)
+      expect(started.sandboxed).toBe(Sandbox.detectSandbox().available)
+      expect(done.code).toBe(0)
+      expect(done.tail).toContain("BG_OK")
+      expect(fs.existsSync(path.join(ws, "inside.txt"))).toBe(true)
+
+      // Refuses cwd === '/' when sandbox is enabled (even in background mode)
+      expect(() =>
+        Background.start({
+          shell: sh,
+          command: "echo nope",
+          cwd: "/",
+          env: process.env,
+          sandbox: { enabled: true, workspace: ws },
+          onExit: () => {},
+        }),
+      ).toThrow("working directory '/'")
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true })
+    }
   })
 })

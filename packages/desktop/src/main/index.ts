@@ -221,13 +221,71 @@ const main = Effect.gen(function* () {
 
   preferAppEnv(app.getPath("userData"))
 
+  const getExistingMainWindow = () =>
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow
+      : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null
+
+  const createTrackedMainWindow = () => {
+    const win = createMainWindow()
+    mainWindow = win
+    win.on("closed", () => {
+      if (mainWindow === win) mainWindow = null
+    })
+    return win
+  }
+
+  const whenWindowLoaded = (win: BrowserWindow, fn: (target: BrowserWindow) => void) => {
+    if (win.isDestroyed()) return
+    if (!win.webContents.isLoading()) {
+      fn(win)
+      return
+    }
+    win.webContents.once("did-finish-load", () => {
+      if (!win.isDestroyed()) fn(win)
+    })
+  }
+
+  let canReopenWindow = false
+  const focusMainWindow = () => {
+    const existing = getExistingMainWindow()
+    if (existing) {
+      if (existing.isMinimized()) existing.restore()
+      existing.show()
+      if (process.platform === "darwin") app.focus({ steal: true })
+      existing.focus()
+      return { win: existing, created: false }
+    }
+    const created = createTrackedMainWindow()
+    if (process.platform === "darwin") {
+      created.once("ready-to-show", () => {
+        if (created.isDestroyed()) return
+        app.focus({ steal: true })
+        created.focus()
+      })
+    }
+    return { win: created, created: true }
+  }
+
+  app.on("window-all-closed", () => {
+    if (process.platform === "darwin" || appTray?.active) return
+    app.quit()
+  })
+
+  app.on("activate", () => {
+    if (!canReopenWindow) return
+    focusMainWindow()
+  })
+
   app.on("second-instance", (_event: Event, argv: string[]) => {
     const urls = argv.filter((arg: string) => arg.startsWith("praex://"))
     if (urls.length) {
       logger.log("deep link received via second-instance", { urls })
       emitDeepLinks(urls)
     }
-    if (mainWindow) {
+    if (canReopenWindow) {
+      focusMainWindow()
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show()
       mainWindow.focus()
     }
@@ -415,7 +473,8 @@ const main = Effect.gen(function* () {
 
   yield* Fiber.await(loadingTask)
 
-  mainWindow = createMainWindow()
+  canReopenWindow = true
+  mainWindow = createTrackedMainWindow()
   if (mainWindow) {
     createMenu({
       trigger: (id) => {
@@ -429,21 +488,6 @@ const main = Effect.gen(function* () {
         relaunch()
       },
     })
-
-    const focusMainWindow = () => {
-      const existing =
-        mainWindow && !mainWindow.isDestroyed()
-          ? mainWindow
-          : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed())
-      if (existing) {
-        if (existing.isMinimized()) existing.restore()
-        existing.show()
-        existing.focus()
-        return existing
-      }
-      mainWindow = createMainWindow()
-      return mainWindow
-    }
 
     const mainDir = dirname(fileURLToPath(import.meta.url))
     appTray = createAppTray({
@@ -462,8 +506,12 @@ const main = Effect.gen(function* () {
         focusMainWindow()
       },
       onNewSession: () => {
-        const win = focusMainWindow()
-        if (win && !win.isDestroyed()) sendMenuCommand(win, "session.new")
+        const { win, created } = focusMainWindow()
+        if (created) {
+          whenWindowLoaded(win, (ready) => sendMenuCommand(ready, "session.new"))
+          return
+        }
+        if (!win.isDestroyed()) whenWindowLoaded(win, (ready) => sendMenuCommand(ready, "session.new"))
       },
       onCheckForUpdates: () => {
         void showUpdaterDialog(updater, true)
@@ -480,14 +528,12 @@ const main = Effect.gen(function* () {
       platform: process.platform,
       hideOnToggle: Boolean(appTray?.active),
       globalShortcut,
-      getWindow: () =>
-        mainWindow && !mainWindow.isDestroyed()
-          ? mainWindow
-          : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null,
-      createWindow: () => {
-        mainWindow = createMainWindow()
-        return mainWindow
+      app: {
+        hide: () => app.hide(),
+        focus: (opts) => app.focus(opts),
       },
+      getWindow: () => getExistingMainWindow(),
+      createWindow: () => createTrackedMainWindow(),
       onFocusComposer: (win) => {
         sendFocusComposer(win)
       },

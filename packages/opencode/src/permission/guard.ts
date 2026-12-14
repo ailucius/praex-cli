@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Global } from "@opencode-ai/core/global"
 import { Wildcard } from "@opencode-ai/core/util/wildcard"
+import { autoExecFileGuard } from "@opencode-ai/core/permission/auto-exec-file"
 import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { InstanceRef } from "@/effect/instance-ref"
 
@@ -904,7 +905,13 @@ const MAX_LINKS = 40
 // followed too; otherwise the path names that link itself. Undefined when the links made in the input run in a loop.
 // Disk access never throws: a place that does not resolve (missing, a dangling link, a loop on disk, a folder that
 // cannot be read) stays as written, and so does the rest after it.
-function landing(target: string, links: GuardContext["links"], follow = true, hops = 0): string | undefined {
+function landing(
+  target: string,
+  links: GuardContext["links"],
+  follow = true,
+  hops = 0,
+  followDangling = false,
+): string | undefined {
   const root = path.parse(target).root
   const parts = target
     .slice(root.length)
@@ -915,22 +922,63 @@ function landing(target: string, links: GuardContext["links"], follow = true, ho
   for (const [i, part] of parts.entries()) {
     if (part === "..") {
       place = path.dirname(place)
+      if (followDangling) resolves = true
       continue
     }
     const next = path.join(place, part)
     if (!follow && i === parts.length - 1) return next
     const made = links?.get(next)
     if (made !== undefined)
-      return hops < MAX_LINKS ? landing([made, ...parts.slice(i + 1)].join("/"), links, follow, hops + 1) : undefined
+      return hops < MAX_LINKS
+        ? landing([made, ...parts.slice(i + 1)].join("/"), links, follow, hops + 1, followDangling)
+        : undefined
     place = next
     if (resolves)
       try {
         place = fs.realpathSync(next)
       } catch {
+        if (followDangling) {
+          try {
+            if (fs.lstatSync(next).isSymbolicLink()) {
+              if (hops >= MAX_LINKS) return undefined
+              const raw = fs.readlinkSync(next)
+              const resolvedTarget = path.isAbsolute(raw) ? raw : `${path.dirname(next)}${path.sep}${raw}`
+              const rest = parts.slice(i + 1)
+              const nextTarget =
+                rest.length > 0 ? `${resolvedTarget}${path.sep}${rest.join(path.sep)}` : resolvedTarget
+              return landing(nextTarget, links, follow, hops + 1, followDangling)
+            }
+          } catch {
+            // Component does not exist on disk yet; keep remaining tail as written.
+          }
+        }
         resolves = false
       }
   }
   return place
+}
+
+export function resolveCanonicalPath(target: string): string {
+  const abs = path.isAbsolute(target) ? target : path.resolve(target)
+  return landing(abs, undefined, true, 0, true) ?? path.resolve(abs)
+}
+
+export function guardAutoExecPaths(paths: readonly string[]): string | undefined {
+  const expanded: string[] = []
+  const seen = new Set<string>()
+  for (const filePath of paths) {
+    const lexical = path.resolve(filePath)
+    if (!seen.has(lexical)) {
+      seen.add(lexical)
+      expanded.push(lexical)
+    }
+    const canonical = resolveCanonicalPath(filePath)
+    if (!seen.has(canonical)) {
+      seen.add(canonical)
+      expanded.push(canonical)
+    }
+  }
+  return autoExecFileGuard(expanded)
 }
 
 // The absolute path a word names, with its ".." kept as written for landing (path.resolve would take them away). A "~"
@@ -2373,14 +2421,29 @@ function judgeShell(input: string, context: GuardContext, depth: number, output:
 // does a plan in the plan folder of a project without git; a project that lives in a temp folder is still a project.
 // Praex's own config folders ask wherever they are.
 export function checkWritePaths(paths: readonly string[], ctx: GuardContext): string | undefined {
+  const judge = (target: string, context: GuardContext): string | undefined => {
+    if (!inConfig(target, context) && !context.roots.some((root) => inside(target, root))) {
+      if (inScratch(target, context) || isPlan(target, context)) return undefined
+      return "Writes outside the project folder"
+    }
+    return runsCode(target, context)
+  }
+
+  let realCtx: GuardContext | undefined
   for (const file of paths) {
     const target = path.resolve(ctx.cwd, expandHome(file, ctx.home))
-    if (!inConfig(target, ctx) && !ctx.roots.some((root) => inside(target, root))) {
-      if (inScratch(target, ctx) || isPlan(target, ctx)) continue
-      return `Writes outside the project folder (${file})`
+    const walk = walked(file, ctx)
+    const place = landing(walk, ctx.links, true, 0, true)
+
+    // Judge canonical target first so a symlink inside the project or scratch folder cannot bypass checks.
+    if (place && place !== target) {
+      realCtx ??= realContext(ctx)
+      const landedReason = judge(place, realCtx)
+      if (landedReason) return through(landedReason, file)
     }
-    const reason = runsCode(target, ctx)
-    if (reason) return `${reason} (${file})`
+
+    const lexicalReason = judge(target, ctx)
+    if (lexicalReason) return `${lexicalReason} (${file})`
   }
   return
 }
@@ -2482,7 +2545,7 @@ export const evaluate = Effect.fn("Permission.guard")(function* (
   })
   if (!verdict) return
   const rule = rules.findLast((rule) => Wildcard.match(verdict.pattern, rule.pattern))
-  if (!rule || rule.action === "allow") return
+  if (!rule) return
   return { action: rule.action, reason: verdict.reason }
 })
 

@@ -132,17 +132,17 @@ function note(given: string, used: string, directory: string) {
 
 /** For a tool that needs a file that exists (read, edit). */
 export function existing(given: string, directory: string, probe: Probe = disk): Resolved {
-  const absolute = path.isAbsolute(given) ? given : path.resolve(directory, given)
+  const absolute = path.isAbsolute(given) ? path.normalize(given) : path.resolve(directory, given)
   const found = closest(given, directory, probe)
   return found ? { path: found, note: note(given, found, directory) } : { path: absolute }
 }
 
 /** For a tool that may create the file (write): only a mis-copied working folder is repaired. */
 export function target(given: string, directory: string, probe: Probe = disk): Resolved {
-  const absolute = path.isAbsolute(given) ? given : path.resolve(directory, given)
+  const absolute = path.isAbsolute(given) ? path.normalize(given) : path.resolve(directory, given)
   if (probe.exists(absolute)) return { path: absolute }
-  const moved = misspelt(path.normalize(absolute), directory, probe)
-  return moved && moved !== path.normalize(absolute) ? { path: moved, note: note(given, moved, directory) } : { path: absolute }
+  const moved = misspelt(absolute, directory, probe)
+  return moved && moved !== absolute ? { path: moved, note: note(given, moved, directory) } : { path: absolute }
 }
 
 /**

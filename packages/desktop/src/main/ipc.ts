@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { spawn } from "node:child_process"
 import { stat } from "node:fs/promises"
 import { basename } from "node:path"
 import {
@@ -245,7 +245,16 @@ export function registerIpcHandlers(deps: Deps) {
       return
     }
     await new Promise<void>((resolve, reject) => {
-      execFile(plan.cmd, plan.args, (err) => (err ? reject(err) : resolve()))
+      const child = spawn(plan.cmd, plan.args, {
+        detached: true,
+        stdio: "ignore",
+        cwd: plan.cwd,
+      })
+      child.once("error", reject)
+      child.once("spawn", () => {
+        child.unref()
+        resolve()
+      })
     })
   })
 

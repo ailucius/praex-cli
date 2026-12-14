@@ -50,6 +50,15 @@ test("ships the web build of the app for Remote Control, without source maps", a
   expect(config.extraResources).toContainEqual({ from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] })
 })
 
+test("ships packaged icons in extraResources and excludes sourcemaps and TypeScript sources from app.asar", async () => {
+  const config = await load("prod", "asar-trim")
+  expect(config.extraResources).toContainEqual({ from: "resources/icons", to: "icons" })
+  const files = Array.isArray(config.files) ? config.files : []
+  expect(files).toContain("!**/*.map")
+  expect(files).toContain("!**/*.d.ts")
+  expect(files).toContain("!node_modules/**/*.ts")
+})
+
 async function loadWithEnv(channel: string, tag: string, overrides: Record<string, string | undefined>) {
   const keys = [
     "OPENCODE_CHANNEL",

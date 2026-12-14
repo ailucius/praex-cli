@@ -103,7 +103,7 @@ describe("opencode CLI help-text snapshots", () => {
       Effect.gen(function* () {
         const topLevel = yield* opencode.spawn(["--help"], { env: SNAPSHOT_ENV })
         expect(topLevel.exitCode).toBe(0)
-        expect(topLevel.stderr.endsWith(EOL)).toBe(true)
+        expect(topLevel.stdout.endsWith(EOL)).toBe(true)
         for (const hiddenFlag of [
           "--port",
           "--hostname",
@@ -115,7 +115,7 @@ describe("opencode CLI help-text snapshots", () => {
           "--pure",
           "--trust-workspace",
         ]) {
-          expect(topLevel.stderr).not.toContain(hiddenFlag)
+          expect(topLevel.stdout).not.toContain(hiddenFlag)
         }
         for (const visibleItem of [
           "praex doctor",
@@ -127,7 +127,7 @@ describe("opencode CLI help-text snapshots", () => {
           "--agent",
           "--rc",
         ]) {
-          expect(topLevel.stderr).toContain(visibleItem)
+          expect(topLevel.stdout).toContain(visibleItem)
         }
 
         const argvs: Array<readonly string[]> = [...TOP_LEVEL.map((c) => [c] as const), ...SUBCOMMANDS]
@@ -150,10 +150,8 @@ describe("opencode CLI help-text snapshots", () => {
         )
 
         for (const { argv, result } of results) {
-          // yargs writes --help to stderr, not stdout. Snapshotting stderr
-          // means our test catches the help body; stdout for these commands
-          // is expected to be empty.
-          expect(normalize(result.stderr)).toMatchSnapshot(`opencode ${argv.join(" ")} --help`)
+          // --help writes to stdout per standard Unix conventions so `praex --help | grep` works.
+          expect(normalize(result.stdout)).toMatchSnapshot(`opencode ${argv.join(" ")} --help`)
         }
         if (failures.length > 0) {
           throw new Error(`Help text failed for:\n  ${failures.join("\n  ")}`)

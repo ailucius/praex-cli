@@ -388,7 +388,8 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   }
 
   // 4. Gateway health & RTT
-  const offline = env.PRAEX_OFFLINE === "1" || env.PRAEX_OFFLINE === "true"
+  const offlineRaw = env.PRAEX_OFFLINE?.trim().toLowerCase()
+  const offline = offlineRaw === "1" || offlineRaw === "true"
   if (offline) {
     checks.push({
       id: "gateway",

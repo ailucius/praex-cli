@@ -20,7 +20,7 @@ import { Accordion } from "@opencode-ai/ui/accordion"
 import { Button } from "@opencode-ai/ui/button"
 import { Card } from "@opencode-ai/ui/card"
 import { isPraexSignInError, PraexSignInCard } from "@/components/praex-sign-in-card"
-import { DocumentReview } from "@/components/session/document-review"
+import { DocumentReview, isDocumentReviewDraftEmpty, type DocumentReviewDraft } from "@/components/session/document-review"
 import { detectReviewableDocument } from "@/components/session/document-review-helpers"
 import {
   ContextToolGroup,
@@ -592,6 +592,7 @@ export function MessageTimeline(props: {
     ms: pace(640),
   })
   const [toolOpen, setToolOpen] = createStore<Record<string, boolean | undefined>>({})
+  const [reviewDrafts, setReviewDrafts] = createStore<Record<string, DocumentReviewDraft | undefined>>({})
 
   let more: HTMLButtonElement | undefined
   let head: HTMLDivElement | undefined
@@ -1131,6 +1132,10 @@ export function MessageTimeline(props: {
                     <DocumentReview
                       document={doc()}
                       markdown={part().type === "text" ? (part() as { text: string }).text : ""}
+                      draftState={reviewDrafts[doc().documentPath]}
+                      onDraftStateChange={(next) =>
+                        setReviewDrafts(doc().documentPath, isDocumentReviewDraftEmpty(next) ? undefined : next)
+                      }
                       onSizeChange={measureTimeline}
                     />
                   )}

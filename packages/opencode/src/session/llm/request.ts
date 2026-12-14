@@ -4,6 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceState } from "@/effect/instance-state"
 import { Permission } from "@/permission"
+import { McpLazy, MCP_LOAD_TOOL_ID } from "@/mcp/lazy"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "../message-v2"
 import type { Provider } from "@/provider/provider"
@@ -168,10 +169,24 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     ? (yield* InstanceState.context).project.id
     : undefined
 
+  // Keep built-in tools sorted first (stable KV-cache prefix) and append activated MCP tools at the end.
+  const activeMcpOrder = Array.from(McpLazy.getActivatedMcpTools(input.sessionID))
+  const activeMcpIndex = new Map(activeMcpOrder.map((name, idx) => [name, idx]))
+  const orderedTools = Object.fromEntries(
+    Object.entries(tools).toSorted(([a], [b]) => {
+      const ai = activeMcpIndex.get(a)
+      const bi = activeMcpIndex.get(b)
+      if (ai === undefined && bi === undefined) return a.localeCompare(b)
+      if (ai === undefined) return -1
+      if (bi === undefined) return 1
+      return ai - bi
+    }),
+  )
+
   return {
     system,
     messages,
-    tools: Object.fromEntries(Object.entries(tools).toSorted(([a], [b]) => a.localeCompare(b))),
+    tools: orderedTools,
     params,
     messageTransformOptions: options,
     headers: {
@@ -197,10 +212,13 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
 
 function resolveTools(input: Pick<PrepareInput, "tools" | "agent" | "permission" | "user">) {
   const disabled = Permission.disabled(
-    Object.keys(input.tools),
+    Object.keys(input.tools).filter((k) => k !== MCP_LOAD_TOOL_ID),
     Permission.withSession(input.agent.permission, input.permission),
   )
-  return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k))
+  return Record.filter(
+    input.tools,
+    (_, k) => k === MCP_LOAD_TOOL_ID || (input.user.tools?.[k] !== false && !disabled.has(k)),
+  )
 }
 
 export function hasToolCalls(messages: ModelMessage[]): boolean {

@@ -177,4 +177,26 @@ describe("praex doctor", () => {
       expect(formatDoctorReport(report, false)).toContain("1 check failed.")
     })
   })
+
+  test("normalizes PRAEX_OFFLINE case and whitespace", async () => {
+    await withTempDirs(async ({ cwd, configDir, dataDir, binDir }) => {
+      let gatewayCalled = false
+      const report = await runDoctor({
+        cwd,
+        configDir,
+        dataDir,
+        binDir,
+        env: { PRAEX_OFFLINE: "  TRUE  " },
+        which: () => "/usr/bin/tool",
+        checkGateway: async (url) => {
+          gatewayCalled = true
+          return { reachable: true, url, status: 200, rttMs: 1 }
+        },
+      })
+      expect(gatewayCalled).toBe(false)
+      const gw = report.checks.find((c) => c.id === "gateway")!
+      expect(gw.status).toBe("ok")
+      expect(gw.data?.skipped).toBe(true)
+    })
+  })
 })

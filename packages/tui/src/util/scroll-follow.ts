@@ -14,6 +14,7 @@ export type ScrollFollowState = {
 export type ScrollFollowEvent =
   | { type: "userScrollUp"; metrics?: ScrollMetrics }
   | { type: "userScrollDown"; metrics: ScrollMetrics }
+  | { type: "viewportChange"; metrics: ScrollMetrics }
   | { type: "jumpToBottom" }
   | { type: "streamOutput" }
   | { type: "reset" }
@@ -31,7 +32,7 @@ export function distanceFromBottom(metrics: ScrollMetrics): number {
   return Math.max(0, maxScrollTop(metrics) - metrics.scrollTop)
 }
 
-export function isAtBottom(metrics: ScrollMetrics, threshold = 0): boolean {
+export function isAtBottom(metrics: ScrollMetrics, threshold = 1): boolean {
   const max = maxScrollTop(metrics)
   if (max <= 0) return true
   return metrics.scrollTop >= max - threshold
@@ -46,7 +47,14 @@ export function reduceScrollFollow(state: ScrollFollowState, event: ScrollFollow
     }
     case "userScrollDown": {
       if (state.following) return state
-      if (isAtBottom(event.metrics, 0)) {
+      if (isAtBottom(event.metrics)) {
+        return { following: true, hasNewOutput: false }
+      }
+      return state
+    }
+    case "viewportChange": {
+      if (state.following && !state.hasNewOutput) return state
+      if (maxScrollTop(event.metrics) <= 0) {
         return { following: true, hasNewOutput: false }
       }
       return state
@@ -75,8 +83,7 @@ export function normalizeMouseScrollDirection(
   if (!shift) return direction
   if (direction === "up") return "left"
   if (direction === "down") return "right"
-  if (direction === "right") return "down"
-  return "up"
+  return direction
 }
 
 export type StreamSegmentLike = {

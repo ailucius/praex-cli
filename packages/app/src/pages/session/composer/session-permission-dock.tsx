@@ -17,8 +17,10 @@ import { useLanguage } from "@/context/language"
 import { guardReason } from "@/context/permission-auto-respond"
 import { permissionDiffs, type PermissionDiffEntry } from "./session-permission-diff"
 import {
+  hasOpenPermissionOverlay,
   isEditablePermissionTarget,
   resolvePermissionKey,
+  shouldAutoFocusPermissionDock,
   type PermissionDecision,
 } from "./session-permission-keys"
 
@@ -128,9 +130,12 @@ export function SessionPermissionDock(props: {
 
   const keys = (event: KeyboardEvent) => {
     if (event.defaultPrevented || dialog.active) return
+    if (event.isComposing || event.keyCode === 229) return
     if (isEditablePermissionTarget(event.target)) return
+    if (hasOpenPermissionOverlay(document)) return
     const decision = resolvePermissionKey({
       key: event.key,
+      keyCode: event.keyCode,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
       altKey: event.altKey,
@@ -148,12 +153,13 @@ export function SessionPermissionDock(props: {
   let root: HTMLDivElement | undefined
   onMount(() => {
     // Listen at document level while the permission dock is active so single-key shortcuts work
-    // even after scrolling the transcript, while editable inputs and modal dialogs stay protected.
+    // even after scrolling the transcript, while editable inputs, popovers, and modal dialogs stay protected.
     makeEventListener(document, "keydown", keys)
   })
 
   // Re-focus whenever the active permission request changes (not only on mount) so a queued
-  // guard-flagged prompt after a benign one starts focused on "Deny", not "Allow once".
+  // guard-flagged prompt after a benign one starts focused on "Deny", not "Allow once",
+  // without stealing focus from controls outside the dock.
   createEffect(
     on(
       () => props.request.id,
@@ -161,7 +167,8 @@ export function SessionPermissionDock(props: {
         setNote("")
         const first = guarded() ? "permission-deny" : "permission-allow-once"
         requestAnimationFrame(() => {
-          root?.querySelector<HTMLButtonElement>(`[data-action="${first}"]`)?.focus({ preventScroll: true })
+          if (!root || !shouldAutoFocusPermissionDock(document.activeElement, document.body, root)) return
+          root.querySelector<HTMLButtonElement>(`[data-action="${first}"]`)?.focus({ preventScroll: true })
         })
       },
     ),
@@ -288,7 +295,7 @@ export function SessionPermissionDock(props: {
           disabled={props.responding}
           onInput={(event) => setNote(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.isComposing) return
+            if (event.isComposing || event.keyCode === 229) return
             if (event.key === "Escape") {
               event.preventDefault()
               event.stopPropagation()

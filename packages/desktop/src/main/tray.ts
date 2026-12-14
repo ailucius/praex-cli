@@ -4,7 +4,10 @@ import type { MenuItemConstructorOptions } from "electron"
 export type TrayImage = {
   isEmpty(): boolean
   getSize(): { width: number; height: number }
-  resize(options: { width: number; height: number }): TrayImage
+  resize(options: { width: number; height: number; quality?: "good" | "better" | "best" }): TrayImage
+  setTemplateImage?(option: boolean): void
+  toPNG?(): Buffer
+  addRepresentation?(options: { scaleFactor: number; width?: number; height?: number; buffer?: Buffer }): void
 }
 
 export type TrayInstance = {
@@ -70,7 +73,7 @@ export function trayIconCandidates(input: { platform: string; iconDirs: readonly
     input.platform === "win32"
       ? ["icon.ico", "16x16.png", "32x32.png", "icon.png"]
       : input.platform === "darwin"
-        ? ["16x16.png", "32x32.png", "icon.png"]
+        ? ["64x64.png", "32x32.png", "icon.png", "16x16.png"]
         : ["24x24.png", "32x32.png", "16x16.png", "icon.png"]
 
   const result: string[] = []
@@ -97,11 +100,30 @@ export function buildTrayMenuTemplate(actions: TrayActions): MenuItemConstructor
 }
 
 function loadTrayIcon(options: Pick<CreateAppTrayOptions, "platform" | "iconDirs" | "electron">): TrayImage | null {
-  const target = options.platform === "linux" ? 22 : 16
+  const target = options.platform === "linux" ? 22 : options.platform === "darwin" ? 18 : 16
   for (const candidate of trayIconCandidates(options)) {
     const image = options.electron.loadImage(candidate)
     if (image.isEmpty()) continue
     const size = image.getSize()
+    if (options.platform === "darwin") {
+      const icon =
+        size.width !== target || size.height !== target
+          ? image.resize({ width: target, height: target, quality: "best" })
+          : image
+      if (size.width >= target * 2 && size.height >= target * 2 && icon.addRepresentation && image.toPNG) {
+        const retina = image.resize({ width: target * 2, height: target * 2, quality: "best" })
+        if (retina.toPNG) {
+          icon.addRepresentation({
+            scaleFactor: 2,
+            width: target * 2,
+            height: target * 2,
+            buffer: retina.toPNG(),
+          })
+        }
+      }
+      icon.setTemplateImage?.(true)
+      return icon
+    }
     if (size.width > target || size.height > target) {
       return image.resize({ width: target, height: target })
     }

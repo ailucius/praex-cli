@@ -313,6 +313,27 @@ export function updateDocumentLineComment(
   return true
 }
 
+export type DocumentReviewEditorState =
+  | { mode: "add"; line: number }
+  | { mode: "edit"; line: number; id: string }
+
+export type DocumentReviewDraft = {
+  open: boolean
+  editor: DocumentReviewEditorState | null
+  draft: string
+}
+
+export const EMPTY_DOCUMENT_REVIEW_DRAFT: DocumentReviewDraft = {
+  open: false,
+  editor: null,
+  draft: "",
+}
+
+export function isDocumentReviewDraftEmpty(state: DocumentReviewDraft | undefined): boolean {
+  if (!state) return true
+  return !state.open && state.editor === null && state.draft.length === 0
+}
+
 export function removeDocumentLineComment(
   sink: DocumentReviewCommentSink,
   input: {

@@ -8,6 +8,8 @@ type EditableElementLike = {
 
 const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"])
 
+export const OPEN_PERMISSION_OVERLAY_SELECTOR = '[role="menu"], [role="listbox"], [data-kb-popper-content-wrapper]'
+
 /** True when keyboard focus is inside a text input or editable surface where single-key shortcuts must not fire. */
 export function isEditablePermissionTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== "object") return false
@@ -18,8 +20,29 @@ export function isEditablePermissionTarget(target: EventTarget | null | undefine
   return false
 }
 
+/** True when a Kobalte menu, listbox, or popover overlay is open and should own keyboard input. */
+export function hasOpenPermissionOverlay(doc: Pick<Document, "querySelector"> | null | undefined): boolean {
+  if (!doc || typeof doc.querySelector !== "function") return false
+  return Boolean(doc.querySelector(OPEN_PERMISSION_OVERLAY_SELECTOR))
+}
+
+/**
+ * Only auto-focus the permission dock action when focus is idle (on body or absent)
+ * or already inside the dock so focus is never stolen from active inputs or menus.
+ */
+export function shouldAutoFocusPermissionDock(
+  active: Element | null | undefined,
+  body: Element | null | undefined,
+  dock: Pick<Node, "contains"> | null | undefined,
+): boolean {
+  if (!active || active === body) return true
+  if (dock && typeof dock.contains === "function" && dock.contains(active)) return true
+  return false
+}
+
 export type PermissionKeyInput = {
   key: string
+  keyCode?: number
   ctrlKey?: boolean
   metaKey?: boolean
   altKey?: boolean
@@ -37,7 +60,7 @@ export type PermissionKeyInput = {
  * - `3` / `n` / `Escape`: deny (always available, including guarded prompts)
  */
 export function resolvePermissionKey(input: PermissionKeyInput): PermissionDecision | undefined {
-  if (input.isComposing || input.repeat) return undefined
+  if (input.isComposing || input.keyCode === 229 || input.repeat) return undefined
   if (input.ctrlKey || input.metaKey || input.altKey) return undefined
 
   if (input.key === "Escape") return "reject"

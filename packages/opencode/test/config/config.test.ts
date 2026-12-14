@@ -39,6 +39,7 @@ import { ConfigPlugin } from "@/config/plugin"
 import { ConfigPluginV1 } from "@opencode-ai/core/v1/config/plugin"
 import { AccountTest } from "../fake/account"
 import { AuthTest } from "../fake/auth"
+import { Npm } from "@opencode-ai/core/npm"
 import { NpmTest } from "../fake/npm"
 
 /** Infra layer that provides FileSystem, Path, ChildProcessSpawner for test fixtures */
@@ -102,6 +103,7 @@ const configLayer = (
     auth?: Layer.Layer<Auth.Service>
     account?: Layer.Layer<Account.Service>
     client?: HttpClient.HttpClient
+    npm?: Layer.Layer<Npm.Service>
   } = {},
 ) =>
   Config.layer.pipe(
@@ -110,7 +112,7 @@ const configLayer = (
     Layer.provide(options.auth ?? AuthTest.empty),
     Layer.provide(options.account ?? AccountTest.empty),
     Layer.provideMerge(infra),
-    Layer.provide(NpmTest.noop),
+    Layer.provide(options.npm ?? NpmTest.noop),
     Layer.provide(Layer.succeed(HttpClient.HttpClient, options.client ?? unexpectedHttp)),
     Layer.provideMerge(FSUtil.defaultLayer),
   )
@@ -950,6 +952,48 @@ it.effect("installs dependencies in writable OPENCODE_CONFIG_DIR", () =>
     expect(yield* FSUtil.use.readFileString(path.join(configDir, ".gitignore"))).toContain("package-lock.json")
   }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
 )
+
+{
+  const installed: string[] = []
+  const trackingNpm = Layer.mock(Npm.Service)({
+    install: (dir) =>
+      Effect.sync(() => {
+        installed.push(dir)
+      }),
+  })
+  configIt({ npm: trackingNpm }).effect(
+    "skips @opencode-ai/plugin npm install on fresh config dir without plugins or tools, and runs it when present",
+    () =>
+      Effect.gen(function* () {
+        installed.length = 0
+        const dir1 = yield* tmpdirScoped()
+        const freshConfigDir = path.join(dir1, "fresh-config")
+        yield* FSUtil.use.ensureDir(freshConfigDir)
+
+        yield* withProcessEnv(
+          "OPENCODE_CONFIG_DIR",
+          freshConfigDir,
+          Config.Service.use((svc) => svc.get().pipe(Effect.andThen(svc.waitForDependencies()))).pipe(
+            provideInstanceEffect(dir1),
+          ),
+        )
+        expect(installed).not.toContain(freshConfigDir)
+
+        // Adding a local custom tool file triggers npm install for that config dir
+        const dir2 = yield* tmpdirScoped()
+        const toolConfigDir = path.join(dir2, "tool-config")
+        yield* FSUtil.use.writeWithDirs(path.join(toolConfigDir, "tool", "hello.ts"), "export default {}\n")
+        yield* withProcessEnv(
+          "OPENCODE_CONFIG_DIR",
+          toolConfigDir,
+          Config.Service.use((svc) => svc.get().pipe(Effect.andThen(svc.waitForDependencies()))).pipe(
+            provideInstanceEffect(dir2),
+          ),
+        )
+        expect(installed).toContain(toolConfigDir)
+      }).pipe(Effect.provide(testInstanceStoreLayer), Effect.provide(CrossSpawnSpawner.defaultLayer)),
+  )
+}
 
 // Note: deduplication and serialization of npm installs is now handled by the
 // core Npm.Service (via EffectFlock). Those behaviors are tested in the core

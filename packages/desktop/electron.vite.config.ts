@@ -39,6 +39,7 @@ export default defineConfig({
       "import.meta.env.PRAEX_MAC_SIGNED": JSON.stringify(process.env.CSC_LINK || process.env.CSC_NAME ? "1" : ""),
     },
     build: {
+      minify: true,
       rollupOptions: {
         input: { index: "src/main/index.ts", sidecar: "src/main/sidecar.ts" },
       },
@@ -86,7 +87,7 @@ export default defineConfig({
     publicDir: "../../../app/public",
     root: "src/renderer",
     build: {
-      sourcemap: true,
+      sourcemap: Boolean(sentry),
       rollupOptions: {
         input: {
           main: "src/renderer/index.html",

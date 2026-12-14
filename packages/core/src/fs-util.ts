@@ -95,53 +95,136 @@ export namespace FSUtil {
 
       const writeJson = Effect.fn("FileSystem.writeJson")(function* (path: string, data: unknown, mode?: number) {
         const content = JSON.stringify(data, null, 2)
-        yield* fs.writeFileString(path, content)
-        if (mode) yield* fs.chmod(path, mode)
+        yield* writeWithDirs(path, content, mode)
       })
 
       const ensureDir = Effect.fn("FileSystem.ensureDir")(function* (path: string) {
         yield* fs.makeDirectory(path, { recursive: true })
       })
 
+      const resolveSymlinkTarget = async (filePath: string): Promise<string> => {
+        let current = filePath
+        for (let hops = 0; hops < 40; hops++) {
+          let lst
+          try {
+            lst = await NFS.lstat(current)
+          } catch {
+            return current
+          }
+          if (!lst.isSymbolicLink()) return current
+          try {
+            return await NFS.realpath(current)
+          } catch (err: any) {
+            if (err?.code !== "ENOENT") throw err
+            const link = await NFS.readlink(current)
+            current = pathResolve(dirname(current), link)
+          }
+        }
+        return current
+      }
+
+      const writeTempFile = async (tmpPath: string, content: string | Uint8Array, targetMode?: number) => {
+        const flags = NFS.constants.O_WRONLY | NFS.constants.O_CREAT | NFS.constants.O_EXCL
+        const openMode = targetMode ?? 0o666
+        const fh = await NFS.open(tmpPath, flags, openMode)
+        try {
+          if (typeof content === "string") {
+            await fh.writeFile(content, "utf8")
+          } else {
+            await fh.writeFile(content)
+          }
+          if (targetMode !== undefined && process.platform !== "win32") {
+            const st = await fh.stat()
+            if ((st.mode & 0o7777) !== targetMode) {
+              await fh.chmod(targetMode)
+            }
+          }
+        } finally {
+          await fh.close()
+        }
+      }
+
+      const renameWithRetry = async (from: string, to: string) => {
+        const maxAttempts = process.platform === "win32" ? 5 : 1
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            await NFS.rename(from, to)
+            return
+          } catch (err: any) {
+            const retryable = process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EBUSY")
+            if (!retryable || attempt === maxAttempts - 1) throw err
+            await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)))
+          }
+        }
+      }
+
       const writeWithDirs = Effect.fn("FileSystem.writeWithDirs")(function* (
         path: string,
         content: string | Uint8Array,
         mode?: number,
       ) {
-        const dir = dirname(path)
-        const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
-        const writeTmp = typeof content === "string" ? fs.writeFileString(tmp, content) : fs.writeFile(tmp, content)
-        const existingStat = yield* fs.stat(path).pipe(Effect.catch(() => Effect.succeed(undefined)))
-        if (existingStat?.type === "File") {
-          yield* Effect.tryPromise({
-            try: () => NFS.access(path, NFS.constants.W_OK),
-            catch: (cause) => new FileSystemError({ method: "writeWithDirs", cause }),
-          })
-        }
-        const existingMode =
-          mode === undefined && process.platform !== "win32" && existingStat?.type === "File"
-            ? existingStat.mode & 0o7777
-            : undefined
+        yield* Effect.tryPromise({
+          try: async () => {
+            const targetPath = await resolveSymlinkTarget(path)
+            const dir = dirname(targetPath)
+            const existingStat = await NFS.stat(targetPath).catch(() => undefined)
+            if (existingStat?.isDirectory()) {
+              const err = Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${targetPath}'`), {
+                code: "EISDIR",
+              })
+              throw err
+            }
+            if (existingStat?.isFile()) {
+              await NFS.access(targetPath, NFS.constants.W_OK)
+            }
 
-        yield* Effect.gen(function* () {
-          yield* writeTmp.pipe(
-            Effect.catchIf(
-              (e) => e.reason._tag === "NotFound",
-              () =>
-                Effect.gen(function* () {
-                  yield* fs.makeDirectory(dir, { recursive: true })
-                  yield* writeTmp
-                }),
-            ),
-          )
-          const targetMode = mode ?? existingMode
-          if (targetMode !== undefined) yield* fs.chmod(tmp, targetMode)
-          yield* fs.rename(tmp, path)
-        }).pipe(
-          Effect.onExit((exit) =>
-            exit._tag === "Failure" ? fs.remove(tmp, { force: true }).pipe(Effect.ignore) : Effect.void,
-          ),
-        )
+            const existingMode =
+              mode === undefined && process.platform !== "win32" && existingStat?.isFile()
+                ? existingStat.mode & 0o7777
+                : undefined
+            const targetMode = mode ?? existingMode
+            const tmp = join(dir, `.${basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`)
+
+            let createdTmp = false
+            try {
+              try {
+                await writeTempFile(tmp, content, targetMode)
+                createdTmp = true
+              } catch (err: any) {
+                if (err?.code === "ENOENT") {
+                  await NFS.mkdir(dir, { recursive: true })
+                  await writeTempFile(tmp, content, targetMode)
+                  createdTmp = true
+                } else if (
+                  existingStat?.isFile() &&
+                  (err?.code === "EACCES" || err?.code === "EROFS" || err?.code === "EPERM")
+                ) {
+                  // Parent dir forbids creating sibling temp files (e.g. single-file bind mount or ro dir),
+                  // while the existing target file itself is writable: fall back to direct in-place write.
+                  if (typeof content === "string") {
+                    await NFS.writeFile(targetPath, content, "utf8")
+                  } else {
+                    await NFS.writeFile(targetPath, content)
+                  }
+                  if (mode !== undefined && process.platform !== "win32") {
+                    await NFS.chmod(targetPath, mode)
+                  }
+                  return
+                } else {
+                  throw err
+                }
+              }
+
+              await renameWithRetry(tmp, targetPath)
+              createdTmp = false
+            } finally {
+              if (createdTmp) {
+                await NFS.rm(tmp, { force: true }).catch(() => {})
+              }
+            }
+          },
+          catch: (cause) => new FileSystemError({ method: "writeWithDirs", cause }),
+        })
       })
 
       const glob = Effect.fn("FileSystem.glob")(function* (pattern: string, options?: Glob.Options) {

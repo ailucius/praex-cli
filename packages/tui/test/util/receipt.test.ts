@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Part } from "@opencode-ai/sdk/v2"
-import { runReceipt } from "../../src/util/receipt"
+import { runReceipt, visibleReceipt } from "../../src/util/receipt"
 
 const call = (tool: string, input: Record<string, unknown>, state: Record<string, unknown> = {}) =>
   ({ id: "p", type: "tool", tool, state: { status: "completed", input, metadata: {}, ...state } }) as unknown as Part
@@ -133,5 +133,21 @@ describe("run receipt", () => {
     expect(runReceipt([call("bash", { command: "pytest" }, { status: "running" })])).toEqual([])
     // Reading alone leaves nothing to report.
     expect(runReceipt([call("read", { filePath: "/w/calc.py" })])).toEqual([])
+  })
+
+  test("visibleReceipt suppresses redundant Changed/Ran lines when inline tool rows are shown", () => {
+    const parts = [
+      edit("/w/calc.py", 2, 0),
+      bash("python3 test_calc.py", 0, "2 passed"),
+      bash("python3 -m pytest -q", 1, "/usr/bin/python3: No module named pytest"),
+    ]
+    const all = runReceipt(parts)
+    expect(text(visibleReceipt(all, true))).toEqual(["Could not run: python3 -m pytest -q (not found)"])
+    expect(text(visibleReceipt(all, false))).toEqual([
+      "Changed: calc.py (+2 -0)",
+      "Ran: python3 test_calc.py",
+      "Could not run: python3 -m pytest -q (not found)",
+    ])
+    expect(visibleReceipt(runReceipt([edit("/w/a.ts", 1, 0), bash("bun test")]), true)).toEqual([])
   })
 })

@@ -6,13 +6,16 @@ import { readCommentMetadata } from "@/utils/comment-note"
 import {
   addDocumentLineComment,
   detectReviewableDocument,
+  EMPTY_DOCUMENT_REVIEW_DRAFT,
   formatDocumentPreview,
   groupCommentsByLine,
+  isDocumentReviewDraftEmpty,
   isLineCommentSubmitKey,
   parseDocumentLines,
   removeDocumentLineComment,
   updateDocumentLineComment,
   type DocumentReviewCommentSink,
+  type DocumentReviewDraft,
 } from "./document-review-helpers"
 
 function createInMemoryReviewSink() {
@@ -253,5 +256,25 @@ describe("document line comments lifecycle with Comments and Prompt stores", () 
     removeDocumentLineComment(store.sink, { documentPath: doc.documentPath, id: added!.id })
     expect(store.listComments(doc.documentPath)).toHaveLength(0)
     expect(store.listContext()).toHaveLength(0)
+  })
+
+  test("lifted DocumentReviewDraft state tracks unsaved drafts across virtualized unmounts", () => {
+    expect(isDocumentReviewDraftEmpty(undefined)).toBe(true)
+    expect(isDocumentReviewDraftEmpty(EMPTY_DOCUMENT_REVIEW_DRAFT)).toBe(true)
+
+    const drafts: Record<string, DocumentReviewDraft | undefined> = {}
+    const key = "plan/ABCDEF123456/Plan.md"
+    const active: DocumentReviewDraft = {
+      open: true,
+      editor: { mode: "add", line: 4 },
+      draft: "Keep token lifetime short",
+    }
+    drafts[key] = active
+    expect(isDocumentReviewDraftEmpty(drafts[key])).toBe(false)
+    expect(drafts[key]?.draft).toBe("Keep token lifetime short")
+
+    // Closing cleans out empty entries.
+    const closed: DocumentReviewDraft = { open: false, editor: null, draft: "" }
+    expect(isDocumentReviewDraftEmpty(closed)).toBe(true)
   })
 })

@@ -78,8 +78,9 @@ const getBase = (appId: string): Configuration => ({
   extraMetadata: {
     desktopName: `${appId}.desktop`,
   },
-  files: ["out/**/*", "resources/**/*"],
+  files: ["out/**/*", "resources/**/*", "!**/*.map", "!**/*.d.ts", "!node_modules/**/*.ts"],
   extraResources: [
+    { from: "resources/icons", to: "icons" },
     // Stage 2 item 14 part C (6 Dec): the web build of the app (scripts/prebuild.ts builds it), which the local server
     // serves to a phone on Remote Control. Read from <resources>/web-ui (src/main/index.ts webUIDir); no source maps.
     { from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] },
