@@ -15,7 +15,7 @@ type ContextFile = {
   selection?: FileSelection
   comment?: string
   commentID?: string
-  commentOrigin?: "review" | "file"
+  commentOrigin?: "review" | "file" | "document"
   preview?: string
 }
 
@@ -163,23 +163,31 @@ export function buildRequestParts(input: BuildRequestPartsInput) {
       ]
     })
 
-    return [
-      {
-        id: Identifier.ascending("part"),
-        type: "text",
-        text: formatCommentNote({ path: item.path, selection: item.selection, comment }),
-        synthetic: true,
-        metadata: createCommentMetadata({
-          path: item.path,
-          selection: item.selection,
-          comment,
-          preview: item.preview,
-          origin: item.commentOrigin,
-        }),
-      } satisfies PromptRequestPart,
-      filePart,
-      ...mentions,
-    ]
+    const notePart = {
+      id: Identifier.ascending("part"),
+      type: "text",
+      text: formatCommentNote({
+        path: item.path,
+        selection: item.selection,
+        comment,
+        preview: item.preview,
+        origin: item.commentOrigin,
+      }),
+      synthetic: true,
+      metadata: createCommentMetadata({
+        path: item.path,
+        selection: item.selection,
+        comment,
+        preview: item.preview,
+        origin: item.commentOrigin,
+      }),
+    } satisfies PromptRequestPart
+
+    if (item.commentOrigin === "document") {
+      return [notePart, ...mentions]
+    }
+
+    return [notePart, filePart, ...mentions]
   })
 
   const images = input.images.map((attachment) => {

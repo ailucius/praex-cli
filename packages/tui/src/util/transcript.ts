@@ -1,4 +1,5 @@
 import type { AssistantMessage, Part, Provider, UserMessage } from "@opencode-ai/sdk/v2"
+import { cleanCopyText, stripAnsiCodes } from "./copy-clean"
 import { Locale } from "./locale"
 import * as Model from "./model"
 
@@ -83,12 +84,12 @@ export function formatAssistantHeader(
 
 export function formatPart(part: Part, options: TranscriptOptions): string {
   if (part.type === "text" && !part.synthetic) {
-    return `${part.text}\n\n`
+    return `${stripAnsiCodes(part.text)}\n\n`
   }
 
   if (part.type === "reasoning") {
     if (options.thinking) {
-      return `_Thinking:_\n\n${part.text}\n\n`
+      return `_Thinking:_\n\n${stripAnsiCodes(part.text)}\n\n`
     }
     return ""
   }
@@ -99,10 +100,10 @@ export function formatPart(part: Part, options: TranscriptOptions): string {
       result += `\n**Input:**\n\`\`\`json\n${JSON.stringify(part.state.input, null, 2)}\n\`\`\`\n`
     }
     if (options.toolDetails && part.state.status === "completed" && part.state.output) {
-      result += `\n**Output:**\n\`\`\`\n${part.state.output}\n\`\`\`\n`
+      result += `\n**Output:**\n\`\`\`\n${cleanCopyText(part.state.output)}\n\`\`\`\n`
     }
     if (options.toolDetails && part.state.status === "error" && part.state.error) {
-      result += `\n**Error:**\n\`\`\`\n${part.state.error}\n\`\`\`\n`
+      result += `\n**Error:**\n\`\`\`\n${cleanCopyText(part.state.error)}\n\`\`\`\n`
     }
     result += `\n`
     return result

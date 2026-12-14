@@ -7,7 +7,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { Event } from "electron"
-import { app, BrowserWindow, dialog, Menu, nativeImage, Tray } from "electron"
+import { app, BrowserWindow, dialog, globalShortcut, Menu, nativeImage, Tray } from "electron"
 
 import { Cause, Deferred, Effect, Fiber } from "effect"
 import contextMenu from "electron-context-menu"
@@ -15,7 +15,7 @@ import contextMenu from "electron-context-menu"
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
-import { registerIpcHandlers, sendDeepLinks, sendMenuCommand } from "./ipc"
+import { registerIpcHandlers, sendDeepLinks, sendFocusComposer, sendMenuCommand } from "./ipc"
 import { forwardInitializationFailure, optionalStartupStep } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
@@ -31,6 +31,7 @@ import {
 } from "./server"
 import { setupAutoUpdater, showUpdaterDialog } from "./updater"
 import { createAppTray, type AppTrayHandle } from "./tray"
+import { createQuickLauncher, type QuickLauncherHandle } from "./quick-launcher"
 import {
   createMainWindow,
   guardNavigation,
@@ -59,6 +60,7 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 let logger: ReturnType<typeof initLogging>
 let mainWindow: BrowserWindow | null = null
 let appTray: AppTrayHandle | null = null
+let quickLauncher: QuickLauncherHandle | null = null
 let server: SidecarListener | null = null
 // Stage 2 item 14 part C (6 Dec): Remote Control of the local sidecar (never a custom or WSL server).
 const remote = createRemoteHub(() => app.getVersion())
@@ -84,6 +86,13 @@ function destroyTray() {
   if (!appTray) return
   const current = appTray
   appTray = null
+  current.destroy()
+}
+
+function destroyQuickLauncher() {
+  if (!quickLauncher) return
+  const current = quickLauncher
+  quickLauncher = null
   current.destroy()
 }
 
@@ -174,6 +183,7 @@ const main = Effect.gen(function* () {
     },
   )
   const stopSidecars = async () => {
+    destroyQuickLauncher()
     destroyTray()
     await killSidecar()
     wslServers.stopAll()
@@ -229,7 +239,10 @@ const main = Effect.gen(function* () {
     emitDeepLinks([url])
   })
 
-  app.on("before-quit", destroyTray)
+  app.on("before-quit", () => {
+    destroyQuickLauncher()
+    destroyTray()
+  })
 
   app.on(
     "before-quit",
@@ -237,6 +250,7 @@ const main = Effect.gen(function* () {
   )
 
   app.on("will-quit", () => {
+    destroyQuickLauncher()
     destroyTray()
     void stopSidecars()
   })
@@ -456,6 +470,26 @@ const main = Effect.gen(function* () {
       },
       onQuit: () => {
         app.quit()
+      },
+    })
+
+    quickLauncher = createQuickLauncher({
+      isPackaged: app.isPackaged,
+      testOnboarding: TEST_ONBOARDING,
+      env: process.env,
+      platform: process.platform,
+      hideOnToggle: Boolean(appTray?.active),
+      globalShortcut,
+      getWindow: () =>
+        mainWindow && !mainWindow.isDestroyed()
+          ? mainWindow
+          : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null,
+      createWindow: () => {
+        mainWindow = createMainWindow()
+        return mainWindow
+      },
+      onFocusComposer: (win) => {
+        sendFocusComposer(win)
       },
     })
   }

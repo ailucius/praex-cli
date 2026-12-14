@@ -3,6 +3,8 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { MCP } from "@/mcp"
+import { McpLazy } from "@/mcp/lazy"
+import { Config } from "@/config/config"
 import { Permission } from "@/permission"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Tool } from "@/tool/tool"
@@ -13,7 +15,7 @@ import { Truncate } from "@/tool/truncate"
 import { Plugin } from "@/plugin"
 import type { TaskPromptOps } from "@/tool/task"
 import { type Tool as AITool, tool, jsonSchema, type ToolExecutionOptions, asSchema } from "ai"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { MessageV2 } from "./message-v2"
 import { Session } from "./session"
 import { SessionProcessor } from "./processor"
@@ -86,6 +88,10 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   const registry = yield* ToolRegistry.Service
   const mcp = yield* MCP.Service
   const truncate = yield* Truncate.Service
+  const configOpt = yield* Effect.serviceOption(Config.Service)
+  const lazyMcpSetting = Option.isSome(configOpt)
+    ? (yield* configOpt.value.get().pipe(Effect.catch(() => Effect.succeed(undefined))))?.experimental?.lazy_mcp_tools
+    : undefined
   // 4 Dec: the session's rules are read when a tool asks, not when the step starts (`permission`, given by the loop,
   // reads them). The rules of `session` were used for the whole step, so a mode switched while it ran (shift+tab)
   // did not reach the next tool call: auto still asked, manual still did not. If the read fails, the rules the step
@@ -245,7 +251,29 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
-  for (const [key, item] of Object.entries(yield* mcp.tools())) {
+  const allMcpEntries = Object.entries(yield* mcp.tools())
+    .filter(([, item]) => Boolean(item.execute))
+    .toSorted(([a], [b]) => a.localeCompare(b))
+  const currentRules = yield* rules
+  const disabledMcp = Permission.disabled(
+    allMcpEntries.map(([key]) => key),
+    Permission.withSession(input.agent.permission, currentRules),
+  )
+  const enabledMcpEntries = allMcpEntries.filter(([key]) => !disabledMcp.has(key))
+  const useLazyMcp = McpLazy.shouldLazyLoadMcpTools(enabledMcpEntries.length, lazyMcpSetting)
+  let mcpEntriesToExpose = enabledMcpEntries
+
+  if (useLazyMcp) {
+    const activeMcp = McpLazy.getActivatedMcpTools(input.session.id, input.messages)
+    const summaries = enabledMcpEntries.map(([key, item]) => McpLazy.summarizeMcpTool(key, item.description))
+    tools[McpLazy.MCP_LOAD_TOOL_ID] = McpLazy.createMcpLoadTool({
+      sessionID: input.session.id,
+      available: summaries,
+    })
+    mcpEntriesToExpose = enabledMcpEntries.filter(([key]) => activeMcp.has(key))
+  }
+
+  for (const [key, item] of mcpEntriesToExpose) {
     const execute = item.execute
     if (!execute) continue
 

@@ -50,17 +50,90 @@ test("ships the web build of the app for Remote Control, without source maps", a
   expect(config.extraResources).toContainEqual({ from: "../app/dist/", to: "web-ui/", filter: ["**/*", "!**/*.map"] })
 })
 
-test("enables Windows update signature verification automatically when Azure signing is configured", async () => {
-  const prev = process.env.AZURE_CLIENT_ID
-  try {
-    delete process.env.AZURE_CLIENT_ID
-    const unsigned = await load("prod", "winsign-off")
-    expect(unsigned.win?.verifyUpdateCodeSignature).toBe(false)
-    process.env.AZURE_CLIENT_ID = "azure-client-id"
-    const signed = await load("prod", "winsign-on")
-    expect(signed.win?.verifyUpdateCodeSignature).toBe(true)
-  } finally {
-    if (prev === undefined) delete process.env.AZURE_CLIENT_ID
-    else process.env.AZURE_CLIENT_ID = prev
+async function loadWithEnv(channel: string, tag: string, overrides: Record<string, string | undefined>) {
+  const keys = [
+    "OPENCODE_CHANNEL",
+    "AZURE_CLIENT_ID",
+    "AZURE_SIGNING_ENDPOINT",
+    "CSC_LINK",
+    "CSC_NAME",
+    "APPLE_API_KEY",
+    "APPLE_API_KEY_ID",
+    "APPLE_API_ISSUER",
+    "APPLE_ID",
+    "APPLE_APP_SPECIFIC_PASSWORD",
+    "APPLE_TEAM_ID",
+  ] as const
+  const saved = new Map<string, string | undefined>()
+  for (const key of keys) {
+    saved.set(key, process.env[key])
+    delete process.env[key]
   }
+  process.env.OPENCODE_CHANNEL = channel
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  try {
+    const module = await import(`./electron-builder.config.ts?${tag}=${channel}`)
+    return module.default as Configuration
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+}
+
+test("enables Windows update signature verification when AZURE_CLIENT_ID, AZURE_SIGNING_ENDPOINT, or CSC_LINK is configured", async () => {
+  const unsigned = await loadWithEnv("prod", "winsign-off", {})
+  expect(unsigned.win?.verifyUpdateCodeSignature).toBe(false)
+
+  const azureClient = await loadWithEnv("prod", "winsign-azure-client", {
+    AZURE_CLIENT_ID: "azure-client-id",
+  })
+  expect(azureClient.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(typeof azureClient.win?.signtoolOptions?.sign).toBe("function")
+
+  const azureEndpoint = await loadWithEnv("prod", "winsign-azure-endpoint", {
+    AZURE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net",
+  })
+  expect(azureEndpoint.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(typeof azureEndpoint.win?.signtoolOptions?.sign).toBe("function")
+
+  const cscLink = await loadWithEnv("prod", "winsign-csc", {
+    CSC_LINK: "base64-cert-payload",
+  })
+  expect(cscLink.win?.verifyUpdateCodeSignature).toBe(true)
+  expect(cscLink.win?.signtoolOptions).toBeUndefined()
+})
+
+test("gates macOS notarization cleanly on complete Apple credentials while keeping unsigned builds working", async () => {
+  const unsigned = await loadWithEnv("prod", "mac-unsigned", {})
+  expect(unsigned.mac?.notarize).toBe(false)
+  expect(unsigned.mac?.identity).toBe("-")
+  expect(unsigned.mac?.hardenedRuntime).toBe(false)
+
+  const partialAppleId = await loadWithEnv("prod", "mac-partial-apple-id", {
+    APPLE_ID: "dev@praex.ai",
+    APPLE_TEAM_ID: "TEAM123456",
+  })
+  expect(partialAppleId.mac?.notarize).toBe(false)
+
+  const fullAppleId = await loadWithEnv("prod", "mac-full-apple-id", {
+    CSC_LINK: "base64-mac-cert",
+    APPLE_ID: "dev@praex.ai",
+    APPLE_APP_SPECIFIC_PASSWORD: "abcd-efgh-ijkl-mnop",
+    APPLE_TEAM_ID: "TEAM123456",
+  })
+  expect(fullAppleId.mac?.notarize).toBe(true)
+  expect(fullAppleId.mac?.identity).toBeUndefined()
+  expect(fullAppleId.mac?.hardenedRuntime).toBe(true)
+
+  const fullApiKey = await loadWithEnv("prod", "mac-full-api-key", {
+    APPLE_API_KEY: "/path/to/AuthKey.p8",
+    APPLE_API_KEY_ID: "KEY123",
+    APPLE_API_ISSUER: "issuer-uuid",
+  })
+  expect(fullApiKey.mac?.notarize).toBe(true)
 })

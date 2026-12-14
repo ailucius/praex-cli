@@ -170,13 +170,15 @@ const CODE_FILES: { reason: string; folders?: string[]; names?: string[]; pairs?
       ".zprofile",
       ".zlogin",
       ".zlogout",
+      ".kshrc",
       ".envrc",
     ],
     pairs: ["fish/config.fish"],
   },
   {
     reason: "Changes package manager settings, which can run code on install",
-    names: [".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml"],
+    names: [".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".pnpmfile.cjs", "bunfig.toml"],
+    pairs: [".cargo/config.toml"],
   },
   {
     reason: "Changes editor or container settings, which can run commands",
@@ -2410,7 +2412,11 @@ export function check(
       : []
     const paths = files.length ? files : typeof metadata.filepath === "string" ? [metadata.filepath] : []
     const reason = checkWritePaths(paths, ctx)
-    return reason ? { pattern: paths.join(", "), reason } : undefined
+    if (reason) return { pattern: paths.join(", "), reason }
+    if (typeof metadata.guard === "string" && metadata.guard) {
+      return { pattern: paths.join(", ") || request.patterns.join(", ") || "*", reason: metadata.guard }
+    }
+    return undefined
   }
   // Browser tools (see ../hands/access): the tool sets metadata.risk for a site's first use in a session and
   // for a click on a control that reads as a final step; the pattern is the page's origin.

@@ -289,6 +289,9 @@ let menuTrigger = null as null | ((id: string) => void)
 window.api.onMenuCommand((id) => {
   menuTrigger?.(id)
 })
+window.api.onFocusComposer?.(() => {
+  window.dispatchEvent(new CustomEvent("praex:focus-composer"))
+})
 listenForDeepLinks()
 
 render(() => {

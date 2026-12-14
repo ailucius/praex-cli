@@ -11,6 +11,10 @@ import { Agent } from "../agent/agent"
 import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
 import type { SessionPrompt } from "../session/prompt"
 import { Config } from "@/config/config"
+import { Provider } from "@/provider/provider"
+import { Permission } from "@/permission"
+import type { ModelV2 } from "@opencode-ai/core/model"
+import type { ProviderV2 } from "@opencode-ai/core/provider"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -78,6 +82,44 @@ function renderOutput(input: {
     `</${tag}>`,
     "</task>",
   ].join("\n")
+}
+
+export type SubagentModelRef = {
+  providerID: ProviderV2.ID
+  modelID: ModelV2.ID
+}
+
+export function isReadOnlySubagent(agent: Pick<Agent.Info, "name" | "permission">): boolean {
+  if (agent.name === "explore") return true
+  return Permission.disabled(["edit"], agent.permission).has("edit")
+}
+
+export function resolveSubagentModel(input: {
+  agent: Pick<Agent.Info, "name" | "model" | "permission">
+  parent: SubagentModelRef
+  parentVariant?: string
+  configSubagentModel?: string
+  explicitModel?: SubagentModelRef
+}): { model: SubagentModelRef; variant: string | undefined; routedByConfig: boolean } {
+  if (input.agent.model) {
+    return { model: input.agent.model, variant: undefined, routedByConfig: false }
+  }
+  if (input.explicitModel) {
+    return { model: input.explicitModel, variant: undefined, routedByConfig: false }
+  }
+  const configured = input.configSubagentModel?.trim()
+  if (configured && configured.includes("/")) {
+    return {
+      model: Provider.parseModel(configured),
+      variant: undefined,
+      routedByConfig: true,
+    }
+  }
+  return {
+    model: input.parent,
+    variant: input.parentVariant,
+    routedByConfig: false,
+  }
 }
 
 export const TaskTool = Tool.define(
@@ -166,10 +208,18 @@ export const TaskTool = Tool.define(
       if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
       const variant = msg.info.variant
 
-      const model = next.model ?? {
-        modelID: msg.info.modelID,
-        providerID: msg.info.providerID,
-      }
+      const explicitModel = ctx.extra?.subagentModel as SubagentModelRef | undefined
+      const resolved = resolveSubagentModel({
+        agent: next,
+        parent: {
+          modelID: msg.info.modelID,
+          providerID: msg.info.providerID,
+        },
+        parentVariant: variant,
+        configSubagentModel: cfg.subagent_model,
+        explicitModel,
+      })
+      const model = resolved.model
       const metadata = {
         parentSessionId: ctx.sessionID,
         sessionId: nextSession.id,
@@ -194,7 +244,7 @@ export const TaskTool = Tool.define(
             modelID: model.modelID,
             providerID: model.providerID,
           },
-          variant: next.model ? undefined : variant,
+          variant: resolved.variant,
           agent: next.name,
           parts,
         })

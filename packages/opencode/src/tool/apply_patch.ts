@@ -13,6 +13,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import DESCRIPTION from "./apply_patch.txt"
 import { FileSystem } from "@opencode-ai/core/filesystem"
 import { Format } from "../format"
+import { autoExecFileGuard } from "@opencode-ai/core/permission/auto-exec-file"
 import * as Bom from "@/util/bom"
 
 export const Parameters = Schema.Struct({
@@ -211,6 +212,8 @@ export const ApplyPatchTool = Tool.define(
           }),
         ),
       )
+      const targetPaths = fileChanges.flatMap((c) => (c.movePath ? [c.filePath, c.movePath] : [c.filePath]))
+      const guard = autoExecFileGuard(targetPaths)
       yield* ctx.ask({
         permission: "edit",
         patterns: relativePaths,
@@ -219,6 +222,7 @@ export const ApplyPatchTool = Tool.define(
           filepath: relativePaths.join(", "),
           diff: totalDiff,
           files,
+          ...(guard ? { guard } : {}),
         },
       })
 

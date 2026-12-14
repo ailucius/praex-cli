@@ -1,4 +1,5 @@
 import type { ClipboardService } from "../context/clipboard"
+import { cleanCopyText } from "./copy-clean"
 
 type Toast = {
   show: (input: { message: string; variant: "info" | "success" | "warning" | "error" }) => void
@@ -32,7 +33,14 @@ export function copy(renderer: Renderer, toast: Toast, clipboard: ClipboardServi
 
   const focus = renderer.currentFocusedRenderable
   const clipboardText =
-    focus?.getClipboardText && selection.selectedRenderables.includes(focus) ? focus.getClipboardText(text) : text
+    focus?.getClipboardText && selection.selectedRenderables.includes(focus)
+      ? focus.getClipboardText(text)
+      : cleanCopyText(text)
+
+  if (!clipboardText) {
+    renderer.clearSelection()
+    return false
+  }
 
   clipboard
     ?.write?.(clipboardText)

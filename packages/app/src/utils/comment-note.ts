@@ -1,11 +1,13 @@
 import type { FileSelection } from "@/context/file"
 
+export type CommentOrigin = "review" | "file" | "document"
+
 export type PromptComment = {
   path: string
   selection?: FileSelection
   comment: string
   preview?: string
-  origin?: "review" | "file"
+  origin?: CommentOrigin
 }
 
 function selection(selection: unknown) {
@@ -49,11 +51,17 @@ export function readCommentMetadata(value: unknown) {
     selection: selection((meta as { selection?: unknown }).selection),
     comment,
     preview: typeof preview === "string" ? preview : undefined,
-    origin: origin === "review" || origin === "file" ? origin : undefined,
+    origin: origin === "review" || origin === "file" || origin === "document" ? origin : undefined,
   } satisfies PromptComment
 }
 
-export function formatCommentNote(input: { path: string; selection?: FileSelection; comment: string }) {
+export function formatCommentNote(input: {
+  path: string
+  selection?: FileSelection
+  comment: string
+  preview?: string
+  origin?: CommentOrigin
+}) {
   const start = input.selection ? Math.min(input.selection.startLine, input.selection.endLine) : undefined
   const end = input.selection ? Math.max(input.selection.startLine, input.selection.endLine) : undefined
   const range =
@@ -62,6 +70,10 @@ export function formatCommentNote(input: { path: string; selection?: FileSelecti
       : start === end
         ? `line ${start}`
         : `lines ${start} through ${end}`
+  const preview = input.origin === "document" ? input.preview?.trim() : undefined
+  if (preview) {
+    return `The user made the following comment regarding ${range} of ${input.path}: [Context: "${preview}"] ${input.comment}`
+  }
   return `The user made the following comment regarding ${range} of ${input.path}: ${input.comment}`
 }
 

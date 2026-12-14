@@ -140,11 +140,18 @@ export const layer = Layer.effect(
 
       // Destructive-action guard (see ./guard): only sessions or configs with a "destructive"
       // rule use it. A flagged call asks even when its tool is allowed, with a one-line reason.
+      // Auto-executed config file edits also pass metadata.guard from the edit tools so they
+      // always ask unless an explicit destructive rule overrides them.
       const guarded = yield* Guard.evaluate(request, ruleset, approved)
       if (guarded?.action === "deny") {
         return yield* new PermissionV1.DeniedError({ ruleset: ruleset.filter((rule) => rule.permission === Guard.ID) })
       }
+      const explicitEditGuard =
+        request.permission === "edit" && typeof request.metadata?.guard === "string" && request.metadata.guard
+          ? request.metadata.guard
+          : undefined
       if (guarded?.action === "ask") needsAsk = true
+      else if (explicitEditGuard && !ruleset.some((rule) => rule.permission === Guard.ID)) needsAsk = true
 
       if (!needsAsk) return
       // A quiet request (the test browser Praex starts itself) runs where it would ask: the denies above are its only

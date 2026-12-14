@@ -163,7 +163,7 @@ describe("websearch on Praex models goes through the gateway", () => {
       const text = await Effect.runPromise(praexSearch(client, "bun test"))
       expect(text).toBe("1. T\nhttps://t.example\ns")
       expect(seen).toHaveLength(1)
-      expect(seen[0].url).toMatch(/^https:\/\/praex-gateway-.*\/v1\/search$/)
+      expect(seen[0].url).toBe("https://api.praex.ai/v1/search")
       expect(seen[0].auth).toBe("Bearer TOKEN")
       expect(JSON.parse(seen[0].body)).toEqual({ query: "bun test" })
     } finally {

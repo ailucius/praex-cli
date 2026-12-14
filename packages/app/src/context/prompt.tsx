@@ -46,7 +46,7 @@ export type FileContextItem = {
   selection?: FileSelection
   comment?: string
   commentID?: string
-  commentOrigin?: "review" | "file"
+  commentOrigin?: "review" | "file" | "document"
   preview?: string
 }
 

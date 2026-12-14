@@ -8,6 +8,7 @@ import { ClipboardProvider, useClipboard } from "./context/clipboard"
 import { ExitProvider, useExit } from "./context/exit"
 import { EpilogueProvider } from "./context/epilogue"
 import * as Selection from "./util/selection"
+import { cleanCopyText } from "./util/copy-clean"
 import { createCliRenderer, MouseButton, type CliRenderer } from "@opentui/core"
 import { RouteProvider, useRoute } from "./context/route"
 import {
@@ -451,10 +452,14 @@ function App(props: {
 
   // Wire up console copy-to-clipboard via opentui's onCopySelection callback
   renderer.console.onCopySelection = async (text: string) => {
-    if (!text || text.length === 0) return
+    const cleaned = cleanCopyText(text)
+    if (!cleaned) {
+      renderer.clearSelection()
+      return
+    }
 
     await clipboard
-      .write?.(text)
+      .write?.(cleaned)
       .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
       .catch(toast.error)
 

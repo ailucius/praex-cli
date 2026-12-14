@@ -17,7 +17,7 @@ const signScript = path.join(rootDir, "script", "sign-windows.ps1")
 async function signWindows(configuration: { path: string }) {
   if (process.platform !== "win32") return
   if (process.env.GITHUB_ACTIONS !== "true") return
-  if (!process.env.AZURE_CLIENT_ID) return
+  if (!process.env.AZURE_CLIENT_ID && !process.env.AZURE_SIGNING_ENDPOINT) return
 
   await execFileAsync(
     "pwsh",
@@ -42,8 +42,16 @@ const APP_IDS = {
 // artifacts they point at. Static files only: praex.ai serves /dl/* straight from GCS.
 const UPDATE_URL = "https://praex.ai/dl/desktop"
 
-// macOS notarization needs an Apple API key; without one electron-builder must not try.
-const notarize = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER)
+// macOS notarization enables automatically when either App Store Connect API key credentials
+// or Apple ID + app-specific password + team ID credentials are present. Without a full set,
+// electron-builder keeps notarization off so unsigned builds complete cleanly without warnings.
+const hasAppleApiKey = Boolean(
+  process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER,
+)
+const hasAppleIdCredentials = Boolean(
+  process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID,
+)
+const notarize = hasAppleApiKey || hasAppleIdCredentials
 
 // Without an Apple certificate the app is signed ad hoc, so the bundle is sealed. A downloaded
 // app with no bundle signature at all is reported as "damaged" on Apple Silicon, with no way to
@@ -51,8 +59,10 @@ const notarize = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_
 // only matters for notarization, so it stays off until there is a certificate.
 const macCert = Boolean(process.env.CSC_LINK || process.env.CSC_NAME)
 
-// Windows update signature verification turns on automatically whenever Azure Trusted Signing is wired in CI.
-const winCert = Boolean(process.env.AZURE_CLIENT_ID)
+// Windows update signature verification turns on automatically whenever Azure Trusted Signing
+// (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT) or a standard Authenticode certificate (CSC_LINK) is configured.
+const hasAzureWinSign = Boolean(process.env.AZURE_CLIENT_ID || process.env.AZURE_SIGNING_ENDPOINT)
+const winCert = Boolean(hasAzureWinSign || process.env.CSC_LINK)
 
 // The macOS native helper (packages/desktop/native) is only built on macOS runners.
 const nativeDir = path.join(packageDir, "native")
@@ -110,11 +120,15 @@ const getBase = (appId: string): Configuration => ({
   },
   win: {
     icon: `resources/icons/icon.ico`,
-    signtoolOptions: {
-      sign: signWindows,
-    },
+    ...(process.env.CSC_LINK && !hasAzureWinSign
+      ? {}
+      : {
+          signtoolOptions: {
+            sign: signWindows,
+          },
+        }),
     target: ["nsis"],
-    // Auto-enabled when Azure Trusted Signing credentials (AZURE_CLIENT_ID) are set in CI;
+    // Auto-enabled when Azure Trusted Signing (AZURE_CLIENT_ID / AZURE_SIGNING_ENDPOINT) or CSC_LINK is set;
     // unsigned tester builds keep it off so updater checks do not reject unsigned local/test installers.
     verifyUpdateCodeSignature: winCert,
   },

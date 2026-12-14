@@ -46,6 +46,22 @@ Options:
       --json     output diagnostics as JSON                               [boolean] [default: false]"
 `;
 
+exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode migrate --help 1`] = `
+"praex migrate [source]
+
+import Claude Code or Codex config into Praex with reversible backup
+
+Positionals:
+  source  config source to import (claude, codex, or omit for both)
+                                                               [string] [choices: "claude", "codex"]
+
+Options:
+  -h, --help     show help                                                                 [boolean]
+  -v, --version  show version number                                                       [boolean]
+      --dry-run  preview changes without writing any files                [boolean] [default: false]
+      --revert   restore the most recent migration backup                 [boolean] [default: false]"
+`;
+
 exports[`opencode CLI help-text snapshots every documented command emits stable help text: opencode attach --help 1`] = `
 "praex attach <url>
 
@@ -314,6 +330,7 @@ Commands:
   praex providers          manage AI providers and credentials                       [aliases: auth]
   praex mcp                manage MCP (Model Context Protocol) servers
   praex doctor             check installation, config, auth and gateway health
+  praex migrate [source]   import Claude Code or Codex config into Praex with reversible backup
   praex upgrade            update praex to the latest version                      [aliases: update]
   praex uninstall          uninstall praex and remove all related files
 
@@ -555,6 +572,7 @@ Commands:
   praex providers          manage AI providers and credentials                       [aliases: auth]
   praex mcp                manage MCP (Model Context Protocol) servers
   praex doctor             check installation, config, auth and gateway health
+  praex migrate [source]   import Claude Code or Codex config into Praex with reversible backup
   praex upgrade            update praex to the latest version                      [aliases: update]
   praex uninstall          uninstall praex and remove all related files
 
@@ -591,6 +609,7 @@ Commands:
   praex providers          manage AI providers and credentials                       [aliases: auth]
   praex mcp                manage MCP (Model Context Protocol) servers
   praex doctor             check installation, config, auth and gateway health
+  praex migrate [source]   import Claude Code or Codex config into Praex with reversible backup
   praex upgrade            update praex to the latest version                      [aliases: update]
   praex uninstall          uninstall praex and remove all related files
 

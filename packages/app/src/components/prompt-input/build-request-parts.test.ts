@@ -333,4 +333,41 @@ describe("buildRequestParts", () => {
       expect(filePart.url).toContain("/..")
     }
   })
+
+  test("emits synthetic note with quoted context and skips nonexistent file part for document comments", () => {
+    const result = buildRequestParts({
+      prompt: [{ type: "text", content: "please revise", start: 0, end: 13 }],
+      context: [
+        {
+          key: "ctx:doc-comment",
+          type: "file",
+          path: "plan/prt_1234/Plan.md",
+          selection: { startLine: 4, startChar: 1, endLine: 4, endChar: 1 },
+          comment: "Keep @src/config.ts untouched",
+          commentID: "cmt_1",
+          commentOrigin: "document",
+          preview: "Proposed Changes: 1. Update database schema",
+        },
+      ],
+      images: [],
+      text: "please revise",
+      messageID: "msg_doc",
+      sessionID: "ses_doc",
+      sessionDirectory: "/repo",
+    })
+
+    const fileParts = result.requestParts.filter((part) => part.type === "file")
+    // Only the explicit @src/config.ts mention is emitted as a file part, never the synthetic Plan.md path.
+    expect(fileParts).toHaveLength(1)
+    expect(fileParts[0]?.url).toBe("file:///repo/src/config.ts")
+
+    const note = result.requestParts.find((part) => part.type === "text" && part.synthetic)
+    expect(note).toBeDefined()
+    if (note?.type === "text") {
+      expect(note.text).toContain("line 4 of plan/prt_1234/Plan.md")
+      expect(note.text).toContain('[Context: "Proposed Changes: 1. Update database schema"]')
+      expect(note.text).toContain("Keep @src/config.ts untouched")
+      expect((note.metadata?.opencodeComment as { origin?: string })?.origin).toBe("document")
+    }
+  })
 })

@@ -111,12 +111,16 @@ export namespace FSUtil {
         const dir = dirname(path)
         const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`)
         const writeTmp = typeof content === "string" ? fs.writeFileString(tmp, content) : fs.writeFile(tmp, content)
+        const existingStat = yield* fs.stat(path).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        if (existingStat?.type === "File") {
+          yield* Effect.tryPromise({
+            try: () => NFS.access(path, NFS.constants.W_OK),
+            catch: (cause) => new FileSystemError({ method: "writeWithDirs", cause }),
+          })
+        }
         const existingMode =
-          mode === undefined && process.platform !== "win32"
-            ? yield* fs.stat(path).pipe(
-                Effect.map((info) => (info.type === "File" ? info.mode & 0o7777 : undefined)),
-                Effect.catch(() => Effect.succeed(undefined)),
-              )
+          mode === undefined && process.platform !== "win32" && existingStat?.type === "File"
+            ? existingStat.mode & 0o7777
             : undefined
 
         yield* Effect.gen(function* () {

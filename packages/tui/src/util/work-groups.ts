@@ -236,6 +236,20 @@ function live(part: Tool) {
   return part.state.status === "pending" || part.state.status === "running"
 }
 
+export function sameActivity(a: Activity, b: Activity): boolean {
+  if (a === b) return true
+  if (a.last !== b.last) return false
+  if (a.groups.size !== b.groups.size) return false
+  if (a.thoughts.size !== b.thoughts.size) return false
+  for (const [id, group] of a.groups) {
+    if (b.groups.get(id)?.key !== group.key) return false
+  }
+  for (const [id, thought] of a.thoughts) {
+    if (b.thoughts.get(id)?.key !== thought.key) return false
+  }
+  return true
+}
+
 export function groupActivity(
   messages: readonly Message[],
   parts: Readonly<Record<string, readonly Part[] | undefined>>,

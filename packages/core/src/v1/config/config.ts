@@ -77,6 +77,30 @@ export const Info = Schema.Struct({
   small_model: Schema.optional(Schema.String).annotate({
     description: "Small model to use for tasks like title generation in the format of provider/model",
   }),
+  subagent_model: Schema.optional(Schema.String).annotate({
+    description:
+      "Model to use for subagents in the format of provider/model when the subagent has no explicit agent model configured",
+  }),
+  sandbox: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Run shell commands inside an OS filesystem sandbox (bwrap on Linux, sandbox-exec on macOS) with workspace read-write and system read-only access. Off by default.",
+  }),
+  done_check: Schema.optional(
+    Schema.Struct({
+      command: Schema.String.annotate({
+        description: "Shell command to run before a top-level session stops after editing files",
+      }),
+      max_retries: Schema.optional(NonNegativeInt).annotate({
+        description: "Maximum times to inject a failing done_check back into the agent loop per turn (default: 2)",
+      }),
+      timeout_ms: Schema.optional(PositiveInt).annotate({
+        description: "Timeout in milliseconds for the done_check command (default: 60000)",
+      }),
+    }),
+  ).annotate({
+    description:
+      "Optional verification command run when a top-level session edited files and is about to stop cleanly. Off by default.",
+  }),
   default_agent: Schema.optional(Schema.String).annotate({
     description:
       "Default agent to use when none is specified. Must be a primary agent. Falls back to 'build' if not set or if the specified agent is invalid.",
@@ -192,6 +216,10 @@ export const Info = Schema.Struct({
       }),
       mcp_timeout: Schema.optional(PositiveInt).annotate({
         description: "Timeout in milliseconds for model context protocol (MCP) requests",
+      }),
+      lazy_mcp_tools: Schema.optional(Schema.Union([Schema.Boolean, PositiveInt])).annotate({
+        description:
+          "Defer loading full MCP tool schemas until requested via mcp_load when more than the threshold (default: 12) MCP tools are connected. Set true to always defer, false to disable, or a positive integer threshold.",
       }),
       policies: Schema.optional(Schema.mutable(Schema.Array(ConfigExperimental.Policy))).annotate({
         description: "Policy statements applied to supported resources, such as provider access",

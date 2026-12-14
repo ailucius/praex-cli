@@ -299,7 +299,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return diffs.some((diff) => diff.file === path)
   }
 
-  const openComment = (item: { path: string; commentID?: string; commentOrigin?: "review" | "file" }) => {
+  const openComment = (item: { path: string; commentID?: string; commentOrigin?: "review" | "file" | "document" }) => {
     if (!item.commentID) return
 
     const focus = { file: item.path, id: item.commentID }
@@ -320,6 +320,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       }
 
       schedule(attempts)
+    }
+
+    if (item.commentOrigin === "document") {
+      queueCommentFocus(2)
+      return
     }
 
     const wantsReview = item.commentOrigin === "review" || (item.commentOrigin !== "file" && commentInReview(item.path))

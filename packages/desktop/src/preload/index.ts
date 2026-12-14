@@ -115,6 +115,11 @@ const api: ElectronAPI = {
     ipcRenderer.on("deep-link", handler)
     return () => ipcRenderer.removeListener("deep-link", handler)
   },
+  onFocusComposer: (cb) => {
+    const handler = () => cb()
+    ipcRenderer.on("praex:focus-composer", handler)
+    return () => ipcRenderer.removeListener("praex:focus-composer", handler)
+  },
 
   openDirectoryPicker: (opts) => ipcRenderer.invoke("open-directory-picker", opts),
   openFilePicker: (opts) => ipcRenderer.invoke("open-file-picker", opts),

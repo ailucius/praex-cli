@@ -23,6 +23,7 @@ import { ShellPrompt, type Parameters } from "./shell/prompt"
 import { BashArity } from "@/permission/arity"
 import * as Background from "./shell/background"
 import * as Oom from "./shell/oom"
+import { Sandbox } from "./sandbox"
 import { EffectBridge } from "@/effect/bridge"
 import type { TaskPromptOps } from "./task"
 
@@ -265,23 +266,71 @@ const ask = Effect.fn("ShellTool.ask")(function* (
   })
 })
 
-function cmd(shell: string, command: string, cwd: string, env: NodeJS.ProcessEnv) {
+function cmd(
+  shell: string,
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  sandbox?: { enabled: boolean; workspace: string },
+): { process: ReturnType<typeof ChildProcess.make>; warning?: string; sandboxed: boolean } {
   if (process.platform === "win32" && Shell.ps(shell)) {
-    return ChildProcess.make(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
+    return {
+      process: ChildProcess.make(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
+        cwd,
+        env,
+        stdin: "ignore",
+        detached: false,
+      }),
+      sandboxed: false,
+      ...(sandbox?.enabled
+        ? { warning: "OS shell sandbox enabled but unavailable (OS shell sandbox is not supported on win32); falling back to direct shell execution." }
+        : {}),
+    }
+  }
+
+  const wrappedCommand = Oom.wrap(shell, command)
+  if (sandbox?.enabled) {
+    const wrapped = Sandbox.wrapCommand({
+      shell,
+      command: wrappedCommand,
+      cwd,
+      workspace: sandbox.workspace,
+      extraWritable: [Truncate.DIR],
+    })
+    if (wrapped.sandboxed) {
+      return {
+        process: ChildProcess.make(wrapped.command, wrapped.args, {
+          cwd,
+          env,
+          stdin: "ignore",
+          detached: process.platform !== "win32",
+        }),
+        sandboxed: true,
+      }
+    }
+    return {
+      process: ChildProcess.make(wrappedCommand, [], {
+        shell,
+        cwd,
+        env,
+        stdin: "ignore",
+        detached: process.platform !== "win32",
+      }),
+      sandboxed: false,
+      warning: wrapped.warning,
+    }
+  }
+
+  return {
+    process: ChildProcess.make(wrappedCommand, [], {
+      shell,
       cwd,
       env,
       stdin: "ignore",
-      detached: false,
-    })
+      detached: process.platform !== "win32",
+    }),
+    sandboxed: false,
   }
-
-  return ChildProcess.make(Oom.wrap(shell, command), [], {
-    shell,
-    cwd,
-    env,
-    stdin: "ignore",
-    detached: process.platform !== "win32",
-  })
 }
 const parser = lazy(async () => {
   const { Parser } = await import("web-tree-sitter")
@@ -412,6 +461,8 @@ export const ShellTool = Tool.define(
         env: NodeJS.ProcessEnv
         timeout: number
         description: string
+        workspace: string
+        sandboxEnabled: boolean
       },
       ctx: Tool.Context,
     ) {
@@ -456,10 +507,17 @@ export const ShellTool = Tool.define(
         },
       })
 
+      let sandboxWarning: string | undefined
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.addFinalizer(closeSink)
-          const handle = yield* spawner.spawn(cmd(input.shell, input.command, input.cwd, input.env))
+          const built = cmd(input.shell, input.command, input.cwd, input.env, {
+            enabled: input.sandboxEnabled,
+            workspace: input.workspace,
+          })
+          sandboxWarning = built.warning
+          if (sandboxWarning) yield* Effect.logWarning(sandboxWarning)
+          const handle = yield* spawner.spawn(built.process)
 
           yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
@@ -529,6 +587,7 @@ export const ShellTool = Tool.define(
       ).pipe(Effect.orDie)
 
       const meta: string[] = []
+      if (sandboxWarning) meta.push(sandboxWarning)
       if (expired) {
         meta.push(
           `shell tool terminated command after exceeding timeout ${input.timeout} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.`,
@@ -543,7 +602,7 @@ export const ShellTool = Tool.define(
       if (!file && kept.cut) file = yield* trunc.write(full)
 
       let output = kept.cut
-        ? `${kept.head}\n\n${Truncate.marker(kept)}\n\nFull output saved to: ${file}\n\n${kept.tail}`
+        ? [kept.head, Truncate.divider(kept, file), kept.tail].filter(Boolean).join("\n\n")
         : kept.head
       if (!output) output = "(no output)"
 
@@ -648,6 +707,8 @@ export const ShellTool = Tool.define(
 
               if (params.background) return yield* runInBackground(shell, cwd, params, ctx)
 
+              const workspace =
+                instanceCtx.worktree && instanceCtx.worktree !== "/" ? instanceCtx.worktree : instanceCtx.directory
               return yield* run(
                 {
                   shell,
@@ -656,6 +717,8 @@ export const ShellTool = Tool.define(
                   env: yield* shellEnv(ctx, cwd),
                   timeout,
                   description: params.description,
+                  workspace,
+                  sandboxEnabled: Sandbox.isSandboxEnabled({ configSandbox: cfg.sandbox }),
                 },
                 ctx,
               )

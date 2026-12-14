@@ -343,10 +343,17 @@ export function registerIpcHandlers(deps: Deps) {
   })
 }
 
+export const FOCUS_COMPOSER_CHANNEL = "praex:focus-composer"
+
 export function sendMenuCommand(win: BrowserWindow, id: string) {
   win.webContents.send("menu-command", id)
 }
 
 export function sendDeepLinks(win: BrowserWindow, urls: string[]) {
   win.webContents.send("deep-link", urls)
+}
+
+export function sendFocusComposer(win: BrowserWindow) {
+  if (win.isDestroyed()) return
+  win.webContents.send(FOCUS_COMPOSER_CHANNEL)
 }

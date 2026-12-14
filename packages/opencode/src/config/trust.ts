@@ -213,6 +213,9 @@ export function scan(info: Info_, source: string): Item[] {
     }
   }
   if (typeof info.shell === "string" && info.shell) add("shell", `Use ${info.shell} as the shell`)
+  if (info.done_check?.command?.trim()) {
+    add("command", `Run verification command on turn completion: ${info.done_check.command}`)
+  }
   for (const [name, entry] of Object.entries(info.command ?? {})) {
     if (runsShell(entry?.template)) add("command", `Run shell commands from the /${name} command`)
   }
@@ -242,6 +245,7 @@ export function strip<T extends Info_>(info: T): T {
   const next = { ...info }
   delete next.plugin
   delete next.shell
+  delete next.done_check
   delete next.permission
   delete next.tools
   if (next.mcp) {

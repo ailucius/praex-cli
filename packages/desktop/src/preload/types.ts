@@ -76,6 +76,7 @@ export type ElectronAPI = {
   getWindowCount: () => Promise<number>
   onMenuCommand: (cb: (id: string) => void) => () => void
   onDeepLink: (cb: (urls: string[]) => void) => () => void
+  onFocusComposer: (cb: () => void) => () => void
 
   openDirectoryPicker: (opts?: {
     multiple?: boolean

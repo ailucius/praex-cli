@@ -6,13 +6,14 @@ import { parse as parseJsonc, printParseErrorCode, type ParseError } from "jsonc
 import { Global } from "@opencode-ai/core/global"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { isGuestAuth, trustedGateway } from "@/plugin/praex-cloud"
+import { Sandbox } from "@/tool/sandbox"
 import { cmd } from "./cmd"
 import { UI } from "../ui"
 
 export type DoctorCheckStatus = "ok" | "warn" | "fail"
 
 export type DoctorCheck = {
-  id: "version" | "config" | "auth" | "gateway" | "tools" | "mcp"
+  id: "version" | "config" | "auth" | "gateway" | "tools" | "sandbox" | "mcp"
   label: string
   status: DoctorCheckStatus
   summary: string
@@ -233,6 +234,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   const invalidFiles: { file: string; error: string }[] = []
   const mergedMcp: Record<string, Record<string, unknown>> = {}
   const configProviders = new Set<string>()
+  let configSandbox: boolean | undefined
 
   for (const file of files) {
     if (LEGACY_CONFIG_BASENAMES.has(path.basename(file))) {
@@ -258,6 +260,9 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
       for (const providerID of Object.keys(parsed.provider)) {
         if (providerID !== "praex-cloud") configProviders.add(providerID)
       }
+    }
+    if (typeof parsed.sandbox === "boolean") {
+      configSandbox = parsed.sandbox
     }
   }
 
@@ -460,7 +465,26 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     })
   }
 
-  // 6. Configured MCP servers count
+  // 6. OS shell sandbox availability (info/pass line)
+  const sandboxDetection = Sandbox.detectSandbox({ which })
+  const sandboxEnabled = Sandbox.isSandboxEnabled({ configSandbox, env })
+  const sandboxSummary = sandboxDetection.available
+    ? `${sandboxDetection.runtime} available (${sandboxDetection.path})${sandboxEnabled ? "; enabled" : "; opt-in via sandbox: true or PRAEX_SANDBOX=1"}`
+    : `Not installed (${sandboxDetection.reason ?? "unavailable"}); shell commands run directly`
+  checks.push({
+    id: "sandbox",
+    label: "Sandbox",
+    status: "ok",
+    summary: sandboxSummary,
+    data: {
+      runtime: sandboxDetection.runtime,
+      available: sandboxDetection.available,
+      path: sandboxDetection.path,
+      enabled: sandboxEnabled,
+    },
+  })
+
+  // 7. Configured MCP servers count
   const mcpNames = Object.keys(mergedMcp).sort()
   const disabledCount = mcpNames.filter((name) => mergedMcp[name]?.enabled === false).length
   const enabledCount = mcpNames.length - disabledCount

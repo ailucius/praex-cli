@@ -20,6 +20,8 @@ import { Accordion } from "@opencode-ai/ui/accordion"
 import { Button } from "@opencode-ai/ui/button"
 import { Card } from "@opencode-ai/ui/card"
 import { isPraexSignInError, PraexSignInCard } from "@/components/praex-sign-in-card"
+import { DocumentReview } from "@/components/session/document-review"
+import { detectReviewableDocument } from "@/components/session/document-review-helpers"
 import {
   ContextToolGroup,
   Message,
@@ -1094,24 +1096,46 @@ export function MessageTimeline(props: {
         settings.general.showReasoningSummaries(),
       )
     })
+    const reviewDoc = createMemo(() => {
+      const msg = message()
+      const item = part()
+      if (!msg || msg.role !== "assistant" || !item || item.type !== "text") return null
+      if (!msg.time.completed) return null
+      return detectReviewableDocument({
+        text: item.text,
+        agent: msg.agent,
+        partID: item.id,
+      })
+    })
 
     return (
       <Show when={message()}>
         {(message) => (
           <Show when={part()}>
             {(part) => (
-              <MessagePart
-                part={part()}
-                message={message()}
-                showAssistantCopyPartID={assistantCopyPartID(row().userMessageID)}
-                turnDurationMs={turnDurationMs(row().userMessageID)}
-                onRegenerate={regenerateFor(row().userMessageID, part().id)}
-                defaultOpen={defaultOpen()}
-                toolOpen={toolOpen[part().id] ?? defaultOpen()}
-                onToolOpenChange={(open) => setToolOpen(part().id, open)}
-                deferToolContent={false}
-                virtualizeDiff={false}
-              />
+              <div class="group/doc-review min-w-0 w-full">
+                <MessagePart
+                  part={part()}
+                  message={message()}
+                  showAssistantCopyPartID={assistantCopyPartID(row().userMessageID)}
+                  turnDurationMs={turnDurationMs(row().userMessageID)}
+                  onRegenerate={regenerateFor(row().userMessageID, part().id)}
+                  defaultOpen={defaultOpen()}
+                  toolOpen={toolOpen[part().id] ?? defaultOpen()}
+                  onToolOpenChange={(open) => setToolOpen(part().id, open)}
+                  deferToolContent={false}
+                  virtualizeDiff={false}
+                />
+                <Show when={reviewDoc()}>
+                  {(doc) => (
+                    <DocumentReview
+                      document={doc()}
+                      markdown={part().type === "text" ? (part() as { text: string }).text : ""}
+                      onSizeChange={measureTimeline}
+                    />
+                  )}
+                </Show>
+              </div>
             )}
           </Show>
         )}

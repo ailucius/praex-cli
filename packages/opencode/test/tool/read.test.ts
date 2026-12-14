@@ -326,7 +326,7 @@ describe("tool.read env file permissions", () => {
     [".env.production", true],
     [".env.development.local", true],
     [".env.example", false],
-    [".envrc", false],
+    [".envrc", true],
     ["environment.ts", false],
   ]
 

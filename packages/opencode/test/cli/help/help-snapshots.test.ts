@@ -47,6 +47,7 @@ const TOP_LEVEL = [
   "acp",
   "mcp",
   "doctor",
+  "migrate",
   "attach",
   "run",
   "debug",

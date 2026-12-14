@@ -44,7 +44,17 @@ import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
 import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util/status-line"
 import { queuedMessageIDs } from "../../util/queue"
-import { groupActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
+import { groupActivity, sameActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
+import { cleanCopyText } from "../../util/copy-clean"
+import {
+  INITIAL_SCROLL_FOLLOW_STATE,
+  normalizeMouseScrollDirection,
+  reduceScrollFollow,
+  reuseSegments,
+  shouldShowNewOutputPill,
+  type ScrollFollowEvent,
+  type ScrollMetrics,
+} from "../../util/scroll-follow"
 import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
 import { runReceipt } from "../../util/receipt"
 import { toolDenied, toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
@@ -286,11 +296,15 @@ export function Session() {
   // the same for one line and holds until the key is pressed.
   const [activityOpen, setActivityOpen] = createSignal(false)
   const [openGroups, setOpenGroups] = createSignal<Record<string, boolean>>({})
-  const activity = createMemo(() => {
-    // Calls after an undo point are not on screen, so they are not counted either.
-    const cut = session()?.revert?.messageID
-    return groupActivity(cut ? messages().filter((message) => message.id < cut) : messages(), sync.data.part)
-  })
+  const activity = createMemo(
+    () => {
+      // Calls after an undo point are not on screen, so they are not counted either.
+      const cut = session()?.revert?.messageID
+      return groupActivity(cut ? messages().filter((message) => message.id < cut) : messages(), sync.data.part)
+    },
+    undefined,
+    { equals: sameActivity },
+  )
 
   const wide = createMemo(() => dimensions().width > 120)
   const sidebarVisible = createMemo(() => {
@@ -336,7 +350,10 @@ export function Session() {
       }
       editor.reconnect(result.data.directory)
       await sync.session.sync(sessionID)
-      if (route.sessionID === sessionID && scroll) scroll.scrollBy(100_000)
+      if (route.sessionID === sessionID && scroll) {
+        dispatchScrollFollow({ type: "reset" })
+        scroll.scrollBy(100_000)
+      }
     })().catch((error) => {
       if (route.sessionID !== sessionID) return
       toast.show({
@@ -348,11 +365,55 @@ export function Session() {
     })
   })
 
+  const [scrollFollow, setScrollFollow] = createSignal(INITIAL_SCROLL_FOLLOW_STATE)
+  const isStreaming = createMemo(
+    () => Boolean(pending()) || sync.data.session_status[route.sessionID]?.type === "busy",
+  )
+  const showNewOutputPill = createMemo(() => shouldShowNewOutputPill(scrollFollow(), isStreaming()))
+
+  function dispatchScrollFollow(next: ScrollFollowEvent) {
+    setScrollFollow((prev) => reduceScrollFollow(prev, next))
+  }
+
+  function readScrollMetrics(): ScrollMetrics | undefined {
+    if (!scroll || scroll.isDestroyed) return undefined
+    return {
+      scrollTop: scroll.scrollTop,
+      scrollHeight: scroll.scrollHeight,
+      viewportHeight: scroll.viewport.height,
+    }
+  }
+
+  function pauseScrollFollow() {
+    dispatchScrollFollow({ type: "userScrollUp", metrics: readScrollMetrics() })
+  }
+
+  function syncScrollAfterDown() {
+    const metrics = readScrollMetrics()
+    if (!metrics) return
+    dispatchScrollFollow({ type: "userScrollDown", metrics })
+  }
+
+  function jumpToBottom() {
+    dispatchScrollFollow({ type: "jumpToBottom" })
+    if (!scroll || scroll.isDestroyed) return
+    scroll.scrollTo(scroll.scrollHeight)
+  }
+
   let lastSwitch: string | undefined = undefined
+  event.on("message.part.delta", (evt) => {
+    if (evt.properties.sessionID !== route.sessionID) return
+    if (!scrollFollow().following) {
+      dispatchScrollFollow({ type: "streamOutput" })
+    }
+  })
   event.on("message.part.updated", (evt) => {
     const part = evt.properties.part
-    if (part.type !== "tool") return
     if (part.sessionID !== route.sessionID) return
+    if (!scrollFollow().following && isStreaming()) {
+      dispatchScrollFollow({ type: "streamOutput" })
+    }
+    if (part.type !== "tool") return
     if (part.state.status !== "completed") return
     if (part.id === lastSwitch) return
 
@@ -435,17 +496,25 @@ export function Session() {
     const targetID = findNextVisibleMessage(direction)
 
     if (!targetID) {
+      if (direction === "prev") pauseScrollFollow()
       scroll.scrollBy(direction === "next" ? scroll.height : -scroll.height)
+      if (direction === "next") syncScrollAfterDown()
       dialog.clear()
       return
     }
 
     const child = scroll.getChildren().find((c) => c.id === targetID)
-    if (child) scroll.scrollBy(child.y - scroll.y - 1)
+    if (child) {
+      const delta = child.y - scroll.y - 1
+      if (delta < 0) pauseScrollFollow()
+      scroll.scrollBy(delta)
+      if (delta >= 0) syncScrollAfterDown()
+    }
     dialog.clear()
   }
 
   function toBottom() {
+    dispatchScrollFollow({ type: "jumpToBottom" })
     setTimeout(() => {
       if (!scroll || scroll.isDestroyed) return
       scroll.scrollTo(scroll.scrollHeight)
@@ -552,7 +621,12 @@ export function Session() {
               const child = scroll.getChildren().find((child) => {
                 return child.id === messageID
               })
-              if (child) scroll.scrollBy(child.y - scroll.y - 1)
+              if (child) {
+                const delta = child.y - scroll.y - 1
+                if (delta < 0) pauseScrollFollow()
+                scroll.scrollBy(delta)
+                if (delta >= 0) syncScrollAfterDown()
+              }
             }}
             sessionID={route.sessionID}
             setPrompt={(promptInfo) => prompt?.set(promptInfo)}
@@ -575,7 +649,12 @@ export function Session() {
               const child = scroll.getChildren().find((child) => {
                 return child.id === messageID
               })
-              if (child) scroll.scrollBy(child.y - scroll.y - 1)
+              if (child) {
+                const delta = child.y - scroll.y - 1
+                if (delta < 0) pauseScrollFollow()
+                scroll.scrollBy(delta)
+                if (delta >= 0) syncScrollAfterDown()
+              }
             }}
             sessionID={route.sessionID}
           />
@@ -788,6 +867,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       run: () => {
+        pauseScrollFollow()
         scroll.scrollBy(-scroll.height / 2)
         dialog.clear()
       },
@@ -799,6 +879,7 @@ export function Session() {
       hidden: true,
       run: () => {
         scroll.scrollBy(scroll.height / 2)
+        syncScrollAfterDown()
         dialog.clear()
       },
     },
@@ -808,6 +889,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       run: () => {
+        pauseScrollFollow()
         scroll.scrollBy(-1)
         dialog.clear()
       },
@@ -819,6 +901,7 @@ export function Session() {
       hidden: true,
       run: () => {
         scroll.scrollBy(1)
+        syncScrollAfterDown()
         dialog.clear()
       },
     },
@@ -828,6 +911,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       run: () => {
+        pauseScrollFollow()
         scroll.scrollBy(-scroll.height / 4)
         dialog.clear()
       },
@@ -839,6 +923,7 @@ export function Session() {
       hidden: true,
       run: () => {
         scroll.scrollBy(scroll.height / 4)
+        syncScrollAfterDown()
         dialog.clear()
       },
     },
@@ -848,6 +933,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       run: () => {
+        pauseScrollFollow()
         scroll.scrollTo(0)
         dialog.clear()
       },
@@ -858,7 +944,7 @@ export function Session() {
       category: "Session",
       hidden: true,
       run: () => {
-        scroll.scrollTo(scroll.scrollHeight)
+        jumpToBottom()
         dialog.clear()
       },
     },
@@ -887,7 +973,12 @@ export function Session() {
             const child = scroll.getChildren().find((child) => {
               return child.id === message.id
             })
-            if (child) scroll.scrollBy(child.y - scroll.y - 1)
+            if (child) {
+              const delta = child.y - scroll.y - 1
+              if (delta < 0) pauseScrollFollow()
+              scroll.scrollBy(delta)
+              if (delta >= 0) syncScrollAfterDown()
+            }
             break
           }
         }
@@ -923,17 +1014,16 @@ export function Session() {
         }
 
         const parts = sync.data.part[lastAssistantMessage.id] ?? []
-        const textParts = parts.filter((part) => part.type === "text")
+        const textParts = parts.filter(
+          (part): part is TextPart => part.type === "text" && !part.synthetic && !part.ignored,
+        )
         if (textParts.length === 0) {
           toast.show({ message: "No text parts found in last assistant message", variant: "error" })
           dialog.clear()
           return
         }
 
-        const text = textParts
-          .map((part) => part.text)
-          .join("\n")
-          .trim()
+        const text = cleanCopyText(textParts.map((part) => part.text).join("\n")).trim()
         if (!text) {
           toast.show({
             message: "No text content found in last assistant message",
@@ -962,15 +1052,17 @@ export function Session() {
           const sessionData = session()
           if (!sessionData) return
           const sessionMessages = messages()
-          const transcript = formatTranscript(
-            sessionData,
-            sessionMessages.map((msg) => ({ info: msg, parts: sync.data.part[msg.id] ?? [] })),
-            {
-              thinking: showThinking(),
-              toolDetails: showDetails(),
-              assistantMetadata: showAssistantMetadata(),
-              providers: sync.data.provider,
-            },
+          const transcript = cleanCopyText(
+            formatTranscript(
+              sessionData,
+              sessionMessages.map((msg) => ({ info: msg, parts: sync.data.part[msg.id] ?? [] })),
+              {
+                thinking: showThinking(),
+                toolDetails: showDetails(),
+                assistantMetadata: showAssistantMetadata(),
+                providers: sync.data.provider,
+              },
+            ),
           )
           await clipboard.write?.(transcript)
           toast.show({ message: "Session transcript copied to clipboard", variant: "success" })
@@ -1154,6 +1246,13 @@ export function Session() {
   }))
 
   useBindings(() => ({
+    enabled: () =>
+      dialog.stack.length === 0 && !scrollFollow().following && (!prompt || prompt.current.input.length === 0),
+    priority: 1,
+    bindings: tuiConfig.keybinds.get("session.last"),
+  }))
+
+  useBindings(() => ({
     mode: OPENCODE_BASE_MODE,
     bindings: tuiConfig.keybinds.gather("session", sessionBindingCommands),
   }))
@@ -1233,10 +1332,18 @@ export function Session() {
                     foregroundColor: theme.border,
                   },
                 }}
-                stickyScroll={true}
+                stickyScroll={scrollFollow().following}
                 stickyStart="bottom"
                 flexGrow={1}
                 scrollAcceleration={scrollAcceleration()}
+                onMouseScroll={(evt) => {
+                  const dir = normalizeMouseScrollDirection(evt.scroll?.direction, Boolean(evt.modifiers?.shift))
+                  if (dir === "up") {
+                    pauseScrollFollow()
+                  } else if (dir === "down") {
+                    queueMicrotask(syncScrollAfterDown)
+                  }
+                }}
               >
                 <box height={1} />
                 <For each={messages()}>
@@ -1341,6 +1448,24 @@ export function Session() {
                 </For>
               </scrollbox>
               <box flexShrink={0}>
+                <Show when={showNewOutputPill()}>
+                  <box flexDirection="row" justifyContent="center" marginBottom={1} flexShrink={0}>
+                    <box
+                      paddingLeft={2}
+                      paddingRight={2}
+                      backgroundColor={theme.backgroundElement}
+                      border={["left", "right"]}
+                      borderColor={theme.primary}
+                      customBorderChars={SplitBorder.customBorderChars}
+                      onMouseUp={jumpToBottom}
+                    >
+                      <text fg={theme.text}>
+                        <span style={{ fg: theme.primary }}>↓</span> New output below{" "}
+                        <span style={{ fg: theme.textMuted }}>· End to jump</span>
+                      </text>
+                    </box>
+                  </box>
+                </Show>
                 <Show when={permissions().length > 0}>
                   <PermissionPrompt
                     request={permissions()[0]}
@@ -2052,7 +2177,11 @@ function ReplyMark(props: { live: boolean }) {
 function TextPart(props: { last: boolean; part: TextPart; message: AssistantMessage }) {
   const ctx = use()
   const { theme, syntax } = useTheme()
-  const segments = createMemo(() => splitFences(props.part.text.trim()))
+  const segments = createMemo<TextSegment[]>(
+    (prev) => reuseSegments(prev, splitFences(props.part.text.trim())),
+    [],
+    { equals: (a, b) => a === b },
+  )
   // 10-22: lines are wrapped at spaces before the renderer, whose word wrap also breaks after "(" ("sum(" | "xs)")
   const [room, setRoom] = createSignal(0)
   return (

@@ -22,6 +22,7 @@ import { Memory } from "./memory"
 import { Plugin } from "../plugin"
 import MAX_STEPS from "../session/prompt/max-steps.txt"
 import { MAX_NUDGES, NUDGE_TEXT, isHeadless, nudgeReason } from "./nudge"
+import { DoneCheck } from "./done-check"
 import { ToolRegistry } from "@/tool/registry"
 import { MCP } from "../mcp"
 import { LSP } from "@/lsp/lsp"
@@ -358,7 +359,7 @@ export const layer = Layer.effect(
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps },
+          extra: { bypassAgentCheck: true, promptOps, ...(task.model ? { subagentModel: task.model } : {}) },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -1196,6 +1197,7 @@ export const layer = Layer.effect(
         let step = 0
         let emptySteps = 0
         let nudges = 0
+        let doneCheckRetries = 0
         // 12-08: the "question" nudge comes at most once per turn: each one has the model write its reply again.
         let questioned = false
         // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
@@ -1346,6 +1348,73 @@ export const layer = Layer.effect(
                 synthetic: true,
               } satisfies SessionV1.TextPart)
               continue
+            }
+            const cfg = yield* config.get()
+            if (
+              DoneCheck.shouldRun({
+                config: cfg.done_check,
+                parentID: session.parentID,
+                agent: lastUser.agent,
+                atStepLimit,
+                orphan: Boolean(orphan),
+                hasError: Boolean(lastAssistant.error),
+                isSummary: Boolean(lastAssistant.summary),
+                retries: doneCheckRetries,
+                messages: msgs,
+                realUserID,
+              })
+            ) {
+              const doneCfg = cfg.done_check!
+              const maxRetries = doneCfg.max_retries ?? DoneCheck.DEFAULT_MAX_RETRIES
+              const timeoutMs = doneCfg.timeout_ms ?? DoneCheck.DEFAULT_TIMEOUT_MS
+              const workdir = ctx.worktree && ctx.worktree !== "/" ? ctx.worktree : ctx.directory
+              const checkResult = yield* DoneCheck.execute({
+                command: doneCfg.command,
+                cwd: workdir,
+                shell: cfg.shell,
+                timeoutMs,
+                truncate,
+              })
+              if (!checkResult.passed) {
+                doneCheckRetries++
+                yield* Effect.logInfo("done_check failed, continuing loop", {
+                  "session.id": sessionID,
+                  command: doneCfg.command,
+                  exitCode: checkResult.exitCode,
+                  timedOut: checkResult.timedOut,
+                  attempt: doneCheckRetries,
+                  maxRetries,
+                })
+                const retryMsg: SessionV1.User = {
+                  id: MessageID.ascending(),
+                  sessionID,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: lastUser.agent,
+                  model: lastUser.model,
+                  ...(lastUser.format ? { format: lastUser.format } : {}),
+                  ...(lastUser.system ? { system: lastUser.system } : {}),
+                }
+                yield* sessions.updateMessage(retryMsg)
+                yield* sessions.updatePart({
+                  id: PartID.ascending(),
+                  messageID: retryMsg.id,
+                  sessionID,
+                  type: "text",
+                  text: DoneCheck.formatFailure({
+                    command: doneCfg.command,
+                    exitCode: checkResult.exitCode,
+                    timedOut: checkResult.timedOut,
+                    timeoutMs,
+                    output: checkResult.output,
+                    outputPath: checkResult.outputPath,
+                    attempt: doneCheckRetries,
+                    maxRetries,
+                  }),
+                  synthetic: true,
+                } satisfies SessionV1.TextPart)
+                continue
+              }
             }
             yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
             break
@@ -1512,6 +1581,7 @@ export const layer = Layer.effect(
               Effect.provideService(ToolRegistry.Service, registry),
               Effect.provideService(MCP.Service, mcp),
               Effect.provideService(Truncate.Service, truncate),
+              Effect.provideService(Config.Service, config),
             )
 
             if (lastUser.format?.type === "json_schema") {

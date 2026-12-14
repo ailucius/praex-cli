@@ -22,7 +22,7 @@ export type Result = { content: string; truncated: false } | { content: string; 
 export interface Options {
   maxLines?: number
   maxBytes?: number
-  direction?: "head" | "tail" | "middle"
+  direction?: "head" | "head-only" | "tail" | "middle"
 }
 
 /**
@@ -34,10 +34,15 @@ export interface Clip {
   head: string
   tail: string
   removed: number
+  removedLines?: number
+  removedBytes?: number
   unit: "lines" | "bytes"
   lines: number
   bytes: number
 }
+
+// Preserve ~40% of the budget for the start and ~60% for the end, where compiler and test errors live.
+export const HEAD_RATIO = 0.4
 
 const size = (text: string) => Buffer.byteLength(text, "utf-8")
 
@@ -67,6 +72,7 @@ function newlines(text: string) {
 
 // Whole lines from the start. If not even the first line fits in the byte budget, the part of it that fits.
 function takeHead(lines: string[], maxLines: number, maxBytes: number) {
+  if (maxLines <= 0 || maxBytes <= 0) return { text: "", count: 0, hitBytes: false, partial: false }
   const out: string[] = []
   let bytes = 0
   let hitBytes = false
@@ -89,6 +95,7 @@ function takeHead(lines: string[], maxLines: number, maxBytes: number) {
 
 // Whole lines from the end. If not even the last line fits in the byte budget, the part of it that fits.
 function takeTail(lines: string[], maxLines: number, maxBytes: number) {
+  if (maxLines <= 0 || maxBytes <= 0) return { text: "", count: 0, hitBytes: false, partial: false }
   const out: string[] = []
   let bytes = 0
   let hitBytes = false
@@ -109,11 +116,12 @@ function takeTail(lines: string[], maxLines: number, maxBytes: number) {
   return { text: out.join("\n"), count: out.length, hitBytes, partial }
 }
 
-// Half of the budget for the start, the rest for the end. `start` is where the text begins, `end` is the text the
-// tail is taken from. When both are the whole text, the tail skips what the head took; when `end` is only the most
-// recent part of a longer text, it cannot overlap the head. `lines` and `bytes` are the totals of the whole text.
+// Reserve ~40% of the budget for the start and ~60% for the end so trailing stack traces and test failures stay intact.
+// `start` is where the text begins, `end` is the text the tail is taken from. When both are the whole text, the tail
+// skips what the head took; when `end` is only the most recent part of a longer text, it cannot overlap the head.
+// `lines` and `bytes` are the totals of the whole text.
 function split(start: string[], end: string[], maxLines: number, maxBytes: number, lines: number, bytes: number): Clip {
-  const head = takeHead(start, Math.floor(maxLines / 2), Math.floor(maxBytes / 2))
+  const head = takeHead(start, Math.floor(maxLines * HEAD_RATIO), Math.floor(maxBytes * HEAD_RATIO))
   const rest =
     start !== end
       ? end
@@ -124,14 +132,28 @@ function split(start: string[], end: string[], maxLines: number, maxBytes: numbe
   // Head and tail together keep every line whole: only the newline between them would be left out, so the text is
   // returned as it is, the same as under the limits.
   if (start === end && !head.partial && !tail.partial && head.count + tail.count === start.length) {
-    return { cut: false, head: start.join("\n"), tail: "", removed: 0, unit: "lines", lines, bytes }
+    return {
+      cut: false,
+      head: start.join("\n"),
+      tail: "",
+      removed: 0,
+      removedLines: 0,
+      removedBytes: 0,
+      unit: "lines",
+      lines,
+      bytes,
+    }
   }
   const hitBytes = head.hitBytes || tail.hitBytes
+  const removedBytes = Math.max(0, bytes - size(head.text) - size(tail.text))
+  const removedLines = Math.max(0, lines - head.count - tail.count)
   return {
     cut: true,
     head: head.text,
     tail: tail.text,
-    removed: hitBytes ? bytes - size(head.text) - size(tail.text) : lines - head.count - tail.count,
+    removed: hitBytes ? removedBytes : removedLines,
+    removedLines,
+    removedBytes,
     unit: hitBytes ? "bytes" : "lines",
     lines,
     bytes,
@@ -142,7 +164,17 @@ function cut(text: string, maxLines: number, maxBytes: number): Clip {
   const lines = text.split("\n")
   const bytes = size(text)
   if (lines.length <= maxLines && bytes <= maxBytes) {
-    return { cut: false, head: text, tail: "", removed: 0, unit: "lines", lines: lines.length, bytes }
+    return {
+      cut: false,
+      head: text,
+      tail: "",
+      removed: 0,
+      removedLines: 0,
+      removedBytes: 0,
+      unit: "lines",
+      lines: lines.length,
+      bytes,
+    }
   }
   return split(lines, lines, maxLines, maxBytes, lines.length, bytes)
 }
@@ -213,18 +245,35 @@ export function collector(maxLines: number, maxBytes: number) {
   }
 }
 
+export function formatBytes(bytes: number) {
+  return bytes < 1024
+    ? `${bytes} bytes`
+    : bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1)} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 /** The one line that says how much of a long text was left out. */
 export function marker(clip: Clip) {
   const n = clip.removed
   const unit = clip.unit === "lines" ? (n === 1 ? "line" : "lines") : n === 1 ? "byte" : "bytes"
   const lines = clip.lines === 1 ? "1 line" : `${clip.lines} lines`
-  const total =
-    clip.bytes < 1024
-      ? `${clip.bytes} bytes`
-      : clip.bytes < 1024 * 1024
-        ? `${(clip.bytes / 1024).toFixed(1)} KB`
-        : `${(clip.bytes / (1024 * 1024)).toFixed(1)} MB`
+  const total = formatBytes(clip.bytes)
   return `...${n} ${unit} truncated (full output: ${lines}, ${total})...`
+}
+
+/** Divider inserted between preserved segments with exact omitted counts and saved output path. */
+export function divider(clip: Clip, outputPath?: string) {
+  const omitted: string[] = []
+  if (clip.removedLines !== undefined && clip.removedLines > 0) {
+    omitted.push(clip.removedLines === 1 ? "1 line" : `${clip.removedLines} lines`)
+  }
+  if (clip.removedBytes !== undefined && clip.removedBytes > 0) {
+    omitted.push(formatBytes(clip.removedBytes))
+  }
+  const omittedNote = omitted.length > 0 ? ` (${omitted.join(", ")} omitted)` : ""
+  if (!outputPath) return `${marker(clip)}${omittedNote}`
+  return `${marker(clip)}\nFull output saved to: ${outputPath}${omittedNote}`
 }
 
 function hasTaskTool(agent?: Agent.Info) {
@@ -301,12 +350,13 @@ export const layer = Layer.effect(
           ? `The tool call succeeded but the output was truncated. Full output saved to: ${file}\nUse the Task tool to have explore agent process this file with Grep and Read (with offset/limit). Do NOT read the full file yourself - delegate to save context.`
           : `The tool call succeeded but the output was truncated. Full output saved to: ${file}\nUse Grep to search the full content or Read with offset/limit to view specific sections.`
 
-      if (direction === "middle") {
+      if (direction === "middle" || direction === "head") {
         const kept = clip(text, maxLines, maxBytes)
         if (!kept.cut) return { content: text, truncated: false } as const
         const file = yield* write(text)
+        const body = [kept.head, divider(kept, file), kept.tail].filter(Boolean).join("\n\n")
         return {
-          content: `${kept.head}\n\n${marker(kept)}\n\n${kept.tail}\n\n${hint(file)}`,
+          content: `${body}\n\n${hint(file)}`,
           truncated: true,
           outputPath: file,
         } as const
@@ -317,7 +367,7 @@ export const layer = Layer.effect(
       let bytes = 0
       let hitBytes = false
 
-      if (direction === "head") {
+      if (direction === "head-only") {
         for (i = 0; i < lines.length && i < maxLines; i++) {
           const size = Buffer.byteLength(lines[i], "utf-8") + (i > 0 ? 1 : 0)
           if (bytes + size > maxBytes) {
@@ -341,19 +391,26 @@ export const layer = Layer.effect(
 
       const preview = out.join("\n")
       const file = yield* write(text)
-      const note = marker({
-        cut: true,
-        head: direction === "head" ? preview : "",
-        tail: direction === "head" ? "" : preview,
-        removed: hitBytes ? totalBytes - bytes : lines.length - out.length,
-        unit: hitBytes ? "bytes" : "lines",
-        lines: lines.length,
-        bytes: totalBytes,
-      })
+      const removedLines = Math.max(0, lines.length - out.length)
+      const removedBytes = Math.max(0, totalBytes - size(preview))
+      const note = divider(
+        {
+          cut: true,
+          head: direction === "head-only" ? preview : "",
+          tail: direction === "head-only" ? "" : preview,
+          removed: hitBytes ? removedBytes : removedLines,
+          removedLines,
+          removedBytes,
+          unit: hitBytes ? "bytes" : "lines",
+          lines: lines.length,
+          bytes: totalBytes,
+        },
+        file,
+      )
 
       return {
         content:
-          direction === "head"
+          direction === "head-only"
             ? `${preview}\n\n${note}\n\n${hint(file)}`
             : `${note}\n\n${hint(file)}\n\n${preview}`,
         truncated: true,

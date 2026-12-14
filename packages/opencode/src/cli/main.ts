@@ -16,6 +16,7 @@ import { DebugCommand } from "./cmd/debug"
 import { StatsCommand } from "./cmd/stats"
 import { McpCommand } from "./cmd/mcp"
 import { DoctorCommand } from "./cmd/doctor"
+import { MigrateCommand } from "./cmd/migrate"
 import { ExportCommand } from "./cmd/export"
 import { ImportCommand } from "./cmd/import"
 import { AttachCommand } from "./cmd/attach"
@@ -124,6 +125,7 @@ const cli = yargs(args)
   .command(ProvidersCommand)
   .command(McpCommand)
   .command(DoctorCommand)
+  .command(MigrateCommand)
   .command(UpgradeCommand)
   .command(UninstallCommand)
   .command(hidden(AgentCommand))

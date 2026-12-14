@@ -36,6 +36,7 @@ import { ServerSyncProvider } from "@/context/server-sync"
 import { GlobalProvider } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
 import { installLazyLoadNotice } from "@/utils/lazy-load-notice"
+import { installFocusComposerListener } from "@/utils/focus-composer"
 import { showToast } from "@/utils/toast"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { LayoutProvider } from "@/context/layout"
@@ -204,6 +205,14 @@ function LazyLoadNoticeHost() {
   return null
 }
 
+function FocusComposerHost() {
+  onMount(() => {
+    const stop = installFocusComposerListener()
+    onCleanup(stop)
+  })
+  return null
+}
+
 declare global {
   interface Window {
     __OPENCODE__?: {
@@ -312,6 +321,7 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
         <LanguageProvider locale={props.locale}>
           <UiI18nBridge>
             <LazyLoadNoticeHost />
+            <FocusComposerHost />
             <ErrorBoundary
               fallback={(error) => {
                 Sentry.captureException(error)
