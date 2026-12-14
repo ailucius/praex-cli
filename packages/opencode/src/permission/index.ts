@@ -56,7 +56,7 @@ interface State {
   projectID: string
 }
 
-const NOT_SAVED = new Set(["edit", "browser", "browser_act", Guard.ID, ReadOnly.ID])
+const NOT_SAVED = new Set(["edit", "browser", "browser_act", "desktop", "desktop_act", Guard.ID, ReadOnly.ID])
 
 export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
   return (

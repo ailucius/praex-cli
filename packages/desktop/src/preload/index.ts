@@ -89,6 +89,26 @@ const api: ElectronAPI = {
     stop: () => ipcRenderer.invoke("remote-control-stop"),
     session: (info) => ipcRenderer.invoke("remote-control-session", info),
   },
+  pilot: {
+    open: () => ipcRenderer.invoke("pilot-open"),
+    hide: () => ipcRenderer.invoke("pilot-hide"),
+    resize: (height) => ipcRenderer.invoke("pilot-resize", height),
+    getDefaultDirectory: () => ipcRenderer.invoke("pilot-get-cwd"),
+    captureContext: (opts) => ipcRenderer.invoke("pilot-capture-context", opts),
+    expandToMain: (payload) => ipcRenderer.invoke("pilot-expand-to-main", payload),
+    saveSkill: (input) => ipcRenderer.invoke("pilot-save-skill", input),
+    saveSchedule: (input) => ipcRenderer.invoke("pilot-save-schedule", input),
+    onSummon: (cb) => {
+      const handler = () => cb()
+      ipcRenderer.on("praex:pilot-summon", handler)
+      return () => ipcRenderer.removeListener("praex:pilot-summon", handler)
+    },
+    onNavigate: (cb) => {
+      const handler = (_: unknown, href: string) => cb(href)
+      ipcRenderer.on("praex:pilot-navigate", handler)
+      return () => ipcRenderer.removeListener("praex:pilot-navigate", handler)
+    },
+  },
   consumeInitialDeepLinks: () => ipcRenderer.invoke("consume-initial-deep-links"),
   getDefaultServerUrl: () => ipcRenderer.invoke("get-default-server-url"),
   setDefaultServerUrl: (url) => ipcRenderer.invoke("set-default-server-url", url),

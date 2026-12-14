@@ -2481,9 +2481,14 @@ export function check(
     }
     return undefined
   }
-  // Browser tools (see ../hands/access): the tool sets metadata.risk for a site's first use in a session and
-  // for a click on a control that reads as a final step; the pattern is the page's origin.
-  if (request.permission === "browser" || request.permission === "browser_act") {
+  // Browser and desktop control tools: metadata.risk carries a first-use or action warning;
+  // asking on it keeps the destructive-action guard active even in auto mode.
+  if (
+    request.permission === "browser" ||
+    request.permission === "browser_act" ||
+    request.permission === "desktop" ||
+    request.permission === "desktop_act"
+  ) {
     const risk = metadata.risk
     return typeof risk === "string" && risk ? { pattern: request.patterns[0] ?? "*", reason: risk } : undefined
   }

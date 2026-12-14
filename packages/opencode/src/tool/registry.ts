@@ -26,6 +26,7 @@ import { BrowserScreenshotTool } from "./browser/screenshot"
 import { BrowserClickTool } from "./browser/click"
 import { BrowserTypeTool } from "./browser/type"
 import { BrowserKeyTool } from "./browser/key"
+import { DesktopActionTool, desktopControlEnabled, DesktopRecordTool, DesktopSnapshotTool } from "./desktop"
 import { testBrowserOn } from "@/hands/local/detect"
 import { registerMode } from "@/hands/local/mode"
 import * as Tool from "./tool"
@@ -133,6 +134,11 @@ export const layer = Layer.effect(
       click: yield* BrowserClickTool,
       type: yield* BrowserTypeTool,
       key: yield* BrowserKeyTool,
+    }
+    const desktop = {
+      snapshot: yield* DesktopSnapshotTool,
+      action: yield* DesktopActionTool,
+      record: yield* DesktopRecordTool,
     }
     const agent = yield* Agent.Service
 
@@ -263,6 +269,16 @@ export const layer = Layer.effect(
             ])
           : []
 
+        // Hybrid OS desktop control: strictly opt-in (desktop.enabled or PRAEX_DESKTOP_CONTROL=1) so standard
+        // coding sessions never pay extra Turn-0 tool schema tokens.
+        const desktopTools = desktopControlEnabled(cfg)
+          ? yield* Effect.all([
+              Tool.init(desktop.snapshot),
+              Tool.init(desktop.action),
+              Tool.init(desktop.record),
+            ])
+          : []
+
         return {
           custom,
           builtin: [
@@ -287,6 +303,7 @@ export const layer = Layer.effect(
             ...(flags.experimentalLspTool || cfg.lsp ? [tool.lsp] : []),
             ...(flags.experimentalPlanMode && flags.client === "cli" ? [tool.plan] : []),
             ...hands,
+            ...desktopTools,
           ],
           task: tool.task,
           read: tool.read,
@@ -323,6 +340,12 @@ export const layer = Layer.effect(
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === QuestionTool.id && headless) return false
         if (tool.id === MemoryTool.id && input.agent.mode === "subagent") return false
+        if (
+          (tool.id === DesktopSnapshotTool.id || tool.id === DesktopActionTool.id || tool.id === DesktopRecordTool.id) &&
+          (headless || input.agent.mode === "subagent")
+        ) {
+          return false
+        }
 
         if (tool.id === WebSearchTool.id) {
           return webSearchEnabled(input.providerID, { exa: flags.enableExa, parallel: flags.enableParallel })

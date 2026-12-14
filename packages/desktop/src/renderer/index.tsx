@@ -29,6 +29,7 @@ import { availableStartupServer, readyWslConnections } from "./wsl/connections"
 import "./styles.css"
 import { Splash } from "@opencode-ai/ui/logo"
 import { useTheme } from "@opencode-ai/ui/theme/context"
+import { PilotHud } from "./pilot-hud"
 
 const root = document.getElementById("root")
 if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
@@ -285,6 +286,8 @@ const createPlatform = (): Platform => {
   }
 }
 
+const isPilotMode = new URLSearchParams(window.location.search).get("pilot") === "1"
+
 let menuTrigger = null as null | ((id: string) => void)
 window.api.onMenuCommand((id) => {
   menuTrigger?.(id)
@@ -292,7 +295,12 @@ window.api.onMenuCommand((id) => {
 window.api.onFocusComposer?.(() => {
   window.dispatchEvent(new CustomEvent("praex:focus-composer"))
 })
-listenForDeepLinks()
+if (!isPilotMode) {
+  window.api.pilot?.onNavigate((href) => {
+    handleNotificationClick(href)
+  })
+  listenForDeepLinks()
+}
 
 render(() => {
   const platform = createPlatform()
@@ -398,7 +406,9 @@ render(() => {
   return (
     <PlatformProvider value={platform}>
       <AppBaseProviders locale={locale.latest}>
-        <Show when={true}>{(_) => <App />}</Show>
+        <Show when={!isPilotMode} fallback={<PilotHud sidecar={() => initializationData(sidecar)} />}>
+          <Show when={true}>{(_) => <App />}</Show>
+        </Show>
       </AppBaseProviders>
     </PlatformProvider>
   )

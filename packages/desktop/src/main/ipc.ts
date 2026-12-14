@@ -16,16 +16,29 @@ import {
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import type { DesktopMenuAction } from "@opencode-ai/app/desktop-menu"
 
-import type { FatalRendererError, ServerReadyData, TitlebarTheme } from "../preload/types"
+import type {
+  FatalRendererError,
+  PilotSaveScheduleInput,
+  PilotSaveSkillInput,
+  ServerReadyData,
+  TitlebarTheme,
+} from "../preload/types"
 import { runDesktopMenuAction } from "./desktop-menu-actions"
 import { assertAttachmentBudget, createPickedFileAuthorizations } from "./attachment-picker"
 import { planOpenPath, safeExternalUrl } from "./external"
 import { createDialogGate, createFolderPickerStart } from "./folder-picker"
 import { guardIpc } from "./ipc-trust"
 import { write as writeLog } from "./logging"
+import {
+  normalizePilotContextCapture,
+  savePilotSchedule,
+  savePilotSkill,
+  type PilotClipboardImage,
+  type PilotScreenCapture,
+} from "./pilot-hud"
 import { getStore } from "./store"
 import type { RemoteHub } from "./remote-hub"
-import { getPinchZoomEnabled, setPinchZoomEnabled, setTitlebar, updateTitlebar } from "./windows"
+import { getPinchZoomEnabled, resizePilotWindow, setPinchZoomEnabled, setTitlebar, updateTitlebar } from "./windows"
 import type { UpdaterController } from "./updater-controller"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
 
@@ -56,6 +69,9 @@ type Deps = {
   exportDebugLogs: () => Promise<string>
   recordFatalRendererError: (error: FatalRendererError) => Promise<void> | void
   remote: RemoteHub
+  openPilot: () => void
+  hidePilot: () => void
+  expandPilotToMain: (payload?: { directory?: string; sessionID?: string }) => void
 }
 
 export function registerIpcHandlers(deps: Deps) {
@@ -350,9 +366,126 @@ export function registerIpcHandlers(deps: Deps) {
       relaunch: deps.relaunch,
     })
   })
+
+  // Praex Pilot floating HUD IPC (all sender-gated via guardIpc above).
+  ipc.handle("pilot-open", () => {
+    deps.openPilot()
+  })
+  ipc.handle("pilot-hide", () => {
+    deps.hidePilot()
+  })
+  ipc.handle("pilot-resize", (event: IpcMainInvokeEvent, height: number) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win) resizePilotWindow(win, height)
+  })
+  ipc.handle("pilot-get-cwd", () => app.getPath("home"))
+  ipc.handle(
+    "pilot-capture-context",
+    async (
+      event: IpcMainInvokeEvent,
+      opts?: { includeScreen?: boolean; includeWindows?: boolean; includeClipboard?: boolean },
+    ) => {
+      const includeScreen = opts?.includeScreen !== false
+      const includeWindows = opts?.includeWindows !== false
+      const includeClipboard = opts?.includeClipboard !== false
+
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const bounds = win?.getBounds()
+      const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()
+      const visible = win?.isVisible() ?? false
+
+      let screenCapture: PilotScreenCapture | null = null
+      let rawWindows: Array<{ id: string; name: string; thumbnailDataUrl: string }> = []
+
+      if (includeScreen || includeWindows) {
+        try {
+          if (includeScreen && visible) {
+            win?.hide()
+            await new Promise((resolve) => setTimeout(resolve, 180))
+          }
+          if (includeScreen) {
+            const screens = await desktopCapturer.getSources({
+              types: ["screen"],
+              thumbnailSize: {
+                width: Math.min(1920, Math.round(display.size.width * display.scaleFactor)),
+                height: Math.min(1080, Math.round(display.size.height * display.scaleFactor)),
+              },
+            })
+            const matched = screens.find((item) => item.display_id === String(display.id)) ?? screens[0]
+            if (matched && !matched.thumbnail.isEmpty()) {
+              const size = matched.thumbnail.getSize()
+              screenCapture = {
+                dataUrl: matched.thumbnail.toDataURL(),
+                width: size.width,
+                height: size.height,
+                displayName: matched.name || "Display",
+              }
+            }
+          }
+          if (includeWindows) {
+            const windows = await desktopCapturer.getSources({
+              types: ["window"],
+              thumbnailSize: { width: 480, height: 300 },
+            })
+            rawWindows = windows
+              .filter((item) => !item.thumbnail.isEmpty())
+              .map((item) => ({
+                id: item.id,
+                name: item.name,
+                thumbnailDataUrl: item.thumbnail.toDataURL(),
+              }))
+          }
+        } catch (error) {
+          writeLog("pilot", "context capture failed", { error: String(error) }, "warn")
+        } finally {
+          if (includeScreen && visible && win && !win.isDestroyed()) {
+            win.show()
+            win.focus()
+          }
+        }
+      }
+
+      let clipboardText: string | null = null
+      let clipboardImage: PilotClipboardImage | null = null
+      if (includeClipboard) {
+        try {
+          clipboardText = (await clipboard.readText()) || null
+        } catch {}
+        try {
+          const items = await clipboard.read()
+          for (const type of ["image/png", "image/jpeg"] as const) {
+            const item = items.find((entry) => entry.types.includes(type))
+            if (!item) continue
+            const blob = await item.getType(type)
+            const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
+            if (image.isEmpty()) continue
+            const size = image.getSize()
+            clipboardImage = { dataUrl: image.toDataURL(), width: size.width, height: size.height }
+            break
+          }
+        } catch {}
+      }
+
+      return normalizePilotContextCapture({
+        screen: screenCapture,
+        windows: rawWindows,
+        clipboardText,
+        clipboardImage,
+      })
+    },
+  )
+  ipc.handle("pilot-expand-to-main", (_event: IpcMainInvokeEvent, payload?: { directory?: string; sessionID?: string }) => {
+    deps.expandPilotToMain(payload)
+  })
+  ipc.handle("pilot-save-skill", (_event: IpcMainInvokeEvent, input: PilotSaveSkillInput) => savePilotSkill(input))
+  ipc.handle("pilot-save-schedule", (_event: IpcMainInvokeEvent, input: PilotSaveScheduleInput) =>
+    savePilotSchedule(input),
+  )
 }
 
 export const FOCUS_COMPOSER_CHANNEL = "praex:focus-composer"
+export const PILOT_SUMMON_CHANNEL = "praex:pilot-summon"
+export const PILOT_NAVIGATE_CHANNEL = "praex:pilot-navigate"
 
 export function sendMenuCommand(win: BrowserWindow, id: string) {
   win.webContents.send("menu-command", id)
@@ -365,4 +498,14 @@ export function sendDeepLinks(win: BrowserWindow, urls: string[]) {
 export function sendFocusComposer(win: BrowserWindow) {
   if (win.isDestroyed()) return
   win.webContents.send(FOCUS_COMPOSER_CHANNEL)
+}
+
+export function sendPilotSummon(win: BrowserWindow) {
+  if (win.isDestroyed()) return
+  win.webContents.send(PILOT_SUMMON_CHANNEL)
+}
+
+export function sendPilotNavigate(win: BrowserWindow, href: string) {
+  if (win.isDestroyed()) return
+  win.webContents.send(PILOT_NAVIGATE_CHANNEL, href)
 }

@@ -255,4 +255,15 @@ describe("createAppTray", () => {
     const updateItem = template.find((item) => item.label === "Check for Updates")
     expect(updateItem?.enabled).toBe(false)
   })
+
+  test("buildTrayMenuTemplate includes Open Pilot when onOpenPilot is provided", () => {
+    const actions = noopActions()
+    let pilotClicks = 0
+    const template = buildTrayMenuTemplate({ ...actions, onOpenPilot: () => (pilotClicks += 1) })
+    const labels = template.map((item) => item.label ?? item.type)
+    expect(labels).toEqual(["Open Praex", "Open Pilot", "New Session", "Check for Updates", "separator", "Quit Praex"])
+    const pilotItem = template.find((item) => item.label === "Open Pilot")
+    pilotItem?.click?.(undefined as never, undefined as never, undefined as never)
+    expect(pilotClicks).toBe(1)
+  })
 })

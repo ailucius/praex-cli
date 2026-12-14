@@ -2,7 +2,7 @@ import windowState from "electron-window-state"
 import { resolveThemeVariant } from "@opencode-ai/ui/theme/resolve"
 import type { DesktopTheme } from "@opencode-ai/ui/theme/types"
 import praexThemeJson from "../../../ui/src/theme/themes/praex.json"
-import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol, shell } from "electron"
+import { app, BrowserWindow, dialog, net, nativeImage, nativeTheme, protocol, screen, shell } from "electron"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { Session, WebContents } from "electron"
@@ -10,6 +10,7 @@ import type { TitlebarTheme } from "../preload/types"
 import { trustWebContents } from "./ipc-trust"
 import { exportDebugLogs, write as writeLog } from "./logging"
 import { applyNavigationGuard } from "./navigation"
+import { clampPilotHeight, computePilotBounds, PILOT_DEFAULT_HEIGHT } from "./pilot-hud"
 import {
   applyResponseHeaders,
   CONTENT_TYPE_OPTIONS_HEADER,
@@ -198,6 +199,95 @@ export function createMainWindow() {
   win.once("ready-to-show", () => {
     win.show()
   })
+
+  return win
+}
+
+/**
+ * Repositions the floating Praex Pilot HUD onto the active display (where the cursor currently is),
+ * keeping it centered near the top fifth and safely clamped inside the work area.
+ */
+export function positionPilotWindow(win: BrowserWindow, height?: number) {
+  if (win.isDestroyed()) return
+  const cursor = screen.getCursorScreenPoint()
+  const display = screen.getDisplayNearestPoint(cursor) ?? screen.getPrimaryDisplay()
+  const currentHeight = height ?? win.getBounds().height
+  const bounds = computePilotBounds(display.workArea, currentHeight)
+  win.setBounds(bounds, false)
+}
+
+export function resizePilotWindow(win: BrowserWindow, requestedHeight: number) {
+  if (win.isDestroyed()) return
+  const current = win.getBounds()
+  const display = screen.getDisplayMatching(current) ?? screen.getPrimaryDisplay()
+  const nextHeight = clampPilotHeight(requestedHeight)
+  const maxHeight = Math.max(96, Math.min(nextHeight, display.workArea.height - 32))
+  const maxY = display.workArea.y + display.workArea.height - maxHeight - 16
+  const y = Math.max(display.workArea.y + 12, Math.min(current.y, maxY))
+  win.setBounds({ x: current.x, y, width: current.width, height: maxHeight }, false)
+}
+
+/**
+ * Creates the frameless, always-on-top Praex Pilot floating HUD window.
+ * Reuses the exact same renderer origin, preload bridge, CSP, navigation guard, and IPC sender gate as the main window.
+ */
+export function createPilotWindow() {
+  const cursor = screen.getCursorScreenPoint()
+  const display = screen.getDisplayNearestPoint(cursor) ?? screen.getPrimaryDisplay()
+  const bounds = computePilotBounds(display.workArea, PILOT_DEFAULT_HEIGHT)
+
+  const win = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: 360,
+    minHeight: 96,
+    show: false,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: true,
+    roundedCorners: true,
+    autoHideMenuBar: true,
+    title: "Praex Pilot",
+    icon: iconPath(),
+    backgroundColor: backgroundColor ?? defaultBackgroundColor(),
+    webPreferences: {
+      preload: join(root, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  try {
+    win.setAlwaysOnTop(true, "floating")
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  } catch {
+    // Some Linux compositors ignore workspace/level hints; normal alwaysOnTop still applies.
+  }
+
+  trustWebContents(win.webContents)
+  guardNavigation(win.webContents)
+  allowRendererPermissions(win)
+  wireWindowRecovery(win, "pilot")
+
+  if (!sessionsWithHeaders.has(win.webContents.session)) {
+    sessionsWithHeaders.add(win.webContents.session)
+    win.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+      const { responseHeaders = {} } = details
+      applyResponseHeaders(details.url, responseHeaders)
+      callback({ responseHeaders })
+    })
+  }
+
+  loadWindow(win, "index.html?pilot=1")
+  wireZoom(win)
 
   return win
 }
@@ -394,14 +484,22 @@ function allowRendererPermissions(win: BrowserWindow) {
   trustedContents.add(id)
   win.on("closed", () => trustedContents.delete(id))
   win.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const mediaTypes = (details as { mediaTypes?: unknown }).mediaTypes
+    const audioOnlyMedia =
+      permission === "media" &&
+      Array.isArray(mediaTypes) &&
+      mediaTypes.length > 0 &&
+      mediaTypes.every((type) => type === "audio")
     callback(
-      rendererPermissions.has(permission) &&
+      (rendererPermissions.has(permission) || audioOnlyMedia) &&
         isTrustedRendererUrl(details.requestingUrl) &&
         trustedContents.has(webContents.id),
     )
   })
   win.webContents.session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    if (!rendererPermissions.has(permission)) return false
+    const mediaType = (details as { mediaType?: unknown }).mediaType
+    const audioOnlyMedia = permission === "media" && mediaType === "audio"
+    if (!rendererPermissions.has(permission) && !audioOnlyMedia) return false
     if (webContents && !trustedContents.has(webContents.id)) return false
     return isTrustedRendererUrl(details.requestingUrl) || isTrustedRendererUrl(requestingOrigin)
   })

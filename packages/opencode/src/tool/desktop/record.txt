@@ -1,0 +1,3 @@
+Record a short screen video clip (1 to 15 seconds, default 5 seconds) to an MP4 file so the user can attach a quick bug reproduction or UI walkthrough clip to a PR, issue, or message.
+
+Requires user approval before recording starts. Uses ffmpeg (macOS avfoundation, Windows gdigrab, Linux x11grab) or wf-recorder on Wayland.

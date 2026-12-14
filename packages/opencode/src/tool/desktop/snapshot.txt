@@ -1,0 +1,5 @@
+Inspect the user's native OS desktop: reads the active application, open window list, and structured OS accessibility tree (macOS Accessibility, Windows UIAutomation, Linux window tools).
+
+Hybrid rule: prefer silent shell, file, git, MCP, and browser tools first so the user's cursor stays free. Use desktop_snapshot only when the task involves a native GUI app that has no CLI or browser path.
+
+Prefer the structured accessibility tree first (fast and text-native). Pass include_screenshot: true only when visual layout matters. Password fields are automatically redacted.

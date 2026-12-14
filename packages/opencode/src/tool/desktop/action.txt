@@ -1,0 +1,8 @@
+Perform a single explicit OS desktop interaction (click, double_click, right_click, type, key, scroll, focus_app, or open_app) on a native desktop application.
+
+Hybrid rule: ALWAYS prefer silent CLI, file, git, MCP, and browser tools first so the user's cursor and keyboard stay free. Only call desktop_action when a native GUI app has no silent alternative.
+
+Safety rules:
+- Always inspect with desktop_snapshot first and pass expected_window so Praex aborts safely if the user switched windows.
+- Never interact with password managers, OS authentication/privilege dialogs, CAPTCHAs, or Praex's own approval prompts.
+- Every call asks for user approval before touching mouse or keyboard.

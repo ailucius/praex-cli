@@ -40,6 +40,74 @@ export type RemoteControlAPI = {
   session: (info: RemoteControlSession) => Promise<void>
 }
 
+export type PilotScreenCapture = {
+  dataUrl: string
+  width: number
+  height: number
+  displayName: string
+}
+
+export type PilotWindowCapture = {
+  id: string
+  name: string
+  thumbnailDataUrl: string
+}
+
+export type PilotClipboardImage = {
+  dataUrl: string
+  width: number
+  height: number
+}
+
+export type PilotContextSnapshot = {
+  screen: PilotScreenCapture | null
+  windows: PilotWindowCapture[]
+  clipboardText: string | null
+  clipboardImage: PilotClipboardImage | null
+  capturedAt: number
+}
+
+export type PilotSaveSkillInput = {
+  name: string
+  description?: string
+  prompt: string
+  overwrite?: boolean
+}
+
+export type PilotSaveSkillResult =
+  | { ok: true; slug: string; path: string }
+  | { ok: false; exists?: boolean; slug?: string; path?: string; error: string }
+
+export type PilotSaveScheduleInput = {
+  prompt: string
+  at: string
+  directory: string
+  name?: string
+}
+
+export type PilotSaveScheduleResult = {
+  ok: boolean
+  message: string
+  command: string
+}
+
+export type PilotAPI = {
+  open: () => Promise<void>
+  hide: () => Promise<void>
+  resize: (height: number) => Promise<void>
+  getDefaultDirectory: () => Promise<string>
+  captureContext: (opts?: {
+    includeScreen?: boolean
+    includeWindows?: boolean
+    includeClipboard?: boolean
+  }) => Promise<PilotContextSnapshot>
+  expandToMain: (payload?: { directory?: string; sessionID?: string }) => Promise<void>
+  saveSkill: (input: PilotSaveSkillInput) => Promise<PilotSaveSkillResult>
+  saveSchedule: (input: PilotSaveScheduleInput) => Promise<PilotSaveScheduleResult>
+  onSummon: (cb: () => void) => () => void
+  onNavigate: (cb: (href: string) => void) => () => void
+}
+
 export type LinuxDisplayBackend = "wayland" | "auto"
 export type TitlebarTheme = {
   mode: "light" | "dark"
@@ -58,6 +126,7 @@ export type ElectronAPI = {
   wslServers: WslServersAPI
   updater: UpdaterAPI
   remoteControl: RemoteControlAPI
+  pilot: PilotAPI
   consumeInitialDeepLinks: () => Promise<string[]>
   getDefaultServerUrl: () => Promise<string | null>
   setDefaultServerUrl: (url: string | null) => Promise<void>

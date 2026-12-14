@@ -37,6 +37,7 @@ export type TrayGateInput = {
 
 export type TrayActions = {
   onOpen: () => void
+  onOpenPilot?: () => void
   onNewSession: () => void
   onCheckForUpdates: () => void
   onQuit: () => void
@@ -88,6 +89,7 @@ export function trayIconCandidates(input: { platform: string; iconDirs: readonly
 export function buildTrayMenuTemplate(actions: TrayActions): MenuItemConstructorOptions[] {
   return [
     { label: "Open Praex", click: () => actions.onOpen() },
+    ...(actions.onOpenPilot ? [{ label: "Open Pilot", click: () => actions.onOpenPilot?.() }] : []),
     { label: "New Session", click: () => actions.onNewSession() },
     {
       label: "Check for Updates",

@@ -152,6 +152,15 @@ export const Info = Schema.Struct({
   ).annotate({
     description: "Browser control through the Praex Chrome extension. Set enabled to true to add the browser tools.",
   }),
+  desktop: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.optional(Schema.Boolean).annotate({
+        description: "Enable opt-in OS desktop control tools (desktop_snapshot, desktop_action, desktop_record). Off by default.",
+      }),
+    }),
+  ).annotate({
+    description: "Hybrid OS desktop control for native apps (macOS, Windows, Linux). Off by default.",
+  }),
   instructions: Schema.optional(Schema.mutable(Schema.Array(Schema.String))).annotate({
     description: "Additional instruction files or patterns to include",
   }),

@@ -15,7 +15,14 @@ import contextMenu from "electron-context-menu"
 import type { ServerReadyData } from "../preload/types"
 import { checkAppExists, resolveAppPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
-import { registerIpcHandlers, sendDeepLinks, sendFocusComposer, sendMenuCommand } from "./ipc"
+import {
+  registerIpcHandlers,
+  sendDeepLinks,
+  sendFocusComposer,
+  sendMenuCommand,
+  sendPilotNavigate,
+  sendPilotSummon,
+} from "./ipc"
 import { forwardInitializationFailure, optionalStartupStep } from "./initialization"
 import { exportDebugLogs, initCrashReporter, initLogging, startNetLog, write as writeLog } from "./logging"
 import { parseMarkdown } from "./markdown"
@@ -32,9 +39,12 @@ import {
 import { setupAutoUpdater, showUpdaterDialog } from "./updater"
 import { createAppTray, type AppTrayHandle } from "./tray"
 import { createQuickLauncher, type QuickLauncherHandle } from "./quick-launcher"
+import { encodePilotSessionHref, shouldUsePilotForQuickLauncher } from "./pilot-hud"
 import {
   createMainWindow,
+  createPilotWindow,
   guardNavigation,
+  positionPilotWindow,
   registerRendererProtocol,
   setRelaunchHandler,
   setBackgroundColor,
@@ -59,6 +69,8 @@ const jsCallStackFeature = "DocumentPolicyIncludeJSCallStacksInCrashReports"
 
 let logger: ReturnType<typeof initLogging>
 let mainWindow: BrowserWindow | null = null
+let pilotWindow: BrowserWindow | null = null
+let isQuitting = false
 let appTray: AppTrayHandle | null = null
 let quickLauncher: QuickLauncherHandle | null = null
 let server: SidecarListener | null = null
@@ -94,6 +106,13 @@ function destroyQuickLauncher() {
   const current = quickLauncher
   quickLauncher = null
   current.destroy()
+}
+
+function destroyPilotWindow() {
+  if (!pilotWindow) return
+  const current = pilotWindow
+  pilotWindow = null
+  if (!current.isDestroyed()) current.destroy()
 }
 
 async function killSidecar() {
@@ -183,7 +202,9 @@ const main = Effect.gen(function* () {
     },
   )
   const stopSidecars = async () => {
+    isQuitting = true
     destroyQuickLauncher()
+    destroyPilotWindow()
     destroyTray()
     await killSidecar()
     wslServers.stopAll()
@@ -224,13 +245,58 @@ const main = Effect.gen(function* () {
   const getExistingMainWindow = () =>
     mainWindow && !mainWindow.isDestroyed()
       ? mainWindow
-      : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null
+      : BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win !== pilotWindow) ?? null
+
+  const getExistingPilotWindow = () => (pilotWindow && !pilotWindow.isDestroyed() ? pilotWindow : null)
+
+  const createTrackedPilotWindow = () => {
+    const win = createPilotWindow()
+    pilotWindow = win
+    win.on("close", (event) => {
+      if (isQuitting) return
+      event.preventDefault()
+      win.hide()
+    })
+    win.on("closed", () => {
+      if (pilotWindow === win) pilotWindow = null
+    })
+    return win
+  }
+
+  const showPilotWindow = () => {
+    const existing = getExistingPilotWindow()
+    const win = existing ?? createTrackedPilotWindow()
+    positionPilotWindow(win)
+    if (win.isMinimized()) win.restore()
+    win.show()
+    if (process.platform === "darwin") app.focus({ steal: true })
+    win.focus()
+    whenWindowLoaded(win, (ready) => sendPilotSummon(ready))
+    return win
+  }
+
+  const hidePilotWindow = () => {
+    const existing = getExistingPilotWindow()
+    if (!existing || existing.isDestroyed()) return
+    existing.hide()
+    if (process.platform === "darwin") {
+      const mainVisible = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()
+      if (!mainVisible) app.hide()
+    }
+  }
 
   const createTrackedMainWindow = () => {
     const win = createMainWindow()
     mainWindow = win
     win.on("closed", () => {
       if (mainWindow === win) mainWindow = null
+      if (process.platform !== "darwin" && !appTray?.active) {
+        const otherVisible = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w !== pilotWindow)
+        if (!otherVisible && pilotWindow && !pilotWindow.isDestroyed() && !pilotWindow.isVisible()) {
+          isQuitting = true
+          destroyPilotWindow()
+        }
+      }
     })
     return win
   }
@@ -298,7 +364,9 @@ const main = Effect.gen(function* () {
   })
 
   app.on("before-quit", () => {
+    isQuitting = true
     destroyQuickLauncher()
+    destroyPilotWindow()
     destroyTray()
   })
 
@@ -308,7 +376,9 @@ const main = Effect.gen(function* () {
   )
 
   app.on("will-quit", () => {
+    isQuitting = true
     destroyQuickLauncher()
+    destroyPilotWindow()
     destroyTray()
     void stopSidecars()
   })
@@ -381,6 +451,19 @@ const main = Effect.gen(function* () {
     exportDebugLogs: () => exportDebugLogs(),
     recordFatalRendererError: (error) => writeLog("renderer", "fatal renderer error", { ...error }, "error"),
     remote,
+    openPilot: () => {
+      showPilotWindow()
+    },
+    hidePilot: () => {
+      hidePilotWindow()
+    },
+    expandPilotToMain: (payload) => {
+      const existingPilot = getExistingPilotWindow()
+      if (existingPilot && !existingPilot.isDestroyed()) existingPilot.hide()
+      const { win } = focusMainWindow()
+      const href = encodePilotSessionHref(payload?.directory, payload?.sessionID)
+      if (href) whenWindowLoaded(win, (ready) => sendPilotNavigate(ready, href))
+    },
   })
   registerWslIpcHandlers(wslServers)
   // Not awaited and never fatal: a failed check ends in the updater's own error state.
@@ -505,6 +588,9 @@ const main = Effect.gen(function* () {
       onOpen: () => {
         focusMainWindow()
       },
+      onOpenPilot: () => {
+        showPilotWindow()
+      },
       onNewSession: () => {
         const { win, created } = focusMainWindow()
         if (created) {
@@ -521,20 +607,36 @@ const main = Effect.gen(function* () {
       },
     })
 
+    const pilotQuickLauncher = shouldUsePilotForQuickLauncher(process.env)
     quickLauncher = createQuickLauncher({
       isPackaged: app.isPackaged,
       testOnboarding: TEST_ONBOARDING,
       env: process.env,
       platform: process.platform,
-      hideOnToggle: Boolean(appTray?.active),
+      hideOnToggle: pilotQuickLauncher ? true : Boolean(appTray?.active),
       globalShortcut,
       app: {
-        hide: () => app.hide(),
+        hide: () => {
+          if (pilotQuickLauncher) {
+            hidePilotWindow()
+            return
+          }
+          app.hide()
+        },
         focus: (opts) => app.focus(opts),
       },
-      getWindow: () => getExistingMainWindow(),
-      createWindow: () => createTrackedMainWindow(),
+      getWindow: () => {
+        if (!pilotQuickLauncher) return getExistingMainWindow()
+        const win = getExistingPilotWindow()
+        if (win && !win.isVisible()) positionPilotWindow(win)
+        return win
+      },
+      createWindow: () => (pilotQuickLauncher ? createTrackedPilotWindow() : createTrackedMainWindow()),
       onFocusComposer: (win) => {
+        if (pilotQuickLauncher) {
+          sendPilotSummon(win)
+          return
+        }
         sendFocusComposer(win)
       },
     })
