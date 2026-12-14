@@ -44,6 +44,8 @@ npm and Homebrew installs leave updates to npm and Homebrew (`npm i -g @praex/cl
 
 Prebuilt binaries for Linux x64, macOS (Apple Silicon and Intel) and Windows x64, with SHA256 checksums, are also on the [Releases](https://github.com/ailucius/praex-cli/releases) page.
 
+Agent skill (`skills.sh`): `npx skills add ailucius/praex-cli`
+
 ## Use your own key
 
 Set the provider's usual environment variable and start Praex:
