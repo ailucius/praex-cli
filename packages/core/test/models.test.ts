@@ -1,5 +1,5 @@
 import { describe, expect, beforeAll, beforeEach, afterAll } from "bun:test"
-import { Effect, Layer, Ref } from "effect"
+import { Effect, Layer, Ref, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -7,7 +7,7 @@ import { Global } from "@opencode-ai/core/global"
 import { ModelsDev } from "@opencode-ai/core/models-dev"
 import { EventV2 } from "@opencode-ai/core/event"
 import { it } from "./lib/effect"
-import { readFile, rm, writeFile, utimes, mkdir } from "fs/promises"
+import { readFile, rm, stat, writeFile, utimes, mkdir } from "fs/promises"
 import path from "path"
 
 // test/preload.ts pins OPENCODE_MODELS_PATH to a fixture so other tests can
@@ -27,6 +27,7 @@ afterAll(() => {
 })
 
 const cacheFile = path.join(Global.Path.cache, "models.json")
+const etagFile = `${cacheFile}.etag`
 
 const fixture: Record<string, ModelsDev.Provider> = {
   acme: {
@@ -71,7 +72,9 @@ const fixture2: Record<string, ModelsDev.Provider> = {
 interface MockState {
   body: string
   status: number
-  calls: Array<{ url: string; userAgent: string | null }>
+  // The catalogue's current ETag on the server. A request that names it gets 304 and no body, as praex.ai answers.
+  etag?: string
+  calls: Array<{ url: string; userAgent: string | null; ifNoneMatch: string | null }>
 }
 
 const makeMockClient = (state: Ref.Ref<MockState>) =>
@@ -79,10 +82,20 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
     Effect.gen(function* () {
       yield* Ref.update(state, (s) => ({
         ...s,
-        calls: [...s.calls, { url: request.url, userAgent: request.headers["user-agent"] ?? null }],
+        calls: [
+          ...s.calls,
+          {
+            url: request.url,
+            userAgent: request.headers["user-agent"] ?? null,
+            ifNoneMatch: request.headers["if-none-match"] ?? null,
+          },
+        ],
       }))
       const s = yield* Ref.get(state)
-      return HttpClientResponse.fromWeb(request, new Response(s.body, { status: s.status }))
+      const headers: Record<string, string> = s.etag ? { etag: s.etag } : {}
+      if (s.etag && request.headers["if-none-match"] === s.etag)
+        return HttpClientResponse.fromWeb(request, new Response(null, { status: 304, headers }))
+      return HttpClientResponse.fromWeb(request, new Response(s.body, { status: s.status, headers }))
     }),
   )
 
@@ -108,15 +121,25 @@ const writeCacheText = (text: string, mtimeMs?: number) =>
 
 const writeCache = (data: object, mtimeMs?: number) => writeCacheText(JSON.stringify(data), mtimeMs)
 
+const writeEtag = (tag: string) =>
+  Effect.promise(async () => {
+    await mkdir(Global.Path.cache, { recursive: true })
+    await writeFile(etagFile, tag)
+  })
+const readEtag = Effect.promise(() => readFile(etagFile, "utf8").catch(() => undefined))
+const readCacheText = Effect.promise(() => readFile(cacheFile, "utf8"))
+
 const provided = <A, E>(state: Ref.Ref<MockState>, eff: Effect.Effect<A, E, ModelsDev.Service>) =>
   eff.pipe(Effect.provide(buildLayer(state)))
 
 beforeEach(async () => {
   await rm(cacheFile, { force: true })
+  await rm(etagFile, { force: true })
 })
 
 afterAll(async () => {
   await rm(cacheFile, { force: true })
+  await rm(etagFile, { force: true })
 })
 
 const initialState: MockState = {
@@ -287,6 +310,139 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+})
+
+// The catalogue is about 700 KB on the wire and 6.8 MB unpacked, and every start used to download it again once the
+// cache was five minutes old. praex.ai answers 304 to a request that names the ETag it last sent.
+describe("ModelsDev catalogue revalidation", () => {
+  const stale = () => Date.now() - 10 * 60 * 1000
+  const refreshOnce = (state: Ref.Ref<MockState>, force = false) =>
+    provided(
+      state,
+      ModelsDev.Service.use((s) => s.refresh(force)),
+    )
+
+  // ModelsDev and the event service it publishes to, as one instance, so a test can listen.
+  const withEvents = (state: Ref.Ref<MockState>) =>
+    Layer.fresh(ModelsDev.layer).pipe(
+      Layer.provide(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+      Layer.provide(FSUtil.defaultLayer),
+      Layer.provideMerge(EventV2.defaultLayer),
+    )
+  const refreshEvents = (state: Ref.Ref<MockState>) =>
+    Effect.gen(function* () {
+      const seen = yield* Ref.make(0)
+      const events = yield* EventV2.Service
+      yield* events.subscribe(ModelsDev.Event.Refreshed).pipe(
+        Stream.runForEach(() => Ref.update(seen, (n) => n + 1)),
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      yield* ModelsDev.Service.use((s) => s.refresh(false))
+      yield* Effect.sleep("50 millis")
+      return yield* Ref.get(seen)
+    }).pipe(Effect.provide(withEvents(state)))
+
+  it.live("an unchanged catalogue is not downloaded again: the stored ETag is sent and the cache is kept", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      yield* refreshOnce(state)
+      const final = yield* Ref.get(state)
+      expect(final.calls.map((c) => c.ifNoneMatch)).toEqual(['"v1"'])
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture))
+    }),
+  )
+
+  it.live("an unchanged catalogue counts as refreshed, so the next start within five minutes asks nothing", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      yield* refreshOnce(state)
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture))
+      const mtime = (yield* Effect.promise(() => stat(cacheFile))).mtimeMs
+      expect(Date.now() - mtime).toBeLessThan(60 * 1000)
+    }),
+  )
+
+  it.live("an unchanged catalogue publishes no refresh event", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      expect(yield* refreshEvents(state)).toBe(0)
+    }),
+  )
+
+  it.live("a changed catalogue still publishes the refresh event", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v2"' })
+      expect(yield* refreshEvents(state)).toBe(1)
+    }),
+  )
+
+  it.live("a changed catalogue is downloaded and its ETag is stored for the next refresh", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v2"' })
+      yield* refreshOnce(state)
+      const final = yield* Ref.get(state)
+      expect(final.calls.map((c) => c.ifNoneMatch)).toEqual(['"v1"'])
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture2))
+      expect(yield* readEtag).toBe('"v2"')
+    }),
+  )
+
+  it.live("an answer without an ETag forgets the stored one", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2) })
+      yield* refreshOnce(state)
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture2))
+      expect(yield* readEtag).toBeUndefined()
+    }),
+  )
+
+  it.live("a forced refresh downloads in full even when the stored ETag still matches", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      yield* refreshOnce(state, true)
+      const final = yield* Ref.get(state)
+      expect(final.calls.map((c) => c.ifNoneMatch)).toEqual([null])
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture2))
+    }),
+  )
+
+  it.live("a stored value that is not an ETag is never sent as a header", () =>
+    Effect.gen(function* () {
+      yield* writeCache(fixture, stale())
+      yield* writeEtag('"v1"\r\nX-Injected: yes')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      yield* refreshOnce(state)
+      const final = yield* Ref.get(state)
+      expect(final.calls.map((c) => c.ifNoneMatch)).toEqual([null])
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture2))
+    }),
+  )
+
+  it.live("with the cache file gone, a stored ETag is not sent and the catalogue is downloaded", () =>
+    Effect.gen(function* () {
+      yield* writeEtag('"v1"')
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: '"v1"' })
+      yield* refreshOnce(state)
+      const final = yield* Ref.get(state)
+      expect(final.calls.map((c) => c.ifNoneMatch)).toEqual([null])
+      expect(yield* readCacheText).toBe(JSON.stringify(fixture2))
     }),
   )
 })

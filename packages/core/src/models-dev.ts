@@ -117,6 +117,14 @@ export const Event = {
 
 declare const OPENCODE_MODELS_DEV: Record<string, Provider> | undefined
 
+// An HTTP entity tag as a server sends it ("abc" or W/"abc"), or undefined for anything else. Checked before a
+// value read from the cache folder goes into a request header, and before a server's value is stored.
+const ENTITY_TAG = /^(?:W\/)?"[\x21\x23-\x7e]{0,200}"$/
+export const entityTag = (value: string | undefined) => {
+  const tag = value?.trim()
+  return tag && ENTITY_TAG.test(tag) ? tag : undefined
+}
+
 export interface Interface {
   readonly get: () => Effect.Effect<Record<string, Provider>>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
@@ -142,7 +150,8 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const events = yield* EventV2.Service
-    const http = HttpClient.filterStatusOk(
+    // 304 is the answer to a request that names the ETag of the catalogue already on disk.
+    const http = HttpClient.filterStatus(
       (yield* HttpClient.HttpClient).pipe(
         HttpClient.retryTransient({
           retryOn: "errors-and-responses",
@@ -150,6 +159,7 @@ export const layer = Layer.effect(
           schedule: Schedule.exponential(200).pipe(Schedule.jittered),
         }),
       ),
+      (status) => (status >= 200 && status < 300) || status === 304,
     )
 
     // Praex serves the public model catalogue from its own site (praex.ai/models/api.json, a cached
@@ -160,6 +170,9 @@ export const layer = Layer.effect(
       Global.Path.cache,
       source === MODELS_URL ? "models.json" : `models-${Hash.fast(source)}.json`,
     )
+    // The ETag the server sent with the catalogue in filepath. The catalogue is about 700 KB on the wire and
+    // 6.8 MB unpacked; with the tag a refresh of an unchanged catalogue costs one small request and no rewrite.
+    const etagPath = `${filepath}.etag`
     const ttl = Duration.minutes(5)
     const lockKey = `models-dev:${filepath}`
 
@@ -170,11 +183,18 @@ export const layer = Layer.effect(
       return Date.now() - mtime < Duration.toMillis(ttl)
     })
 
-    const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* () {
+    // The catalogue, or undefined when the server says the one named by etag is still current.
+    const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
       return yield* HttpClientRequest.get(`${source}/api.json`).pipe(
         HttpClientRequest.setHeader("User-Agent", USER_AGENT),
+        (request) => (etag ? HttpClientRequest.setHeader(request, "If-None-Match", etag) : request),
         http.execute,
-        Effect.flatMap((res) => res.text),
+        Effect.flatMap((res) => {
+          if (res.status !== 304)
+            return res.text.pipe(Effect.map((text) => ({ text, etag: entityTag(res.headers["etag"]) })))
+          if (etag) return Effect.succeed(undefined)
+          return Effect.fail(new Error("The model catalogue answered 304 to a request that named no ETag"))
+        }),
         Effect.timeout("10 seconds"),
       )
     })
@@ -197,8 +217,10 @@ export const layer = Layer.effect(
       typeof OPENCODE_MODELS_DEV === "undefined" ? undefined : OPENCODE_MODELS_DEV,
     )
 
-    const fetchAndWrite = Effect.fn("ModelsDev.fetchAndWrite")(function* () {
-      const text = yield* fetchApi()
+    // The tag is dropped before the catalogue changes and written after it, so a stop in between leaves no tag (one
+    // full download next time), never a tag for a catalogue that is not on disk.
+    const store = Effect.fnUntraced(function* (text: string, etag: string | undefined) {
+      yield* fs.remove(etagPath, { force: true }).pipe(Effect.ignore)
       const tempfile = `${filepath}.${process.pid}.${Date.now()}.tmp`
       yield* fs.writeWithDirs(tempfile, text).pipe(
         Effect.andThen(fs.rename(tempfile, filepath)),
@@ -209,7 +231,31 @@ export const layer = Layer.effect(
           }),
         ),
       )
-      return text
+      if (etag) yield* fs.writeWithDirs(etagPath, etag).pipe(Effect.ignore)
+    })
+
+    const fetchAndWrite = Effect.fn("ModelsDev.fetchAndWrite")(function* () {
+      const answer = yield* fetchApi()
+      if (!answer) return yield* Effect.fail(new Error("The model catalogue answered without a body"))
+      yield* store(answer.text, answer.etag)
+      return answer.text
+    })
+
+    // Asks only whether the catalogue on disk is still current. False: it is, and the file now counts as fresh.
+    // True: a new catalogue was downloaded and written. The stored tag describes the stored file, so it is sent
+    // only while that file is there.
+    const revalidate = Effect.fn("ModelsDev.revalidate")(function* () {
+      const known = (yield* fs.existsSafe(filepath))
+        ? entityTag(yield* fs.readFileStringSafe(etagPath).pipe(Effect.catch(() => Effect.succeed(undefined))))
+        : undefined
+      const answer = yield* fetchApi(known)
+      if (answer) {
+        yield* store(answer.text, answer.etag)
+        return true
+      }
+      const now = new Date()
+      yield* fs.utimes(filepath, now, now)
+      return false
     })
 
     const populate = Effect.gen(function* () {
@@ -240,7 +286,9 @@ export const layer = Layer.effect(
           // Re-check under the lock: another process may have refreshed between
           // our outer check and lock acquisition.
           if (!force && (yield* fresh())) return
-          yield* fetchAndWrite()
+          // A forced refresh always downloads in full; an ordinary one first asks whether anything changed.
+          const changed = force ? yield* fetchAndWrite().pipe(Effect.as(true)) : yield* revalidate()
+          if (!changed) return
           yield* invalidate
           yield* events.publish(Event.Refreshed, {})
         }),
