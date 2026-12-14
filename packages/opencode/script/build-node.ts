@@ -17,7 +17,9 @@ await Bun.build({
   entrypoints: ["./src/node.ts"],
   outdir: "./dist/node",
   format: "esm",
-  minify: true,
+  // Leave minification to electron-vite's main.build.minify (Bun pre-minification folds string
+  // literals containing `import ... from 'undici';`, which trips electron-vite's vite:esm-shim regex).
+  minify: false,
   sourcemap: process.env.PRAEX_SOURCEMAPS === "1" ? "linked" : "none",
   external: ["jsonc-parser", "@lydell/node-pty"],
   define: {
