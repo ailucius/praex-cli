@@ -128,15 +128,8 @@ export function nudgeReason(
 // The loop passes it as ctx.headless only for a top-level session (a subagent's question goes to its parent).
 export const isHeadless = () => process.env.PRAEX_HEADLESS === "1"
 
-// 12-14: opt-in pre-exit verification pass for multi-step headless engineering runs (default off).
+// 12-14: opt-in pre-exit verification pass for multi-step headless engineering runs (default off until A/B proven).
 export const isVerifyBeforeFinishEnabled = () => process.env.PRAEX_VERIFY_BEFORE_FINISH === "1"
-
-export const VERIFY_BEFORE_FINISH_PROMPT = [
-  "Before finalizing, run one brief end-to-end verification pass against the original request:",
-  "1. Re-read every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case in the prompt.",
-  "2. Run a concrete check or test confirming your final outputs on disk satisfy every constraint (including clean read-back, no unfinished stubs/placeholders/axioms, and no leftover temporary files).",
-  "3. If everything passes, give your concise final summary. If anything fails, is missing, or is borderline, do not stop to report failure: fix the root cause with your tools and re-verify until every check passes.",
-].join("\n")
 
 // 12-15: catch degenerate periodic repetition loops inside reasoning streams (e.g. `= **IV = **IV...`
 // running 65,536 tokens / ~19 min to finish="length") so the processor can abort after ~250 tokens,
@@ -162,7 +155,9 @@ export function detectReasoningRepetition(text: string): boolean {
 
 export function shouldVerifyBeforeFinish(input: {
   enabled: boolean
-  alreadyRan: boolean
+  alreadyRan?: boolean
+  roundsRun?: number
+  maxRounds?: number
   headless: boolean
   parentID?: unknown
   agent: string
@@ -173,7 +168,12 @@ export function shouldVerifyBeforeFinish(input: {
   editedFiles: boolean
   toolCallCount: number
 }): boolean {
-  if (!input.enabled || input.alreadyRan) return false
+  if (!input.enabled) return false
+  if (input.roundsRun !== undefined) {
+    if (input.roundsRun >= (input.maxRounds ?? 2)) return false
+  } else if (input.alreadyRan) {
+    return false
+  }
   if (!input.headless || input.parentID) return false
   if (input.agent === "plan") return false
   if (input.atStepLimit || input.orphan || input.hasError || input.isSummary) return false

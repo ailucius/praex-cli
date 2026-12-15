@@ -14,6 +14,7 @@ import PROMPT_COMPACTION from "./prompt/compaction.txt"
 import PROMPT_EXPLORE from "./prompt/explore.txt"
 import PROMPT_SUMMARY from "./prompt/summary.txt"
 import PROMPT_TITLE from "./prompt/title.txt"
+import PROMPT_VERIFY from "./prompt/verify.txt"
 import PROMPT_CHAT from "./prompt/chat.txt"
 import PROMPT_COWORK from "./prompt/cowork.txt"
 import { Permission } from "@/permission"
@@ -348,6 +349,47 @@ export const layer = Layer.effect(
               user,
             ),
             prompt: PROMPT_SUMMARY,
+          },
+          verify: {
+            name: "verify",
+            description:
+              "Independent read-only verification auditor that checks deliverables on disk against the original request.",
+            mode: "subagent",
+            native: true,
+            hidden: true,
+            steps: 25,
+            options: {},
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                "*": "deny",
+                grep: "allow",
+                glob: "allow",
+                list: "allow",
+                bash: "allow",
+                read: {
+                  "*": "allow",
+                  "*.env": "ask",
+                  "*.env.*": "ask",
+                  "*.envrc": "ask",
+                  "*.ENV": "ask",
+                  "*.ENV.*": "ask",
+                  "*.env.example": "allow",
+                },
+                external_directory: readonlyExternalDirectory,
+              }),
+              user,
+              Permission.fromConfig({
+                edit: "deny",
+                memory: "deny",
+                task: "deny",
+                todowrite: "deny",
+                question: "deny",
+                plan_enter: "deny",
+                plan_exit: "deny",
+              }),
+            ),
+            prompt: PROMPT_VERIFY,
           },
         }
 

@@ -342,6 +342,47 @@ it.instance("compaction agent denies all permissions", () =>
   }),
 )
 
+it.instance("verify agent is hidden, step-bounded, and strictly read-only for workspace files", () =>
+  Effect.gen(function* () {
+    const verify = yield* load((svc) => svc.get("verify"))
+    expect(verify).toBeDefined()
+    expect(verify?.hidden).toBe(true)
+    expect(verify?.mode).toBe("subagent")
+    expect(verify?.native).toBe(true)
+    expect(verify?.steps).toBe(25)
+    expect(evalPerm(verify, "read")).toBe("allow")
+    expect(evalPerm(verify, "grep")).toBe("allow")
+    expect(evalPerm(verify, "glob")).toBe("allow")
+    expect(evalPerm(verify, "list")).toBe("allow")
+    expect(evalPerm(verify, "bash")).toBe("allow")
+    expect(evalPerm(verify, "edit")).toBe("deny")
+    expect(evalPerm(verify, "memory")).toBe("deny")
+    expect(evalPerm(verify, "task")).toBe("deny")
+    expect(evalPerm(verify, "todowrite")).toBe("deny")
+    expect(evalPerm(verify, "question")).toBe("deny")
+  }),
+)
+
+it.instance(
+  "verify agent keeps edit, memory, and task denied even when user config sets wildcard allow",
+  () =>
+    Effect.gen(function* () {
+      const verify = yield* load((svc) => svc.get("verify"))
+      expect(verify).toBeDefined()
+      expect(evalPerm(verify, "edit")).toBe("deny")
+      expect(evalPerm(verify, "memory")).toBe("deny")
+      expect(evalPerm(verify, "task")).toBe("deny")
+      expect(evalPerm(verify, "todowrite")).toBe("deny")
+    }),
+  {
+    config: {
+      permission: {
+        "*": "allow",
+      },
+    },
+  },
+)
+
 it.instance(
   "custom agent from config creates new agent",
   () =>

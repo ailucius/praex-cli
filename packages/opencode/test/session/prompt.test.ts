@@ -3841,7 +3841,9 @@ it.instance(
       const step3Messages = (calls[2].messages as unknown[]).map((m) => JSON.stringify(m))
 
       // Step 2 wraps the steering message in <system-reminder>.
-      expect(step2Messages.some((m) => m.includes("<system-reminder>") && m.includes("also check steer.txt"))).toBe(true)
+      expect(step2Messages.some((m) => m.includes("<system-reminder>") && m.includes("also check steer.txt"))).toBe(
+        true,
+      )
       // Step 3 must preserve Step 2's prefix byte-for-byte (never unwrap <system-reminder> on step N+1).
       expect(step3Messages.slice(0, step2Messages.length)).toEqual(step2Messages)
 
@@ -3956,6 +3958,118 @@ it.instance(
 
       const all = yield* sessions.messages({ sessionID: chat.id })
       expect(all.some((m) => m.info.role === "assistant" && m.info.summary === true)).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-15: fresh-context blind verification spawns a read-only verify child session and exits cleanly on VERDICT: PASS",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Blind verify pass",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with the exact line ok" }],
+      })
+      // 1: solver writes file, 2: solver claims done, 3: fresh verify child returns PASS
+      yield* llm.tool("write", { filePath: "answer.txt", content: "ok\n" })
+      yield* llm.text("SECRET_SOLVER_SUMMARY_SHOULD_NOT_REACH_VERIFIER")
+      yield* llm.text("Checked answer.txt on disk.\n\nVERDICT: PASS")
+
+      process.env.PRAEX_HEADLESS = "1"
+      process.env.PRAEX_VERIFY_BEFORE_FINISH = "1"
+      const result = yield* prompt.loop({ sessionID: session.id }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            delete process.env.PRAEX_HEADLESS
+            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
+          }),
+        ),
+      )
+
+      // No extra solver turn when verify passes on round 1.
+      expect(yield* llm.calls).toBe(3)
+      const hits = yield* llm.hits
+      const verifyBody = hits[2]!.body as Record<string, any>
+      const verifySerialized = JSON.stringify(verifyBody.messages ?? [])
+      expect(verifySerialized).toContain("Create answer.txt with the exact line ok")
+      expect(verifySerialized).toContain("answer.txt")
+      expect(verifySerialized).not.toContain("SECRET_SOLVER_SUMMARY_SHOULD_NOT_REACH_VERIFIER")
+      const verifyToolNames = (verifyBody.tools ?? []).map((t: any) => t.function?.name ?? t.name)
+      expect(verifyToolNames).toContain("read")
+      expect(verifyToolNames).toContain("bash")
+      expect(verifyToolNames).not.toContain("edit")
+      expect(verifyToolNames).not.toContain("write")
+      expect(verifyToolNames).not.toContain("apply_patch")
+      expect(verifyToolNames).not.toContain("task")
+      expect(verifyToolNames).not.toContain("memory")
+      expect(
+        result.parts.some(
+          (part) => part.type === "text" && part.text === "SECRET_SOLVER_SUMMARY_SHOULD_NOT_REACH_VERIFIER",
+        ),
+      ).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-15: fresh-context blind verification feeds VERDICT: FAIL findings back to solver and re-verifies on round 2",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Blind verify fail then pass",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with exact content fixed" }],
+      })
+      // 1: solver initial write, 2: solver claims done, 3: verify round 1 FAIL,
+      // 4: solver fixes file, 5: solver final reply, 6: verify round 2 PASS
+      yield* llm.tool("write", { filePath: "answer.txt", content: "broken\n" })
+      yield* llm.text("First attempt done.")
+      yield* llm.text("1. answer.txt contains 'broken', expected 'fixed'.\n\nVERDICT: FAIL")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "fixed\n" })
+      yield* llm.text("Fixed answer.txt to contain fixed.")
+      yield* llm.text("Confirmed answer.txt now contains fixed.\n\nVERDICT: PASS")
+
+      process.env.PRAEX_HEADLESS = "1"
+      process.env.PRAEX_VERIFY_BEFORE_FINISH = "1"
+      const result = yield* prompt.loop({ sessionID: session.id }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            delete process.env.PRAEX_HEADLESS
+            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
+          }),
+        ),
+      )
+
+      expect(yield* llm.calls).toBe(6)
+      const hits = yield* llm.hits
+      // Solver turn 4 must see the concrete findings from verify round 1.
+      const solverFixBody = JSON.stringify((hits[3]!.body as Record<string, any>).messages ?? [])
+      expect(solverFixBody).toContain("answer.txt contains 'broken', expected 'fixed'")
+      expect(solverFixBody).toContain("round 1/2")
+      // Round 2 verify must still be blind to solver text.
+      const verify2Body = JSON.stringify((hits[5]!.body as Record<string, any>).messages ?? [])
+      expect(verify2Body).toContain("round 2 of 2")
+      expect(verify2Body).not.toContain("Fixed answer.txt to contain fixed.")
+      expect(
+        result.parts.some((part) => part.type === "text" && part.text === "Fixed answer.txt to contain fixed."),
+      ).toBe(true)
     }),
   30_000,
 )

@@ -176,8 +176,11 @@ describe("shouldVerifyBeforeFinish", () => {
     toolCallCount: 6,
   }
 
-  test("fires at most once on multi-step headless engineering turns when explicitly enabled", () => {
+  test("fires on multi-step headless engineering turns up to maxRounds when explicitly enabled", () => {
     expect(shouldVerifyBeforeFinish(base)).toBe(true)
+    expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 0, maxRounds: 2 })).toBe(true)
+    expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 1, maxRounds: 2 })).toBe(true)
+    expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 2, maxRounds: 2 })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 5 })).toBe(true)
     expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 4 })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, enabled: false })).toBe(false)

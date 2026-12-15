@@ -24,12 +24,13 @@ import MAX_STEPS from "../session/prompt/max-steps.txt"
 import {
   MAX_NUDGES,
   NUDGE_TEXT,
-  VERIFY_BEFORE_FINISH_PROMPT,
   isHeadless,
   isVerifyBeforeFinishEnabled,
   nudgeReason,
   shouldVerifyBeforeFinish,
 } from "./nudge"
+import * as BlindVerify from "./blind-verify"
+import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
 import { DoneCheck } from "./done-check"
 import { Sandbox } from "@/tool/sandbox"
 import { ToolRegistry } from "@/tool/registry"
@@ -261,7 +262,10 @@ export const layer = Layer.effect(
             { role: "user", content: "Generate a title for this conversation:\n" },
             ...msgs,
             // 10-22: the request last, so a small model titles the message above instead of answering it
-            { role: "user", content: "Reply with the title only: a few words for what the message above asks. Do not answer it." },
+            {
+              role: "user",
+              content: "Reply with the title only: a few words for what the message above asks. Do not answer it.",
+            },
           ],
         })
         .pipe(
@@ -1207,7 +1211,7 @@ export const layer = Layer.effect(
         let emptySteps = 0
         let nudges = 0
         let doneCheckRetries = 0
-        let verifyAuditSent = false
+        let verifyRounds = 0
         // 12-08: the "question" nudge comes at most once per turn: each one has the model write its reply again.
         let questioned = false
         // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
@@ -1235,8 +1239,8 @@ export const layer = Layer.effect(
           if (!lastUser) throw new Error("No user message found in stream. This should never happen.")
           // the person's own message for this turn (nudges are synthetic user messages)
           const realUserID =
-            msgs.findLast((m) => m.info.role === "user" && m.parts.some((p) => !(p.type === "text" && p.synthetic)))?.info.id ??
-            lastUser.id
+            msgs.findLast((m) => m.info.role === "user" && m.parts.some((p) => !(p.type === "text" && p.synthetic)))
+              ?.info.id ?? lastUser.id
 
           // 4 Dec: the session is read again at every step. It was read once, before the first step, so rules that
           // changed while the turn ran (shift+tab switches the mode and the TUI sends the new rules at once) only
@@ -1443,7 +1447,8 @@ export const layer = Layer.effect(
             if (
               shouldVerifyBeforeFinish({
                 enabled: isVerifyBeforeFinishEnabled(),
-                alreadyRan: verifyAuditSent,
+                roundsRun: verifyRounds,
+                maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
                 headless: isHeadless(),
                 parentID: session.parentID,
                 agent: lastUser.agent,
@@ -1455,31 +1460,112 @@ export const layer = Layer.effect(
                 toolCallCount: turnToolCalls,
               })
             ) {
-              verifyAuditSent = true
-              yield* Effect.logInfo("running opt-in pre-exit verification pass", {
-                "session.id": sessionID,
-                turnToolCalls,
-              })
-              const verifyMsg: SessionV1.User = {
-                id: MessageID.ascending(),
-                sessionID,
-                role: "user",
-                time: { created: Date.now() },
-                agent: lastUser.agent,
-                model: lastUser.model,
-                ...(lastUser.format ? { format: lastUser.format } : {}),
-                ...(lastUser.system ? { system: lastUser.system } : {}),
+              verifyRounds++
+              const verifyAgent = yield* agents.get(BlindVerify.VERIFY_AGENT_NAME)
+              if (verifyAgent) {
+                const workdir = ctx.worktree && ctx.worktree !== "/" ? ctx.worktree : ctx.directory
+                const verifyPrompt = BlindVerify.buildBlindVerifyPrompt({
+                  originalRequest: BlindVerify.extractOriginalRequest(msgs, realUserID),
+                  workdir,
+                  touchedFiles: BlindVerify.collectTouchedFiles(msgs, realUserID),
+                  snapshot: BlindVerify.collectWorkspaceSnapshot(workdir),
+                  round: verifyRounds,
+                  maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                })
+                const childSession = yield* sessions
+                  .create({
+                    parentID: sessionID,
+                    title: `Verification round ${verifyRounds} (@${verifyAgent.name} subagent)`,
+                    agent: verifyAgent.name,
+                    permission: deriveSubagentSessionPermission({
+                      parentSessionPermission: session.permission ?? [],
+                      subagent: verifyAgent,
+                    }),
+                  })
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause as Cause.Cause<never>)
+                        : Effect.logWarning("failed to create blind verification session; exiting cleanly", {
+                            "session.id": sessionID,
+                            round: verifyRounds,
+                            error: Cause.squash(cause),
+                          }).pipe(Effect.as(undefined)),
+                    ),
+                  )
+                if (childSession) {
+                  yield* Effect.logInfo("running fresh-context blind verification pass", {
+                    "session.id": sessionID,
+                    "verify.session.id": childSession.id,
+                    round: verifyRounds,
+                    maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                    turnToolCalls,
+                  })
+                  const childResult = yield* prompt({
+                    messageID: MessageID.ascending(),
+                    sessionID: childSession.id,
+                    model: {
+                      providerID: lastUser.model.providerID,
+                      modelID: lastUser.model.modelID,
+                    },
+                    variant: lastUser.model.variant,
+                    agent: verifyAgent.name,
+                    parts: [{ type: "text", text: verifyPrompt }],
+                  }).pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.failCause(cause as Cause.Cause<never>)
+                        : Effect.logWarning("fresh-context blind verification failed; exiting cleanly", {
+                            "session.id": sessionID,
+                            "verify.session.id": childSession.id,
+                            round: verifyRounds,
+                            error: Cause.squash(cause),
+                          }).pipe(Effect.as(undefined)),
+                    ),
+                  )
+                  const childHasError = Boolean(childResult?.info.role === "assistant" && childResult.info.error)
+                  const lastChildText =
+                    !childHasError && childResult
+                      ? childResult.parts.findLast(
+                          (p): p is SessionV1.TextPart => p.type === "text" && p.text.trim().length > 0,
+                        )
+                      : undefined
+                  const parsed = BlindVerify.parseVerifyVerdict(lastChildText?.text ?? "")
+                  yield* Effect.logInfo("fresh-context blind verification verdict", {
+                    "session.id": sessionID,
+                    "verify.session.id": childSession.id,
+                    round: verifyRounds,
+                    verdict: parsed.verdict,
+                    childHasError,
+                  })
+                  if (parsed.verdict === "fail") {
+                    const verifyMsg: SessionV1.User = {
+                      id: MessageID.ascending(),
+                      sessionID,
+                      role: "user",
+                      time: { created: Date.now() },
+                      agent: lastUser.agent,
+                      model: lastUser.model,
+                      ...(lastUser.format ? { format: lastUser.format } : {}),
+                      ...(lastUser.system ? { system: lastUser.system } : {}),
+                    }
+                    yield* sessions.updateMessage(verifyMsg)
+                    yield* sessions.updatePart({
+                      id: PartID.ascending(),
+                      messageID: verifyMsg.id,
+                      sessionID,
+                      type: "text",
+                      text: BlindVerify.formatVerifyFeedback({
+                        findings: parsed.findings,
+                        round: verifyRounds,
+                        maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                      }),
+                      synthetic: true,
+                    } satisfies SessionV1.TextPart)
+                    continue
+                  }
+                }
               }
-              yield* sessions.updateMessage(verifyMsg)
-              yield* sessions.updatePart({
-                id: PartID.ascending(),
-                messageID: verifyMsg.id,
-                sessionID,
-                type: "text",
-                text: VERIFY_BEFORE_FINISH_PROMPT,
-                synthetic: true,
-              } satisfies SessionV1.TextPart)
-              continue
             }
             yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
             break
