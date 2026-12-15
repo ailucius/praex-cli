@@ -11,7 +11,8 @@ import { useSDK } from "./sdk"
 import { useSync } from "./sync"
 import { useServerSDK } from "./server-sdk"
 import { ScopedKey, type ServerScope } from "@/utils/server-scope"
-import { isChatDirectory, useChatDirectory, WORKSPACE_AGENTS } from "@/utils/chat-workspace"
+import { useChatDirectory } from "@/utils/chat-workspace"
+import { agentsForFolder } from "@/utils/session-folder"
 
 export type ModelKey = { providerID: string; modelID: string; variant?: string }
 
@@ -66,13 +67,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const id = createMemo(() => params.id || undefined)
     const chatDir = useChatDirectory()
-    // Threads in the private chat workspace use the one Chat agent; projects get the normal
+    // Old threads in the private chat workspace keep the one Chat agent; home and projects get the normal
     // visible agents (Chat is hidden there).
-    const list = createMemo(() => {
-      if (isChatDirectory(sdk().directory, chatDir()))
-        return WORKSPACE_AGENTS.flatMap((name) => sync().data.agent.filter((item) => item.name === name))
-      return sync().data.agent.filter((item) => item.mode !== "subagent" && !item.hidden)
-    })
+    const list = createMemo(() => agentsForFolder(sdk().directory, chatDir(), sync().data.agent))
     const connected = createMemo(() => new Set(providers.connected().map((item) => item.id)))
 
     const [saved, setSaved] = persisted(

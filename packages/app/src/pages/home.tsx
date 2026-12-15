@@ -14,7 +14,6 @@ import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
 import { MenuV2 } from "@opencode-ai/ui/v2/menu-v2"
 import { getProjectAvatarVariant, useLayout, type LocalProject } from "@/context/layout"
 import { Navigate, useNavigate } from "@solidjs/router"
-import { useChatDirectory } from "@/utils/chat-workspace"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Icon } from "@opencode-ai/ui/icon"
 import { usePlatform } from "@/context/platform"
@@ -1189,7 +1188,11 @@ function WorkspaceChoice(props: {
         <span class="text-15-medium text-text-strong">{props.title}</span>
         <span class="text-13-regular text-text-weak [text-wrap:pretty]">{props.description}</span>
       </span>
-      <Icon name="chevron-right" size="small" class="shrink-0 text-icon-base group-hover:text-icon-strong-base rtl:rotate-180" />
+      <Icon
+        name="chevron-right"
+        size="small"
+        class="shrink-0 text-icon-base group-hover:text-icon-strong-base rtl:rotate-180"
+      />
     </button>
   )
 }
@@ -1214,7 +1217,13 @@ function LegacyHome() {
     onboardingComplete({ praexSignedIn: praexSignedIn(), otherConnected: otherConnected() }),
   )
   const project = createMemo(() => selectedProject(target(), server.key, connected() || flow.skipped))
-  createEffect(on(() => server.key, () => setFlow({ skipped: false, target: undefined }), { defer: true }))
+  createEffect(
+    on(
+      () => server.key,
+      () => setFlow({ skipped: false, target: undefined }),
+      { defer: true },
+    ),
+  )
 
   let pickingFolder = false
   const openFolder = () => {
@@ -1275,7 +1284,9 @@ function LegacyHome() {
           <div class="size-full overflow-y-auto" dir={language.locale() === "ar" ? "rtl" : "ltr"}>
             <div class="mx-auto flex min-h-full w-full max-w-[476px] flex-col items-center justify-center gap-6 px-5 py-8 text-center">
               <Logo class="w-[min(8rem,60%)]" />
-              <p class="-mt-3 text-15-regular text-text-weak max-w-[360px] [text-wrap:pretty]">{language.t("home.welcome.tagline")}</p>
+              <p class="-mt-3 text-15-regular text-text-weak max-w-[360px] [text-wrap:pretty]">
+                {language.t("home.welcome.tagline")}
+              </p>
               <div class="flex flex-col items-center gap-2">
                 <h1 ref={heading} tabindex="-1" class="text-20-medium text-text-strong outline-none">
                   {target()
@@ -1323,7 +1334,10 @@ function LegacyHome() {
                 {(choice) => (
                   <div class="flex w-full flex-col gap-4">
                     <div class="flex items-center gap-3 rounded-xl border border-border-weak-base bg-background-stronger p-3">
-                      <Icon name={choice.kind === "folder" ? "folder" : "speech-bubble"} class="shrink-0 text-icon-base" />
+                      <Icon
+                        name={choice.kind === "folder" ? "folder" : "speech-bubble"}
+                        class="shrink-0 text-icon-base"
+                      />
                       <bdi class="min-w-0 flex-1 text-start text-14-medium text-text-strong [overflow-wrap:anywhere]">
                         {choice.kind === "folder" ? choice.directory : language.t("home.welcome.chat")}
                       </bdi>
@@ -1344,7 +1358,9 @@ function LegacyHome() {
                     </div>
                     <Show when={tiers().length > 0}>
                       <div class="flex w-full flex-col rounded-xl border border-border-weak-base bg-background-stronger text-start">
-                        <div class="px-4 pt-3 pb-1 text-12-regular text-text-weaker">{language.t("home.welcome.tiers")}</div>
+                        <div class="px-4 pt-3 pb-1 text-12-regular text-text-weaker">
+                          {language.t("home.welcome.tiers")}
+                        </div>
                         <For each={tiers()}>
                           {(tier) => (
                             <div class="flex items-center justify-between gap-2 px-4 py-2.5 [&+&]:border-t [&+&]:border-border-weaker-base">
@@ -1367,7 +1383,7 @@ function LegacyHome() {
           </div>
         }
       >
-        <Show when={project()} keyed fallback={<ChatHomeRedirect />}>
+        <Show when={project()} keyed fallback={<HomeFolderRedirect />}>
           {(dir) => {
             layout.projects.open(dir)
             return <Navigate href={`/${base64Encode(dir)}/session`} />
@@ -1378,12 +1394,13 @@ function LegacyHome() {
   )
 }
 
-// The home is the chat: once the server's paths are known, open a new chat in the private
-// chat workspace (no folder needed). Projects live in the sidebar.
-function ChatHomeRedirect() {
-  const chatDir = useChatDirectory()
+// 15 Dec: "/" opens a new session in the user's home folder (the server's path.home) once the server's
+// paths are known; a project can be picked from the composer's folder chip. Projects live in the sidebar.
+function HomeFolderRedirect() {
+  const sync = useServerSync()
+  const home = createMemo(() => sync().data.path.home || undefined)
   return (
-    <Show when={chatDir()} keyed fallback={<div class="size-full" />}>
+    <Show when={home()} keyed fallback={<div class="size-full" />}>
       {(dir) => <Navigate href={`/${base64Encode(dir)}/session`} />}
     </Show>
   )

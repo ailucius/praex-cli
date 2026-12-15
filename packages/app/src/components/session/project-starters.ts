@@ -1,5 +1,3 @@
-import { base64Encode } from "@opencode-ai/core/util/encode"
-
 export type ProjectStarterKey =
   | "home.project.starter.explain"
   | "home.project.starter.review"
@@ -35,7 +33,3 @@ export const PROJECT_STARTERS: readonly ProjectStarter[] = [
     text: "Help me build ",
   },
 ] as const
-
-export function projectStarterHref(directory: string, text: string): string {
-  return `/${base64Encode(directory)}/session?prompt=${encodeURIComponent(text)}`
-}

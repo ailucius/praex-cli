@@ -1,5 +1,4 @@
 import { type Session } from "@opencode-ai/sdk/v2/client"
-import { workspaceMode } from "@/utils/workspace-mode"
 import { LOW_ALLOWANCE, useAllowanceText, usePraexAccountRefresh } from "@/components/praex-account"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { getFilename } from "@opencode-ai/core/util/path"
@@ -25,6 +24,7 @@ import { useServerSync } from "@/context/server-sync"
 import { decode64 } from "@/utils/base64"
 import { Persist, persisted } from "@/utils/persist"
 import { isChatDirectory } from "@/utils/chat-workspace"
+import { isHomeDirectory } from "@/utils/session-folder"
 import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { showToast } from "@/utils/toast"
 import { displayName, sortedRootSessions } from "./helpers"
@@ -47,6 +47,8 @@ const HINT =
 export type SidebarHomeProps = {
   mobile?: boolean
   chatDirectory: Accessor<string | undefined>
+  /** The server's home folder: where New session starts. */
+  homeDirectory: Accessor<string | undefined>
   projects: Accessor<LocalProject[]>
   newChatKeybind: Accessor<string | undefined>
   searchKeybind: Accessor<string | undefined>
@@ -59,16 +61,12 @@ export type SidebarHomeProps = {
   onOpenSettings: () => void
   onOpenHelp: () => void
   onDownloadApps: () => void
-  /** Code mode: open the most recent project (or the folder picker when there is none). */
-  onOpenCode: () => void
   /**
-   * Code mode, below Projects: sessions from other devices (Remote Control). Owned by the
+   * Below Projects: sessions from other devices (Remote Control). Owned by the
    * Remote Control work; render nothing until it lands.
    */
   renderRemoteSessions?: () => JSX.Element
 }
-
-type SidebarMode = "chat" | "code"
 
 // Pinned chats: a per-device convenience, kept in the app's own storage.
 function usePins() {
@@ -170,33 +168,21 @@ export function SidebarHome(props: SidebarHomeProps) {
   const account = usePraexAccount()
 
   const currentDir = createMemo(() => (params.dir ? (decode64(params.dir) ?? "") : ""))
-  const inChat = createMemo(() => isChatDirectory(currentDir(), props.chatDirectory()))
-  const onNewChatRoute = createMemo(() => inChat() && !params.id)
+  const onNewHomeRoute = createMemo(() => isHomeDirectory(currentDir(), props.homeDirectory()) && !params.id)
 
-  // the chat workspace is never a project, and neither is the filesystem root
+  // the chat workspace and home are never projects (their sessions are in Recents), nor is the filesystem root
   const projects = createMemo(() =>
     props
       .projects()
-      .filter((project) => project.worktree !== "/" && !isChatDirectory(project.worktree, props.chatDirectory())),
+      .filter(
+        (project) =>
+          project.worktree !== "/" &&
+          !isChatDirectory(project.worktree, props.chatDirectory()) &&
+          !isHomeDirectory(project.worktree, props.homeDirectory()),
+      ),
   )
 
   const pins = usePins()
-  const mode = workspaceMode.get
-  const setMode = workspaceMode.set
-  // the route decides the mode: a project means Code, the chat workspace means Chat. Re-derived on
-  // every navigation (not only a folder change), so opening a chat after a Code click shows Chat.
-  createEffect(
-    on([currentDir, () => params.id], ([dir]) => {
-      if (!dir) return
-      setMode(inChat() ? "chat" : "code")
-    }),
-  )
-  const switchMode = (next: SidebarMode) => {
-    if (next === mode()) return
-    setMode(next)
-    if (next === "chat") props.onNewChat()
-    else props.onOpenCode()
-  }
 
   const recents = useSessionList(props.chatDirectory, () => true, PAGE)
   const pinned = createMemo(() => recents.sessions().filter((session) => pins.has(session.id)))
@@ -259,43 +245,18 @@ export function SidebarHome(props: SidebarHomeProps) {
           </DropdownMenu.Trigger>
           {accountMenu("bottom")}
         </DropdownMenu>
-        <div
-          role="radiogroup"
-          aria-label={language.t("sidebar.mode.label")}
-          data-component="sidebar-mode-switch"
-          class="flex h-7 shrink-0 items-center rounded-lg bg-surface-base p-0.5"
-        >
-          <For each={["chat", "code"] as const}>
-            {(value) => (
-              <button
-                type="button"
-                role="radio"
-                aria-checked={mode() === value}
-                data-action={`sidebar-mode-${value}`}
-                class="h-6 rounded-md px-2.5 text-12-medium outline-none transition-colors duration-150 focus-visible:shadow-xs-border-focus"
-                classList={{
-                  "bg-surface-raised-stronger-non-alpha text-text-strong shadow-xs-border-base": mode() === value,
-                  "text-text-weak hover:text-text-base": mode() !== value,
-                }}
-                onClick={() => switchMode(value)}
-              >
-                {language.t(value === "chat" ? "sidebar.mode.chat" : "sidebar.mode.code")}
-              </button>
-            )}
-          </For>
-        </div>
       </div>
 
       <div class="shrink-0 flex flex-col gap-px px-2 pt-2 pb-1">
         <button
           type="button"
           data-action="chat-new"
-          class={`${ROW} ${mode() === "chat" && onNewChatRoute() ? ROW_ACTIVE : ""}`}
-          onClick={() => (mode() === "chat" ? props.onNewChat() : props.onOpenCode())}
+          class={`${ROW} ${onNewHomeRoute() ? ROW_ACTIVE : ""}`}
+          onClick={props.onNewChat}
         >
           <Icon name="new-session" size="small" class="shrink-0 text-icon-base" />
-          <span class="flex-1 truncate">{language.t(mode() === "chat" ? "sidebar.chat.new" : "sidebar.code.new")}</span>
-          <Show when={!props.mobile && mode() === "chat" && props.newChatKeybind()}>
+          <span class="flex-1 truncate">{language.t("sidebar.chat.new")}</span>
+          <Show when={!props.mobile && props.newChatKeybind()}>
             {(keybind) => <span class={HINT}>{keybind()}</span>}
           </Show>
         </button>
@@ -310,122 +271,114 @@ export function SidebarHome(props: SidebarHomeProps) {
 
       <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]">
         <NeedsYouSection projects={projects} chatDirectory={props.chatDirectory} />
-        <Show
-          when={mode() === "code"}
-          fallback={
-            <>
-              <Show when={pinned().length > 0}>
-                <section aria-labelledby="sidebar-pinned-label" class="pt-3">
-                  <div class={SECTION}>
-                    <h2 id="sidebar-pinned-label" class="text-12-medium">
-                      {language.t("sidebar.pinned")}
-                    </h2>
-                  </div>
-                  <ul class="flex flex-col gap-px">
-                    <For each={pinned()}>
-                      {(session) => <SessionRow session={session} pinned onTogglePin={() => pins.toggle(session.id)} />}
-                    </For>
-                  </ul>
-                </section>
-              </Show>
-              <section aria-labelledby="sidebar-recents-label" class="pt-3">
-                <div class={SECTION}>
-                  <h2 id="sidebar-recents-label" class="text-12-medium">
-                    {language.t("sidebar.recents")}
-                  </h2>
-                </div>
-                <Show
-                  when={unpinned().length > 0}
-                  fallback={
-                    <Show
-                      when={!recents.loading()}
-                      fallback={
-                        <div class="flex h-8 items-center gap-2 px-2 text-12-regular text-text-weak" aria-live="polite">
-                          <Spinner class="size-3" />
-                          {language.t("sidebar.chats.loading")}
-                        </div>
-                      }
-                    >
-                      <p class="px-2 text-12-regular text-text-weak">{language.t("sidebar.chats.empty")}</p>
-                    </Show>
-                  }
-                >
-                  <ul class="flex flex-col gap-px" data-component="sidebar-chat-list">
-                    <For each={shownRecents()}>
-                      {(session) => (
-                        <SessionRow session={session} pinned={false} onTogglePin={() => pins.toggle(session.id)} />
-                      )}
-                    </For>
-                  </ul>
-                  <Show when={recentsHaveMore()}>
-                    <button
-                      type="button"
-                      data-action="recents-more"
-                      class={`${ROW} text-text-weak`}
-                      onClick={() => {
-                        if (!recentsExpanded()) return setRecentsExpanded(true)
-                        recents.loadMore()
-                      }}
-                    >
-                      <span class="flex-1 truncate">{language.t("sidebar.showMore")}</span>
-                    </button>
-                  </Show>
-                </Show>
-              </section>
-            </>
-          }
-        >
-          <section aria-labelledby="sidebar-projects-label" class="pt-3">
+        <Show when={pinned().length > 0}>
+          <section aria-labelledby="sidebar-pinned-label" class="pt-3">
             <div class={SECTION}>
-              <h2 id="sidebar-projects-label" class="text-12-medium">
-                {language.t("sidebar.projects")}
+              <h2 id="sidebar-pinned-label" class="text-12-medium">
+                {language.t("sidebar.pinned")}
               </h2>
-              <Tooltip value={language.t("sidebar.projects.open")} placement="right">
-                <IconButton
-                  icon="plus-small"
-                  variant="ghost"
-                  size="small"
-                  class="size-6"
-                  data-action="project-add"
-                  onClick={props.onOpenFolder}
-                  aria-label={language.t("sidebar.projects.open")}
-                />
-              </Tooltip>
             </div>
-            <Show
-              when={projects().length > 0}
-              fallback={
-                <>
-                  <p class="px-2 pb-1.5 text-12-regular text-text-weak">{language.t("sidebar.projects.empty")}</p>
-                  <button
-                    type="button"
-                    data-action="project-open-folder"
-                    class={`${ROW} text-text-weak`}
-                    onClick={props.onOpenFolder}
-                  >
-                    <Icon name="folder-add-left" size="small" class="shrink-0 text-icon-weak" />
-                    <span class="flex-1 truncate">{language.t("sidebar.projects.open")}</span>
-                  </button>
-                </>
-              }
-            >
-              <ul class="flex flex-col gap-px">
-                <For each={projects()}>
-                  {(project) => (
-                    <ProjectRow
-                      project={project}
-                      currentDir={currentDir()}
-                      onNewSession={() => props.onNewProjectSession(project.worktree)}
-                      onClose={() => props.onCloseProject(project.worktree)}
-                    />
-                  )}
-                </For>
-              </ul>
-            </Show>
+            <ul class="flex flex-col gap-px">
+              <For each={pinned()}>
+                {(session) => <SessionRow session={session} pinned onTogglePin={() => pins.toggle(session.id)} />}
+              </For>
+            </ul>
           </section>
-
-          {props.renderRemoteSessions?.()}
         </Show>
+        <section aria-labelledby="sidebar-recents-label" class="pt-3">
+          <div class={SECTION}>
+            <h2 id="sidebar-recents-label" class="text-12-medium">
+              {language.t("sidebar.recents")}
+            </h2>
+          </div>
+          <Show
+            when={unpinned().length > 0}
+            fallback={
+              <Show
+                when={!recents.loading()}
+                fallback={
+                  <div class="flex h-8 items-center gap-2 px-2 text-12-regular text-text-weak" aria-live="polite">
+                    <Spinner class="size-3" />
+                    {language.t("sidebar.chats.loading")}
+                  </div>
+                }
+              >
+                <p class="px-2 text-12-regular text-text-weak">{language.t("sidebar.chats.empty")}</p>
+              </Show>
+            }
+          >
+            <ul class="flex flex-col gap-px" data-component="sidebar-chat-list">
+              <For each={shownRecents()}>
+                {(session) => (
+                  <SessionRow session={session} pinned={false} onTogglePin={() => pins.toggle(session.id)} />
+                )}
+              </For>
+            </ul>
+            <Show when={recentsHaveMore()}>
+              <button
+                type="button"
+                data-action="recents-more"
+                class={`${ROW} text-text-weak`}
+                onClick={() => {
+                  if (!recentsExpanded()) return setRecentsExpanded(true)
+                  recents.loadMore()
+                }}
+              >
+                <span class="flex-1 truncate">{language.t("sidebar.showMore")}</span>
+              </button>
+            </Show>
+          </Show>
+        </section>
+        <section aria-labelledby="sidebar-projects-label" class="pt-3">
+          <div class={SECTION}>
+            <h2 id="sidebar-projects-label" class="text-12-medium">
+              {language.t("sidebar.projects")}
+            </h2>
+            <Tooltip value={language.t("sidebar.projects.open")} placement="right">
+              <IconButton
+                icon="plus-small"
+                variant="ghost"
+                size="small"
+                class="size-6"
+                data-action="project-add"
+                onClick={props.onOpenFolder}
+                aria-label={language.t("sidebar.projects.open")}
+              />
+            </Tooltip>
+          </div>
+          <Show
+            when={projects().length > 0}
+            fallback={
+              <>
+                <p class="px-2 pb-1.5 text-12-regular text-text-weak">{language.t("sidebar.projects.empty")}</p>
+                <button
+                  type="button"
+                  data-action="project-open-folder"
+                  class={`${ROW} text-text-weak`}
+                  onClick={props.onOpenFolder}
+                >
+                  <Icon name="folder-add-left" size="small" class="shrink-0 text-icon-weak" />
+                  <span class="flex-1 truncate">{language.t("sidebar.projects.open")}</span>
+                </button>
+              </>
+            }
+          >
+            <ul class="flex flex-col gap-px">
+              <For each={projects()}>
+                {(project) => (
+                  <ProjectRow
+                    project={project}
+                    currentDir={currentDir()}
+                    onNewSession={() => props.onNewProjectSession(project.worktree)}
+                    onClose={() => props.onCloseProject(project.worktree)}
+                  />
+                )}
+              </For>
+            </ul>
+          </Show>
+        </section>
+
+        {props.renderRemoteSessions?.()}
       </div>
 
       <div class="shrink-0 border-t border-border-weaker-base px-2 py-2">

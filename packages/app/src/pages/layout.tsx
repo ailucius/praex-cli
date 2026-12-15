@@ -12,7 +12,6 @@ import {
   untrack,
   type Accessor,
 } from "solid-js"
-import { workspaceMode } from "@/utils/workspace-mode"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useLocation, useNavigate, useParams } from "@solidjs/router"
 import { useLayout, LocalProject } from "@/context/layout"
@@ -96,6 +95,7 @@ import { SidebarContent } from "./layout/sidebar-shell"
 import { SidebarHome } from "./layout/sidebar-home"
 import { DialogSearchChats } from "@/components/dialog-search-chats"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
+import { isHomeDirectory, newSessionFolder } from "@/utils/session-folder"
 
 export default function Layout(props: ParentProps) {
   const serverSDK = useServerSDK()
@@ -366,26 +366,18 @@ export default function Layout(props: ParentProps) {
   }
 
   const chatDir = useChatDirectory()
-  function newChat() {
-    const dir = chatDir()
+  const homeDir = createMemo(() => serverSync().data.path.home || undefined)
+  // 15 Dec: the sidebar's New session opens a new session in the home folder
+  function newHomeSession() {
+    const dir = homeDir()
     if (!dir) return navigateWithSidebarReset("/")
     navigateWithSidebarReset(`/${base64Encode(dir)}/session`)
   }
-  // 10-22: Ctrl+N in Code starts a new session in the open folder (it went back to Chat); with no folder
-  // open it does what the Code button does
+  // Ctrl+N: a new session in the folder of the session you are in; home from home, an old chat or no folder
   function newSession() {
-    if (workspaceMode.get() !== "code") return newChat()
-    const dir = currentDir()
-    if (dir && !isChatDirectory(dir, chatDir())) return navigateWithSidebarReset(`/${base64Encode(dir)}/session`)
-    openCode()
-  }
-  // Code mode: back to the project you were in last, else the first one, else the folder picker.
-  function openCode() {
-    const list = layout.projects.list().filter((project) => project.worktree !== "/" && project.worktree !== chatDir())
-    const last = server.projects.last()
-    const next = list.find((project) => project.worktree === last) ?? list[0]
-    if (!next) return chooseProject()
-    void openProject(next.worktree)
+    const dir = newSessionFolder({ current: currentDir(), home: homeDir(), chat: chatDir() })
+    if (!dir) return navigateWithSidebarReset("/")
+    navigateWithSidebarReset(`/${base64Encode(dir)}/session`)
   }
   function searchChats() {
     layout.mobileSidebar.hide()
@@ -1059,8 +1051,9 @@ export default function Layout(props: ParentProps) {
         title: language.t("search.chats.title"),
         category: language.t("command.category.session"),
         keybind: "mod+k",
-        // in a project Ctrl/Cmd+K stays the file and command palette
-        disabled: !!params.dir && !isChatDirectory(currentDir(), chatDir()),
+        // in a project Ctrl/Cmd+K stays the file and command palette; in home and old chats it searches sessions
+        disabled:
+          !!params.dir && !isChatDirectory(currentDir(), chatDir()) && !isHomeDirectory(currentDir(), homeDir()),
         onSelect: () => searchChats(),
       },
       {
@@ -2442,22 +2435,20 @@ export default function Layout(props: ParentProps) {
       onOpenHelp={() => platform.openLink("https://github.com/ailucius/praex-cli/issues")}
       newChatLabel={() => language.t("sidebar.chat.new")}
       newChatKeybind={() => command.keybind("chat.new")}
-      onNewChat={newChat}
-      chatMode={() => !params.dir || isChatDirectory(currentDir(), chatDir())}
+      onNewChat={newHomeSession}
       searchLabel={() => language.t("sidebar.search")}
       searchKeybind={() => command.keybind("chat.search")}
       onSearch={searchChats}
-      codeLabel={() => language.t("sidebar.mode.code")}
-      onOpenCode={openCode}
       renderPanel={() => (
         <SidebarHome
           mobile={mobile}
           chatDirectory={chatDir}
+          homeDirectory={homeDir}
           projects={projects}
           newChatKeybind={() => command.keybind("chat.new")}
           searchKeybind={() => command.keybind("chat.search")}
           settingsKeybind={() => command.keybind("settings.open")}
-          onNewChat={newChat}
+          onNewChat={newHomeSession}
           onSearch={searchChats}
           onOpenFolder={chooseProject}
           onNewProjectSession={(worktree) => navigateWithSidebarReset(`/${base64Encode(worktree)}/session`)}
@@ -2465,7 +2456,6 @@ export default function Layout(props: ParentProps) {
           onOpenSettings={openSettings}
           onOpenHelp={() => platform.openLink("https://github.com/ailucius/praex-cli/issues")}
           onDownloadApps={() => platform.openLink("https://praex.ai/download")}
-          onOpenCode={openCode}
         />
       )}
     />

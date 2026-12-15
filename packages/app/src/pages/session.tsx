@@ -31,14 +31,13 @@ import { Button } from "@opencode-ai/ui/button"
 import { buildReviewProvenance } from "@opencode-ai/ui/session-review"
 import { runReceipt } from "@opencode-ai/ui/util/run-receipt"
 import { showToast } from "@/utils/toast"
-import { checksum } from "@opencode-ai/core/util/encode"
-import { useLocation, useSearchParams } from "@solidjs/router"
+import { base64Encode, checksum } from "@opencode-ai/core/util/encode"
+import { Navigate, useLocation, useSearchParams } from "@solidjs/router"
 import { NewSessionView, SessionHeader } from "@/components/session"
 import { ProjectHomeView } from "@/components/session/project-home-view"
 import { ChatHomeView } from "@/components/session/chat-home-view"
-import { CodeHomeView } from "@/components/session/code-home-view"
-import { workspaceMode } from "@/utils/workspace-mode"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
+import { chatRedirect, isHomeDirectory } from "@/utils/session-folder"
 import { useComments } from "@/context/comments"
 import { getSessionPrefetch, SESSION_PREFETCH_TTL } from "@/context/global-sync/session-prefetch"
 import { useServerSync } from "@/context/server-sync"
@@ -287,16 +286,23 @@ export default function Page() {
         opened: layout.fileTree.opened(),
       }),
   )
-  // Plain chats (private chat workspace): no file tree, review, terminal or project header.
+  // Old chats (private chat workspace): no file tree, review, terminal or project header.
   const chatDir = useChatDirectory()
   const chat = createMemo(() => isChatDirectory(sdk().directory, chatDir()))
+  // 15 Dec: a new session in home opens on the centred home view with its composer inline; nothing new is
+  // made in the old chat folder, so its new-session page goes to home's.
+  const homeDir = createMemo(() => serverSync().data.path.home || undefined)
+  const landing = createMemo(() => !params.id && isHomeDirectory(sdk().directory, homeDir()))
+  const redirect = createMemo(() =>
+    chatRedirect({ directory: sdk().directory, sessionID: params.id, home: homeDir(), chat: chatDir() }),
+  )
   const desktopSidePanelOpen = createMemo(() => !chat() && (desktopReviewOpen() || desktopFileTreeOpen()))
   const sessionPanelWidth = createMemo(() => {
     if (!desktopSidePanelOpen()) return "100%"
     if (desktopReviewOpen()) return `${layout.session.width()}px`
     return `calc(100% - ${layout.fileTree.width()}px)`
   })
-  const centered = createMemo(() => isDesktop() && (chat() || !desktopReviewOpen()))
+  const centered = createMemo(() => isDesktop() && (chat() || landing() || !desktopReviewOpen()))
 
   function normalizeTab(tab: string) {
     if (!tab.startsWith("file://")) return tab
@@ -351,8 +357,7 @@ export default function Page() {
     return sync().session.history.loading(id)
   })
   const userMessages = createMemo(
-    () =>
-      messages().filter((m) => m.role === "user" && !syntheticOnly(sync().data.part[m.id] ?? [])) as UserMessage[],
+    () => messages().filter((m) => m.role === "user" && !syntheticOnly(sync().data.part[m.id] ?? [])) as UserMessage[],
     emptyUserMessages,
     { equals: same },
   )
@@ -1894,10 +1899,8 @@ export default function Page() {
                     />
                   </Show>
                 </Match>
-                <Match when={chat() && workspaceMode.get() === "code"}>
-                  <CodeHomeView />
-                </Match>
-                <Match when={chat()}>
+                <Match when={redirect()}>{(dir) => <Navigate href={`/${base64Encode(dir())}/session`} />}</Match>
+                <Match when={landing() || chat()}>
                   <ChatHomeView composer={composerRegion("inline")} />
                 </Match>
                 <Match when={!newSessionDesign()}>
@@ -1909,7 +1912,7 @@ export default function Page() {
               </Switch>
             </div>
 
-            <Show when={params.id || (!newSessionDesign() && !chat())}>{composerRegion("dock")}</Show>
+            <Show when={params.id || (!newSessionDesign() && !chat() && !landing())}>{composerRegion("dock")}</Show>
           </div>
 
           <Show when={desktopReviewOpen()}>
@@ -1932,19 +1935,19 @@ export default function Page() {
         </div>
 
         <Show when={!chat()}>
-        <SessionSidePanel
-          canReview={canReview}
-          diffs={reviewDiffs}
-          diffsReady={reviewReady}
-          empty={reviewEmptyText}
-          hasReview={hasReview}
-          reviewCount={reviewCount}
-          reviewPanel={reviewPanel}
-          activeDiff={tree.activeDiff}
-          focusReviewDiff={focusReviewDiff}
-          reviewSnap={ui.reviewSnap}
-          size={size}
-        />
+          <SessionSidePanel
+            canReview={canReview}
+            diffs={reviewDiffs}
+            diffsReady={reviewReady}
+            empty={reviewEmptyText}
+            hasReview={hasReview}
+            reviewCount={reviewCount}
+            reviewPanel={reviewPanel}
+            activeDiff={tree.activeDiff}
+            focusReviewDiff={focusReviewDiff}
+            reviewSnap={ui.reviewSnap}
+            size={size}
+          />
         </Show>
       </div>
 

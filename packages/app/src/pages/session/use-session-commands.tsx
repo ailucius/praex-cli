@@ -19,6 +19,8 @@ import { extractPromptFromParts } from "@/utils/prompt"
 import { UserMessage } from "@opencode-ai/sdk/v2"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
+import { isHomeDirectory } from "@/utils/session-folder"
+import { useServerSync } from "@/context/server-sync"
 import { DialogRemoteControl, remoteControlFolder, useRemoteControl } from "@/components/remote-control"
 
 export type SessionCommandContext = {
@@ -45,6 +47,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   const prompt = usePrompt()
   const sdk = useSDK()
   const chatDir = useChatDirectory()
+  const serverSync = useServerSync()
   const settings = useSettings()
   const sync = useSync()
   const terminal = useTerminal()
@@ -429,8 +432,12 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
         id: "file.open",
         title: language.t("command.file.open"),
         description: language.t("palette.search.placeholder"),
-        // in the chat workspace Ctrl/Cmd+K searches chats (layout's chat.search)
-        keybind: isChatDirectory(sdk().directory, chatDir()) ? "mod+p" : "mod+k,mod+p",
+        // in home and old chats Ctrl/Cmd+K searches sessions (layout's chat.search)
+        keybind:
+          isChatDirectory(sdk().directory, chatDir()) ||
+          isHomeDirectory(sdk().directory, serverSync().data.path.home || undefined)
+            ? "mod+p"
+            : "mod+k,mod+p",
         slash: "open",
         onSelect: openFile,
       }),
