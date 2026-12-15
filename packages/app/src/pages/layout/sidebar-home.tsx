@@ -26,7 +26,7 @@ import { Persist, persisted } from "@/utils/persist"
 import { folderTag, isHomeDirectory, projectFolders } from "@/utils/session-folder"
 import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { showToast } from "@/utils/toast"
-import { recentRows, roots, sortedRootSessions } from "./helpers"
+import { recentFolders, recentRows, roots, sortedRootSessions } from "./helpers"
 import { useAttentionDirectories } from "@/hooks/use-session-attention"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, waitingRoots, waitingSessions, withElsewhere } from "@/utils/session-attention"
@@ -222,17 +222,11 @@ export function SidebarHome(props: SidebarHomeProps) {
 
   const pins = usePins()
 
-  // Recent: home, the old chat folder and every open project, newest first; Projects below for browsing
-  const recentDirectories = createMemo(() => {
-    const seen = new Set<string>()
-    return [props.homeDirectory(), props.chatDirectory(), ...projects().map((project) => project.worktree)].filter(
-      (dir): dir is string => {
-        if (!dir || seen.has(pathKey(dir))) return false
-        seen.add(pathKey(dir))
-        return true
-      },
-    )
-  })
+  // Recent: home, the old chat folder and every open project with its worktrees, newest first; Projects
+  // below for browsing
+  const recentDirectories = createMemo(() =>
+    recentFolders({ home: props.homeDirectory(), chat: props.chatDirectory(), projects: projects() }),
+  )
   const recents = useRecentSessions(
     recentDirectories,
     () => ({ home: props.homeDirectory(), chat: props.chatDirectory(), projects: projects() }),

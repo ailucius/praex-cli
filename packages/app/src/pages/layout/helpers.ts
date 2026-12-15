@@ -35,6 +35,24 @@ export const latestRootSession = (stores: SessionStore[], now: number) =>
   stores.flatMap(roots).sort(sortSessions(now))[0]
 
 /**
+ * The folders the sidebar's Recent list reads: home, the old chat folder, then each open project and its
+ * worktrees (sandboxes), each once. Pass projects already filtered by projectFolders.
+ */
+export function recentFolders(input: {
+  home?: string
+  chat?: string
+  projects: readonly { worktree: string; sandboxes?: string[] }[]
+}) {
+  const seen = new Set<string>()
+  const all = [input.home, input.chat, ...input.projects.flatMap((p) => [p.worktree, ...(p.sandboxes ?? [])])]
+  return all.filter((dir): dir is string => {
+    if (!dir || seen.has(pathKey(dir))) return false
+    seen.add(pathKey(dir))
+    return true
+  })
+}
+
+/**
  * 15 Dec: the sidebar's one Recent list. Root sessions from every folder given (home, the old chat folder,
  * the open projects), newest first, each once, with the tag that says where it runs.
  */

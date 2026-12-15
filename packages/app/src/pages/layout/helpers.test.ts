@@ -19,6 +19,7 @@ import {
   homeProjectDirectories,
   homeSessionServerStatus,
   latestRootSession,
+  recentFolders,
   recentRows,
   toggleHomeProjectSelection,
 } from "./helpers"
@@ -388,5 +389,51 @@ describe("recentRows (the sidebar's one Recent list)", () => {
   test("a folder listed twice shows its sessions once", () => {
     const rows = recentRows({ stores: [...stores, stores[0]], now, home, chat, projects })
     expect(rows.filter((row) => row.session.id === "h1")).toHaveLength(1)
+  })
+})
+
+describe("recentFolders (where the Recent list reads from)", () => {
+  test("home, the old chat folder, each open project and its worktrees, each once", () => {
+    const projects = [
+      { worktree: "/home/ana/dev/app", sandboxes: ["/home/ana/dev/app-wt1", "/home/ana/dev/app-wt2"] },
+      { worktree: "/home/ana/dev/site" },
+      { worktree: "/home/ana/dev/app" },
+    ]
+    expect(recentFolders({ home: "/home/ana", chat: "/state/chat", projects })).toEqual([
+      "/home/ana",
+      "/state/chat",
+      "/home/ana/dev/app",
+      "/home/ana/dev/app-wt1",
+      "/home/ana/dev/app-wt2",
+      "/home/ana/dev/site",
+    ])
+  })
+
+  test("before the server's paths load, only projects", () => {
+    expect(recentFolders({ home: undefined, chat: undefined, projects: [{ worktree: "/srv/app" }] })).toEqual([
+      "/srv/app",
+    ])
+  })
+
+  test("a session in a worktree is listed with its project's name", () => {
+    const rows = recentRows({
+      stores: [
+        {
+          path: { directory: "/home/ana/dev/app-wt1" },
+          session: [
+            session({
+              id: "w1",
+              directory: "/home/ana/dev/app-wt1",
+              time: { created: 1, updated: 1, archived: undefined },
+            }),
+          ],
+        },
+      ],
+      now: 10_000_000,
+      home: "/home/ana",
+      chat: undefined,
+      projects: [{ worktree: "/home/ana/dev/app", name: "App", sandboxes: ["/home/ana/dev/app-wt1"] }],
+    })
+    expect(rows.map((row) => [row.session.id, row.tag.name])).toEqual([["w1", "App"]])
   })
 })
