@@ -2,6 +2,7 @@ import { app, dialog, shell } from "electron"
 import pkg from "electron-updater"
 import { MAC_SIGNED, UPDATER_ENABLED } from "./constants"
 import { createUpdaterController, type UpdaterReadyRecord } from "./updater-controller"
+import { updaterSettings } from "./updater-settings"
 import { getLogger } from "./logging"
 import { getStore } from "./store"
 
@@ -15,17 +16,18 @@ export const CAN_INSTALL = process.platform !== "darwin" || MAC_SIGNED
 export function setupAutoUpdater(input: { stop: () => Promise<void>; restart: () => Promise<void> }) {
   const logger = getLogger()
   autoUpdater.logger = logger
-  autoUpdater.channel = "latest"
-  autoUpdater.allowPrerelease = false
-  // Never offer an older build: a rollback ships as a new, higher version. (Setting channel
-  // above turns allowDowngrade on inside electron-updater, so it is set back here.)
-  autoUpdater.allowDowngrade = false
-  autoUpdater.autoDownload = false
-  autoUpdater.autoInstallOnAppQuit = false
+  // Order matters: setting channel turns allowDowngrade on, so allowDowngrade is set after it.
+  const settings = updaterSettings({ canInstall: CAN_INSTALL })
+  autoUpdater.channel = settings.channel
+  autoUpdater.allowPrerelease = settings.allowPrerelease
+  autoUpdater.allowDowngrade = settings.allowDowngrade
+  autoUpdater.autoDownload = settings.autoDownload
+  autoUpdater.autoInstallOnAppQuit = settings.autoInstallOnAppQuit
   logger.log("auto updater configured", {
     channel: autoUpdater.channel,
     allowPrerelease: autoUpdater.allowPrerelease,
     allowDowngrade: autoUpdater.allowDowngrade,
+    autoInstallOnAppQuit: autoUpdater.autoInstallOnAppQuit,
     currentVersion: app.getVersion(),
   })
 
