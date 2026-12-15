@@ -34,6 +34,7 @@ import {
   sameFolder,
   useRemoteControl,
 } from "../remote-control"
+import { PulseButton } from "../pulse-button"
 import { IconButtonV2 } from "@opencode-ai/ui/v2/icon-button-v2"
 import { Icon as IconV2 } from "@opencode-ai/ui/v2/icon"
 
@@ -325,6 +326,7 @@ export function SessionHeader() {
     paletteAriaShortcut: os() === "macos" ? "Meta+K" : "Control+K",
     onPaletteOpen: () => command.show(),
     remoteFolder: remoteFolder(),
+    pulseFolder: projectDirectory(),
     statusVisible: status(),
     statusLabel: language.t("status.popover.trigger"),
     reviewLabel: language.t("command.review.toggle"),
@@ -544,6 +546,7 @@ export function SessionHeader() {
                     <Show when={projectDirectory()}>
                       <RemoteControlButton folder={remoteFolder()} />
                     </Show>
+                    <PulseButton folder={projectDirectory() || undefined} />
                     <Show when={status()}>
                       <Tooltip placement="bottom" value={language.t("status.popover.trigger")}>
                         <StatusPopover />
@@ -686,6 +689,7 @@ type SessionHeaderV2ActionsState = {
   paletteAriaShortcut: string
   onPaletteOpen: () => void
   remoteFolder: string
+  pulseFolder: string
   statusVisible: boolean
   statusLabel: string
   reviewLabel: string
@@ -707,6 +711,7 @@ function SessionHeaderV2Actions(props: { state: SessionHeaderV2ActionsState }) {
       <Show when={props.state.remoteFolder}>
         <RemoteControlButton folder={props.state.remoteFolder} v2 />
       </Show>
+      <PulseButton folder={props.state.pulseFolder || undefined} v2 />
       <Show when={props.state.statusVisible}>
         <Tooltip placement="bottom" value={props.state.statusLabel}>
           <StatusPopoverV2 />

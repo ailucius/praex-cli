@@ -49,6 +49,7 @@ import { DialogStatus } from "./component/dialog-status"
 import { DialogThemeList } from "./component/dialog-theme-list"
 import { DialogHelp } from "./ui/dialog-help"
 import { DialogRemote } from "./component/dialog-remote"
+import { DialogPulse } from "./component/dialog-pulse"
 import { DialogUsage } from "./component/dialog-usage"
 import { DialogContextUsage } from "./component/dialog-context"
 import { DialogAgent } from "./component/dialog-agent"
@@ -1000,6 +1001,15 @@ function App(props: {
             duration: 3000,
           })
           dialog.clear()
+        },
+      },
+      {
+        name: "praex.pulse",
+        title: "Pulse: background runs, memory and budget",
+        slashName: "pulse",
+        category: "System",
+        run: () => {
+          dialog.replace(() => <DialogPulse />)
         },
       },
       {

@@ -162,9 +162,15 @@ const HOST_ONLY = [
   // 24 Nov (left open in 0.1.47): the newer API's compact (makes the model run, without the permission-mode step the
   // older summarize route gets) and wait. The phone app uses neither (it compacts through /session/:id/summarize).
   /^\/api\/session\/[^/]+\/(compact|wait)(\/|$)/i,
+  // Pulse trigger creation/deletion stays on the computer so a phone cannot add arbitrary shell or file watchers.
+  // Toggling an existing trigger (/praex/pulse/trigger/toggle) stays allowed.
+  /^\/(api\/)?praex\/pulse\/trigger\/?$/i,
 ]
 // 16 Nov (audit 11 P0-CLI-02): removing a worktree deletes a folder; done at the computer.
-const HOST_ONLY_DELETE = [/^\/(api\/)?experimental\/worktree\/?$/i]
+const HOST_ONLY_DELETE = [
+  /^\/(api\/)?experimental\/worktree\/?$/i,
+  /^\/(api\/)?praex\/pulse\/trigger(\/|$)/i,
+]
 // 22 Nov (audit 13): routes refused over Remote Control for every method, reads included.
 // - /tui drives the terminal UI on the computer: /tui/publish and /tui/execute-command make it run its own
 //   commands, which include cycling the permission mode and the agent, and /tui/control hands out its requests.
@@ -395,10 +401,67 @@ const realOrSelf = (p: string) => {
     return path.resolve(p)
   }
 }
+const PULSE_DIFF_ROUTE = /^\/(?:api\/)?praex\/pulse\/diff\/?$/i
+const PULSE_BRANCH_ACTION_ROUTE = /^\/(?:api\/)?praex\/pulse\/(approve|discard)\/?$/i
+
+/**
+ * Matches Pulse endpoints that accept a repository `dir` parameter (either `?dir=` on diff or JSON body `dir` on
+ * approve/discard), normalizing repeated slashes and percent-encoding the same way checkRemotePath does.
+ */
+export function remotePulseDirRoute(pathname: string): "diff" | "branch-action" | undefined {
+  let current = pathname
+  for (let round = 0; round < 4; round++) {
+    const flat = current.replace(/\/{2,}/g, "/")
+    if (PULSE_DIFF_ROUTE.test(flat)) return "diff"
+    if (PULSE_BRANCH_ACTION_ROUTE.test(flat)) return "branch-action"
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(current)
+    } catch {
+      return undefined
+    }
+    if (decoded === current) return undefined
+    try {
+      current = new URL(ORIGIN + decoded).pathname
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function dirInScope(raw: string, inScope: (full: string) => boolean): boolean {
+  if (!raw || !path.isAbsolute(raw) || !inScope(raw)) return false
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {}
+  if (decoded !== raw && (!path.isAbsolute(decoded) || !inScope(decoded))) return false
+  return true
+}
+
+/**
+ * Verifies that the JSON body of POST /praex/pulse/approve or /praex/pulse/discard names a `dir` inside this
+ * tunnel's allowed workspace scope. Missing or out-of-scope `dir` is refused.
+ */
+export function checkRemotePulseBody(
+  body: unknown,
+  roots: string | readonly string[],
+  worktrees: string | undefined,
+): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false
+  const dir = (body as { dir?: unknown }).dir
+  if (typeof dir !== "string") return false
+  const trimmed = dir.trim()
+  if (!trimmed) return false
+  return dirInScope(trimmed, scopeTest(roots, worktrees))
+}
+
 /**
  * Every directory a remote request names (?directory=, ?location[directory]=, any ...[directory]= query key, and the
  * x-opencode-directory header) must be one of `roots` (the project folder Remote Control was started in), a folder
  * inside one, or a folder inside `worktrees`, this project's own worktree folder (<data>/worktree/<project id>).
+ * For GET /praex/pulse/diff, `?dir=` is required and must also fall within the same scope.
  * 17 Nov (audit 12 A12-02): the whole <data>/worktree folder used to pass, which let Remote Control for one project
  * reach the worktrees of every other project on the machine. Symlinks are resolved first.
  */
@@ -409,18 +472,26 @@ export function checkRemoteDirectory(
   worktrees: string | undefined,
 ): boolean {
   const names: string[] = []
+  const pulseDirs: string[] = []
+  let parsed: URL
   try {
-    for (const [k, v] of new URL(url).searchParams) if (k === "directory" || /\[directory\]$/.test(k)) names.push(v)
+    parsed = new URL(url)
   } catch {
     return false
   }
+  const isPulseDiff = remotePulseDirRoute(parsed.pathname) === "diff"
+  for (const [k, v] of parsed.searchParams) {
+    if (k === "directory" || /\[directory\]$/.test(k)) names.push(v)
+    if (isPulseDiff && k === "dir") pulseDirs.push(v)
+  }
+  if (isPulseDiff && pulseDirs.length === 0) return false
   if (headers && typeof headers === "object") {
     for (const [k, v] of Object.entries(headers as Record<string, unknown>))
       if (k.toLowerCase() === "x-opencode-directory" && typeof v === "string") names.push(v)
   }
-  if (!names.length) return true
+  if (!names.length && !pulseDirs.length) return true
   const inScope = scopeTest(roots, worktrees)
-  return names.every((n) => {
+  const dirsOk = names.every((n) => {
     let d = n
     try {
       d = decodeURIComponent(n)
@@ -428,6 +499,8 @@ export function checkRemoteDirectory(
     if (!path.isAbsolute(d)) return false
     return inScope(d)
   })
+  if (!dirsOk) return false
+  return pulseDirs.every((v) => dirInScope(v.trim(), inScope))
 }
 /**
  * 28 Nov (audit 14): the server sends a request to whichever workspace it names (?workspace=, any ...[workspace]=
@@ -1083,6 +1156,12 @@ export class RemoteTunnel {
     if (!checkRemoteDirectory(target.url, f.headers, scope.roots, scope.worktrees))
       return this.reply(conn, id, 403, DIRECTORY_REFUSED)
     if (!checkRemoteWorkspace(target.url, f.headers)) return this.reply(conn, id, 403, WORKSPACE_REFUSED)
+    const pulseRoute = remotePulseDirRoute(new URL(target.url).pathname)
+    if (pulseRoute === "branch-action") {
+      const json = (seen.parsed ??= parseBody(body))
+      if (!json.ok || !checkRemotePulseBody(json.value, scope.roots, scope.worktrees))
+        return this.reply(conn, id, 403, DIRECTORY_REFUSED)
+    }
     // 22 Nov (audit 13): files a prompt or command attaches by file: url must be in the same folders. Every write
     // with a JSON body is looked at, whatever its route; a body that is not JSON carries no parts the server reads
     // (the prompt and command routes refuse such a body above).

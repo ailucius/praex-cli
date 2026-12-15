@@ -467,6 +467,7 @@ export function Autocomplete(props: {
       "/permissions",
       "/context",
       "/usage",
+      "/pulse",
       "/copy",
       "/export",
       "/editor",

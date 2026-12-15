@@ -484,6 +484,18 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
           }),
         ]
       : []),
+    viewCommand({
+      id: "pulse.open",
+      title: "Pulse",
+      description: "Inspect background runs, diffs, memories, and triggers",
+      slash: "pulse",
+      onSelect: () => {
+        const folder = sdk().directory || undefined
+        void import("@/components/dialog-pulse").then((x) => {
+          dialog.show(() => <x.DialogPulse folder={folder} />)
+        })
+      },
+    }),
     ...(shown()
       ? [
           viewCommand({

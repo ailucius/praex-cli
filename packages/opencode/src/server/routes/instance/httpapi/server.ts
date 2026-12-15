@@ -1,5 +1,6 @@
 import { Config as EffectConfig, Context, Effect, Layer } from "effect"
 import { praexAccount } from "@/plugin/praex-cloud"
+import { createPraexPulseRoute } from "./pulse"
 import { HttpApiBuilder, OpenApi } from "effect/unstable/httpapi"
 import { HttpClient, HttpMiddleware, HttpRouter, HttpServer, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
@@ -193,6 +194,8 @@ const praexAccountRoute = HttpRouter.use((router) =>
   ),
 ).pipe(Layer.provide(authOnlyRouterLayer))
 
+const praexPulseRoute = createPraexPulseRoute().pipe(Layer.provide(authOnlyRouterLayer))
+
 const uiRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
@@ -280,6 +283,7 @@ export function createRoutes(
     serverRoutes,
     docRoute,
     praexAccountRoute,
+    praexPulseRoute,
     uiRoute,
   ).pipe(
     Layer.provide([
