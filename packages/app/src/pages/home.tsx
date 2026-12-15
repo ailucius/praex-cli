@@ -46,10 +46,8 @@ import { sessionTitle } from "@/utils/session-title"
 import {
   onboardingComplete,
   onboardingView,
-  pickedFolder,
   readReturning,
-  selectedProject,
-  type WelcomeTarget,
+  welcomeActions,
   writeOnboardingComplete,
 } from "@/pages/home-onboarding"
 import { pathKey } from "@/utils/path-key"
@@ -1171,32 +1169,6 @@ function groupSessions(records: HomeSessionRecord[], language: ReturnType<typeof
   ].filter((group) => group.sessions.length > 0)
 }
 
-function WorkspaceChoice(props: {
-  icon: "folder" | "speech-bubble"
-  title: string
-  description: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      class="group flex w-full items-center gap-4 rounded-xl border border-border-weak-base bg-background-stronger p-4 text-start hover:border-border-base hover:bg-surface-base-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text-strong"
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} class="shrink-0 text-icon-strong-base" />
-      <span class="flex min-w-0 flex-1 flex-col gap-1">
-        <span class="text-15-medium text-text-strong">{props.title}</span>
-        <span class="text-13-regular text-text-weak [text-wrap:pretty]">{props.description}</span>
-      </span>
-      <Icon
-        name="chevron-right"
-        size="small"
-        class="shrink-0 text-icon-base group-hover:text-icon-strong-base rtl:rotate-180"
-      />
-    </button>
-  )
-}
-
 function LegacyHome() {
   const sync = useServerSync()
   const dialog = useDialog()
@@ -1209,42 +1181,18 @@ function LegacyHome() {
   const otherConnected = createMemo(() => sync().data.provider.connected.some((id) => id !== "praex-cloud"))
   const returning = readReturning()
   const server = useServer()
-  const layout = useLayout()
-  const pick = useDirectoryPicker()
-  const [flow, setFlow] = createStore<{ skipped: boolean; target?: WelcomeTarget }>({ skipped: false })
-  const target = createMemo(() => (flow.target?.server === server.key ? flow.target : undefined))
+  const [flow, setFlow] = createStore<{ skipped: boolean }>({ skipped: false })
   const connected = createMemo(() =>
     onboardingComplete({ praexSignedIn: praexSignedIn(), otherConnected: otherConnected() }),
   )
-  const project = createMemo(() => selectedProject(target(), server.key, connected() || flow.skipped))
   createEffect(
     on(
       () => server.key,
-      () => setFlow({ skipped: false, target: undefined }),
+      () => setFlow({ skipped: false }),
       { defer: true },
     ),
   )
-
-  let pickingFolder = false
-  const openFolder = () => {
-    if (pickingFolder) return
-    const current = server.current
-    if (!current) return
-    pickingFolder = true
-    const requested = server.key
-    pick({
-      server: current,
-      title: language.t("home.welcome.folder"),
-      multiple: false,
-      onSelect(result) {
-        pickingFolder = false
-        const folder = pickedFolder(result, requested, server.key)
-        if (folder) setFlow("target", folder)
-      },
-    })
-  }
   let heading: HTMLHeadingElement | undefined
-  createEffect(on(target, () => heading?.focus(), { defer: true }))
   const view = createMemo(() =>
     onboardingView({
       praexAvailable: !!praex(),
@@ -1255,6 +1203,7 @@ function LegacyHome() {
     }),
   )
   const showWelcome = createMemo(() => view() !== "chat")
+  const actions = createMemo(() => welcomeActions(view()))
   createEffect(() => {
     if (sync().ready && connected()) writeOnboardingComplete()
   })
@@ -1289,92 +1238,49 @@ function LegacyHome() {
               </p>
               <div class="flex flex-col items-center gap-2">
                 <h1 ref={heading} tabindex="-1" class="text-20-medium text-text-strong outline-none">
-                  {target()
-                    ? language.t("home.welcome.connect")
-                    : view() === "finish-setup"
-                      ? language.t("home.welcome.finish.title")
-                      : language.t("home.welcome.where")}
+                  {view() === "finish-setup"
+                    ? language.t("home.welcome.finish.title")
+                    : language.t("home.welcome.connect")}
                 </h1>
-                <Show when={!target() && view() === "finish-setup"}>
+                <Show when={view() === "finish-setup"}>
                   <p class="text-14-regular text-text-weak max-w-[360px] [text-wrap:pretty]">
                     {language.t("home.welcome.finish.description")}
                   </p>
                 </Show>
               </div>
-              <Show
-                when={target()}
-                keyed
-                fallback={
-                  <div class="flex w-full flex-col gap-3">
-                    <WorkspaceChoice
-                      icon="folder"
-                      title={language.t("home.welcome.folder")}
-                      description={language.t("home.welcome.folder.description")}
-                      onClick={openFolder}
-                    />
-                    <WorkspaceChoice
-                      icon="speech-bubble"
-                      title={language.t("home.welcome.chat")}
-                      description={language.t("home.welcome.chat.description")}
-                      onClick={() => setFlow("target", { kind: "chat", server: server.key })}
-                    />
-                    <Show when={view() === "finish-setup"}>
-                      <div class="mt-1 flex w-full flex-col gap-2">
-                        <Button size="large" variant="primary" class="w-full justify-center" onClick={signIn}>
-                          {language.t("home.welcome.signIn")}
-                        </Button>
-                        <Button size="large" variant="secondary" class="w-full justify-center" onClick={ownKey}>
-                          {language.t("home.welcome.skip")}
-                        </Button>
-                      </div>
-                    </Show>
-                  </div>
-                }
-              >
-                {(choice) => (
-                  <div class="flex w-full flex-col gap-4">
-                    <div class="flex items-center gap-3 rounded-xl border border-border-weak-base bg-background-stronger p-3">
-                      <Icon
-                        name={choice.kind === "folder" ? "folder" : "speech-bubble"}
-                        class="shrink-0 text-icon-base"
-                      />
-                      <bdi class="min-w-0 flex-1 text-start text-14-medium text-text-strong [overflow-wrap:anywhere]">
-                        {choice.kind === "folder" ? choice.directory : language.t("home.welcome.chat")}
-                      </bdi>
-                      <Button variant="ghost" class="shrink-0" onClick={() => setFlow("target", undefined)}>
-                        {language.t("home.welcome.change")}
-                      </Button>
+              <div class="flex w-full flex-col gap-4">
+                <p class="mx-auto text-13-regular text-text-weak max-w-[360px] [text-wrap:pretty]">
+                  {language.t("home.welcome.privacy")}
+                </p>
+                <div class="flex w-full flex-col gap-2">
+                  <Show when={actions().includes("signIn")}>
+                    <Button size="large" variant="primary" class="w-full justify-center" onClick={signIn}>
+                      {language.t("home.welcome.signIn")}
+                    </Button>
+                  </Show>
+                  <Show when={actions().includes("ownKey")}>
+                    <Button size="large" variant="secondary" class="w-full justify-center" onClick={ownKey}>
+                      {language.t("home.welcome.skip")}
+                    </Button>
+                  </Show>
+                </div>
+                <Show when={tiers().length > 0}>
+                  <div class="flex w-full flex-col rounded-xl border border-border-weak-base bg-background-stronger text-start">
+                    <div class="px-4 pt-3 pb-1 text-12-regular text-text-weaker">
+                      {language.t("home.welcome.tiers")}
                     </div>
-                    <p class="mx-auto text-13-regular text-text-weak max-w-[360px] [text-wrap:pretty]">
-                      {language.t("home.welcome.privacy")}
-                    </p>
-                    <div class="flex w-full flex-col gap-2">
-                      <Button size="large" variant="primary" class="w-full justify-center" onClick={signIn}>
-                        {language.t("home.welcome.signIn")}
-                      </Button>
-                      <Button size="large" variant="secondary" class="w-full justify-center" onClick={ownKey}>
-                        {language.t("home.welcome.skip")}
-                      </Button>
-                    </div>
-                    <Show when={tiers().length > 0}>
-                      <div class="flex w-full flex-col rounded-xl border border-border-weak-base bg-background-stronger text-start">
-                        <div class="px-4 pt-3 pb-1 text-12-regular text-text-weaker">
-                          {language.t("home.welcome.tiers")}
+                    <For each={tiers()}>
+                      {(tier) => (
+                        <div class="flex items-center justify-between gap-2 px-4 py-2.5 [&+&]:border-t [&+&]:border-border-weaker-base">
+                          <span class="text-14-medium text-text-strong">{tier.name}</span>
+                          <span class="text-13-regular text-text-weak">{tier.plan}</span>
                         </div>
-                        <For each={tiers()}>
-                          {(tier) => (
-                            <div class="flex items-center justify-between gap-2 px-4 py-2.5 [&+&]:border-t [&+&]:border-border-weaker-base">
-                              <span class="text-14-medium text-text-strong">{tier.name}</span>
-                              <span class="text-13-regular text-text-weak">{tier.plan}</span>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
+                      )}
+                    </For>
                   </div>
-                )}
-              </Show>
-              <Show when={view() === "finish-setup"}>
+                </Show>
+              </div>
+              <Show when={actions().includes("notNow")}>
                 <Button size="large" variant="ghost" onClick={() => setFlow("skipped", true)}>
                   {language.t("home.welcome.finish.later")}
                 </Button>
@@ -1383,12 +1289,7 @@ function LegacyHome() {
           </div>
         }
       >
-        <Show when={project()} keyed fallback={<HomeFolderRedirect />}>
-          {(dir) => {
-            layout.projects.open(dir)
-            return <Navigate href={`/${base64Encode(dir)}/session`} />
-          }}
-        </Show>
+        <HomeFolderRedirect />
       </Show>
     </Show>
   )

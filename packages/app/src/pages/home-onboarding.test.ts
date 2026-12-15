@@ -5,10 +5,9 @@ import {
   byokProviders,
   onboardingComplete,
   onboardingView,
-  pickedFolder,
   readReturning,
-  selectedProject,
   showRecommended,
+  welcomeActions,
   writeOnboardingComplete,
 } from "./home-onboarding"
 
@@ -106,37 +105,19 @@ describe("own-key provider list", () => {
   })
 })
 
-describe("first workspace", () => {
-  test("a single selection preserves the exact path on either platform", () => {
-    for (const path of ["/tmp/Project demo ", "C:\\Users\\Ada\\Project", "/home/作品"]) {
-      for (const result of [[path], path]) {
-        const target = pickedFolder(result, "local", "local")
-        expect(selectedProject(target, "local", true)).toBe(path)
-      }
-    }
+describe("first run (15 Dec: no folder question)", () => {
+  test("with no model connected, the screen only offers a model and a way straight in", () => {
+    expect(welcomeActions("welcome")).toEqual(["signIn", "ownKey", "notNow"])
+    expect(welcomeActions("finish-setup")).toEqual(["signIn", "ownKey", "notNow"])
   })
 
-  test("a canceled, ambiguous or stale result cannot open a project", () => {
-    for (const result of [null, "", "  ", [], ["/one", "/two"]]) {
-      expect(pickedFolder(result, "local", "local")).toBeUndefined()
-    }
-    expect(pickedFolder("/tmp/repo", "local", "remote")).toBeUndefined()
+  test("once a model is connected there is no welcome: / opens the new session in home", () => {
+    expect(onboardingView({ ...base, praexSignedIn: true })).toBe("chat")
+    expect(welcomeActions("chat")).toEqual([])
   })
 
-  test("only a connection on the originating server can activate the chosen folder", () => {
-    const target = pickedFolder("/tmp/repo", "local", "local")
-    expect(selectedProject(target, "local", false)).toBeUndefined()
-    expect(selectedProject(target, "remote", true)).toBeUndefined()
-    expect(selectedProject(target, "local", true)).toBe("/tmp/repo")
-    expect(selectedProject({ kind: "chat", server: "local" }, "local", true)).toBeUndefined()
-    expect(selectedProject(undefined, "local", true)).toBeUndefined()
-  })
-
-  test("clicking Not now after picking a folder preserves the chosen folder", () => {
-    const target = pickedFolder("/tmp/already-picked", "local", "local")
-    const skipped = true
-    const connected = false
-    expect(onboardingView({ ...base, returning: true, skipped })).toBe("chat")
-    expect(selectedProject(target, "local", connected || skipped)).toBe("/tmp/already-picked")
+  test("Not now on a first run opens home for this run only", () => {
+    expect(onboardingView({ ...base, skipped: true })).toBe("chat")
+    expect(onboardingView({ ...base, skipped: false })).toBe("welcome")
   })
 })

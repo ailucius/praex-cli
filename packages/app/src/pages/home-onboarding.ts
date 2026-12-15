@@ -72,22 +72,14 @@ export function showRecommended(id: string, byok: boolean | undefined) {
   return id === "praex-cloud" && !byok
 }
 
-export type WelcomeTarget = { kind: "chat"; server: string } | { kind: "folder"; server: string; directory: string }
+export type WelcomeAction = "signIn" | "ownKey" | "notNow"
 
-// A native picker can resolve after a server switch. The browser picker also sends
-// null when its dialog closes after a successful selection.
-export function pickedFolder(
-  result: string | string[] | null,
-  requested: string,
-  active: string,
-): WelcomeTarget | undefined {
-  if (requested !== active || (Array.isArray(result) && result.length !== 1)) return
-  const directory = Array.isArray(result) ? result[0] : result
-  if (!directory?.trim()) return
-  return { kind: "folder", directory, server: active }
-}
-
-export function selectedProject(target: WelcomeTarget | undefined, active: string, connected: boolean) {
-  if (!connected || target?.kind !== "folder" || target.server !== active) return
-  return target.directory
+/**
+ * 15 Dec: the first-run screen asks no folder question; "/" opens the new session in home. With no model
+ * connected it offers only a model (Praex sign-in or the person's own key) and "Not now", which opens home for
+ * this run without a model (never persisted, so the screen comes back next run).
+ */
+export function welcomeActions(view: OnboardingView): WelcomeAction[] {
+  if (view === "chat") return []
+  return ["signIn", "ownKey", "notNow"]
 }
