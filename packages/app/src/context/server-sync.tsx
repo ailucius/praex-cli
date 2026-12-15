@@ -100,7 +100,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
 
   const sdkCache = new Map<string, OpencodeClient>()
   const booting = new Map<string, Promise<void>>()
-  const sessionLoads = new Map<string, Promise<void>>()
+  const sessionLoads = new Map<string, Promise<boolean>>()
   const sessionMeta = new Map<string, { limit: number }>()
 
   const sdkFor = (directory: string) => {
@@ -256,7 +256,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     },
   })
 
-  async function loadSessions(directory: string, options?: { limit?: number }) {
+  /** Load a folder's root sessions into its store. Resolves false when the list could not be loaded. */
+  async function loadSessions(directory: string, options?: { limit?: number }): Promise<boolean> {
     const key = directoryKey(directory)
     const pending = sessionLoads.get(key)
     if (pending) {
@@ -278,7 +279,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         cleanupDroppedSessionCaches(store, setStore, next, setSessionTodo)
       }
       children.unpin(key)
-      return
+      return true
     }
 
     const limit = Math.max(retainedLimit + SESSION_RECENT_LIMIT, SESSION_RECENT_LIMIT)
@@ -315,6 +316,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
                 cleanupDroppedSessionCaches(store, setStore, sessions, setSessionTodo)
               })
               sessionMeta.set(key, { limit })
+              return true
             })
             .catch((err) => {
               console.error("Failed to load sessions", err)
@@ -324,10 +326,10 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
                 title: language.t("toast.session.listFailed.title", { project }),
                 description: formatServerError(err, language.t),
               })
-            })
-            .then(() => null),
+              return false
+            }),
       })
-      .then(() => {})
+      .then((ok) => ok === true)
 
     sessionLoads.set(key, promise)
     void promise.finally(() => {

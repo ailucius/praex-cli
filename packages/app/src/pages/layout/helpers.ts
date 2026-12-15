@@ -53,6 +53,24 @@ export function recentFolders(input: {
 }
 
 /**
+ * Which folders the Recent list fetches. `first`: folders not loaded yet and not loading, which includes a
+ * folder whose earlier load failed (it is only marked loaded on success). `more` (Show more): loaded folders
+ * that may hold more sessions than are loaded; the others are not fetched again.
+ */
+export function recentLoads(input: {
+  folders: readonly string[]
+  loaded: ReadonlySet<string>
+  pending: ReadonlySet<string>
+  hasMore: (dir: string) => boolean
+}) {
+  const idle = input.folders.filter((dir) => !input.pending.has(dir))
+  return {
+    first: idle.filter((dir) => !input.loaded.has(dir)),
+    more: idle.filter((dir) => input.loaded.has(dir) && input.hasMore(dir)),
+  }
+}
+
+/**
  * 15 Dec: the sidebar's one Recent list. Root sessions from every folder given (home, the old chat folder,
  * the open projects), newest first, each once, with the tag that says where it runs.
  */

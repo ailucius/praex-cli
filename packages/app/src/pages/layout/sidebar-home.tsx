@@ -26,7 +26,7 @@ import { Persist, persisted } from "@/utils/persist"
 import { folderTag, isHomeDirectory, projectFolders } from "@/utils/session-folder"
 import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { showToast } from "@/utils/toast"
-import { recentFolders, recentRows, roots, sortedRootSessions } from "./helpers"
+import { recentFolders, recentLoads, recentRows, roots, sortedRootSessions } from "./helpers"
 import { useAttentionDirectories } from "@/hooks/use-session-attention"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, waitingRoots, waitingSessions, withElsewhere } from "@/utils/session-attention"
@@ -130,37 +130,54 @@ function useRecentSessions(
   limit: number,
 ) {
   const serverSync = useServerSync()
-  const [loading, setLoading] = createSignal(true)
   const [now, setNow] = createSignal(Date.now())
   const timer = setInterval(() => setNow(Date.now()), 60_000)
   onCleanup(() => clearInterval(timer))
-  const loaded = new Set<string>()
-  createEffect(
-    on(directories, (dirs) => {
-      const fresh = dirs.filter((dir) => !loaded.has(pathKey(dir)))
-      if (fresh.length === 0) return setLoading(false)
-      setLoading(true)
-      void Promise.all(
-        fresh.map((dir) => {
-          loaded.add(pathKey(dir))
-          const [store, set] = serverSync().child(dir, { bootstrap: false })
-          if ((store.limit ?? 0) < limit) set("limit", limit)
-          return serverSync()
-            .project.loadSessions(dir)
-            .catch(() => {})
-        }),
-      ).finally(() => setLoading(false))
-    }),
-  )
-  const stores = createMemo(() => directories().map((dir) => serverSync().child(dir, { bootstrap: false })[0]))
-  const rows = createMemo(() => recentRows({ stores: stores(), now: now(), ...context() }))
-  const hasMore = createMemo(() => stores().some((store) => (store.sessionTotal ?? 0) > roots(store).length))
-  const loadMore = () => {
-    for (const dir of directories()) {
-      const [, set] = serverSync().child(dir, { bootstrap: false })
-      set("limit", (value) => (value ?? 0) + PAGE)
-      void serverSync().project.loadSessions(dir)
+  // a folder counts as loaded only after a load succeeds, so one that failed is tried again on the next load
+  const [state, setState] = createStore({ loaded: [] as string[], pending: [] as string[], settled: false })
+  const key = (dir: string) => pathKey(dir) as string
+  const storeOf = (dir: string) => serverSync().child(dir, { bootstrap: false })[0]
+  const mayHaveMore = (dir: string) => {
+    const store = storeOf(dir)
+    return (store.sessionTotal ?? 0) > roots(store).length
+  }
+  const plan = () =>
+    recentLoads({
+      folders: directories().map(key),
+      loaded: new Set(state.loaded),
+      pending: new Set(state.pending),
+      hasMore: (dir) => mayHaveMore(directories().find((item) => key(item) === dir) ?? dir),
+    })
+  const fetch = (dirs: string[], grow: boolean) => {
+    for (const dir of dirs) {
+      const [store, set] = serverSync().child(dir, { bootstrap: false })
+      if (grow) set("limit", (value) => (value ?? 0) + PAGE)
+      else if ((store.limit ?? 0) < limit) set("limit", limit)
+      setState("pending", (list) => [...list, key(dir)])
+      void serverSync()
+        .project.loadSessions(dir)
+        .catch(() => false)
+        .then((ok) => {
+          setState("settled", true)
+          setState("pending", (list) => list.filter((item) => item !== key(dir)))
+          if (ok) setState("loaded", (list) => (list.includes(key(dir)) ? list : [...list, key(dir)]))
+        })
     }
+  }
+  const byKey = (keys: string[]) => directories().filter((dir) => keys.includes(key(dir)))
+  createEffect(on(directories, () => fetch(byKey(plan().first), false)))
+  const loading = createMemo(() => !state.settled || state.pending.length > 0)
+  const stores = createMemo(() => directories().map(storeOf))
+  const rows = createMemo(() => recentRows({ stores: stores(), now: now(), ...context() }))
+  // Show more is offered while a folder may hold more, or one has not loaded yet (a failed load is retried)
+  const hasMore = createMemo(() => {
+    const next = plan()
+    return next.first.length > 0 || next.more.length > 0
+  })
+  const loadMore = () => {
+    const next = plan()
+    fetch(byKey(next.first), false)
+    fetch(byKey(next.more), true)
   }
   return { rows, loading, hasMore, loadMore }
 }

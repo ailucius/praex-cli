@@ -20,6 +20,7 @@ import {
   homeSessionServerStatus,
   latestRootSession,
   recentFolders,
+  recentLoads,
   recentRows,
   toggleHomeProjectSelection,
 } from "./helpers"
@@ -435,5 +436,34 @@ describe("recentFolders (where the Recent list reads from)", () => {
       projects: [{ worktree: "/home/ana/dev/app", name: "App", sandboxes: ["/home/ana/dev/app-wt1"] }],
     })
     expect(rows.map((row) => [row.session.id, row.tag.name])).toEqual([["w1", "App"]])
+  })
+})
+
+describe("recentLoads (which folders the Recent list fetches)", () => {
+  const folders = ["/home/ana", "/chat", "/app", "/site"]
+
+  test("first load: every folder not loaded yet and not loading", () => {
+    const plan = recentLoads({ folders, loaded: new Set(), pending: new Set(["/chat"]), hasMore: () => false })
+    expect(plan).toEqual({ first: ["/home/ana", "/app", "/site"], more: [] })
+  })
+
+  test("a folder whose load failed is not marked loaded, so the next load tries it again", () => {
+    const plan = recentLoads({
+      folders,
+      loaded: new Set(["/home/ana", "/chat", "/site"]),
+      pending: new Set(),
+      hasMore: () => false,
+    })
+    expect(plan.first).toEqual(["/app"])
+  })
+
+  test("Show more fetches only loaded folders that may have more", () => {
+    const plan = recentLoads({
+      folders,
+      loaded: new Set(folders),
+      pending: new Set(["/site"]),
+      hasMore: (dir) => dir === "/app" || dir === "/site",
+    })
+    expect(plan).toEqual({ first: [], more: ["/app"] })
   })
 })
