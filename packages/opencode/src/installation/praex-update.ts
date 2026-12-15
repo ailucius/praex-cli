@@ -300,7 +300,13 @@ export async function cleanupOldBinaries(exe: string = process.execPath, opts: S
   let removed = 0
   for (const name of names) {
     if (!isGeneratedOld(name, path.basename(exe))) continue
-    if (await io.rm(path.join(dir, name), { force: true }).then(() => true, () => false)) removed++
+    if (
+      await io.rm(path.join(dir, name), { force: true }).then(
+        () => true,
+        () => false,
+      )
+    )
+      removed++
   }
   return removed
 }
@@ -325,6 +331,74 @@ export async function swapInto(binary: string, dest: string, opts: SwapOptions =
   }
 }
 
+type DownloadFetch = (
+  url: string,
+  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+) => Promise<Response>
+
+/**
+ * Download a release archive, continuing from the byte it stopped at when the connection is cut.
+ * One request used to carry the whole archive under a 5 minute limit, and the site ends a request at about the
+ * same point, so a connection slower than about 2 Mbit/s never got the 73 MB archive and every retry began at zero.
+ * Each attempt now has its own time limit and asks only for what is missing (`Range: bytes=<have>-`). A server
+ * that answers with the whole file is read from the start again. Three attempts in a row that bring no bytes end
+ * it. The caller checks the digest of what comes back.
+ */
+export async function download(
+  url: string,
+  opts: { fetch?: DownloadFetch; attemptMs?: number; maxAttempts?: number; maxStalls?: number } = {},
+): Promise<Uint8Array> {
+  const get: DownloadFetch = opts.fetch ?? ((u, init) => fetch(u, init))
+  const attemptMs = opts.attemptMs ?? 240_000
+  const maxAttempts = opts.maxAttempts ?? 40
+  const maxStalls = opts.maxStalls ?? 3
+  let parts: Uint8Array[] = []
+  let have = 0
+  let stalls = 0
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const before = have
+    const res = await get(url, {
+      headers: have > 0 ? { range: `bytes=${have}-` } : undefined,
+      signal: AbortSignal.timeout(attemptMs),
+    }).catch(() => undefined)
+    // An answer that is not the file ends it at once, on the first request and on a later one.
+    if (res && res.status !== 200 && res.status !== 206) throw new Error(`download failed (HTTP ${res.status})`)
+    if (res) {
+      if (res.status === 200 && have > 0) {
+        // the whole file again: what was kept is dropped
+        parts = []
+        have = 0
+      }
+      if (res.status === 206) {
+        const start = Number(/^bytes (\d+)-/.exec(res.headers.get("content-range") ?? "")?.[1] ?? Number.NaN)
+        if (start !== have) throw new Error(`download failed (asked for byte ${have}, the server sent from ${start})`)
+      }
+      const reader = res.body?.getReader()
+      const done = await (async () => {
+        if (!reader) return false
+        while (true) {
+          const next = await reader.read()
+          if (next.done) return true
+          parts.push(next.value)
+          have += next.value.length
+        }
+      })().catch(() => false)
+      if (done) {
+        const out = new Uint8Array(have)
+        let at = 0
+        for (const part of parts) {
+          out.set(part, at)
+          at += part.length
+        }
+        return out
+      }
+    }
+    stalls = have > before ? 0 : stalls + 1
+    if (stalls >= maxStalls) break
+  }
+  throw new Error(`download failed (the connection kept dropping; ${have} bytes arrived)`)
+}
+
 /**
  * Download the latest release, verify its checksum against the manifest, and
  * replace the installed binary. On Linux and macOS the running process keeps its
@@ -346,11 +420,7 @@ export async function apply(manifest?: Manifest): Promise<string> {
 
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "praex-update-"))
   try {
-    const res = await fetch(`${BASE_URL}/${m.asset}`, {
-      signal: AbortSignal.timeout(300_000),
-    }).catch(() => undefined)
-    if (!res?.ok) throw new Error(`download failed${res ? ` (HTTP ${res.status})` : ""}`)
-    const bytes = new Uint8Array(await res.arrayBuffer())
+    const bytes = await download(`${BASE_URL}/${m.asset}`)
     checkDigest(bytes, m.sha256)
 
     const binary = await unpack(bytes, m.asset, tmp)
