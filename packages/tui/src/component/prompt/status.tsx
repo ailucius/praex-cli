@@ -212,8 +212,9 @@ export function WorkingLine(props: { sessionID: string; interrupt: number; inter
 
 export type FooterItem = { id: string; label: string; color?: RGBA }
 
-// One line of " · "-separated facts. Items with an empty label are skipped by the caller.
-export function FooterItems(props: { items: FooterItem[] }) {
+// One line of facts, " · "-separated unless the caller gives a gap (the status line's wide gap).
+// Items with an empty label are skipped by the caller.
+export function FooterItems(props: { items: FooterItem[]; separator?: string }) {
   const { theme } = useTheme()
   return (
     <text fg={theme.textMuted} wrapMode="none">
@@ -221,7 +222,7 @@ export function FooterItems(props: { items: FooterItem[] }) {
         {(item, index) => (
           <>
             <Show when={index() > 0}>
-              <span style={{ fg: theme.textMuted }}> · </span>
+              <span style={{ fg: theme.textMuted }}>{props.separator ?? " · "}</span>
             </Show>
             <span style={{ fg: item.color ?? theme.textMuted }}>{item.label}</span>
           </>

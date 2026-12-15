@@ -23,8 +23,9 @@ import { usePraex } from "../component/use-praex"
 import { TIDE_GLYPH } from "../component/spinner"
 
 let once = false
+// 15 Dec design: the start screen's input reads "Ask anything, or / for commands" (no rotating examples);
+// shell mode keeps its examples.
 const placeholder = {
-  normal: ["Fix a TODO in the codebase", "What is the tech stack of this project?", "Fix broken tests"],
   shell: ["ls -la", "git status", "pwd"],
 }
 

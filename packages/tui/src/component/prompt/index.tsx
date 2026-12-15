@@ -18,7 +18,7 @@ import path from "path"
 import { fileURLToPath } from "url"
 import { useLocal } from "../../context/local"
 import { Flag } from "@opencode-ai/core/flag/flag"
-import { tint, useTheme } from "../../context/theme"
+import { useTheme } from "../../context/theme"
 import { EmptyBorder, SplitBorder } from "../../ui/border"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { useClipboard } from "../../context/clipboard"
@@ -45,6 +45,8 @@ import type { AssistantMessage, FilePart, UserMessage } from "@opencode-ai/sdk/v
 import { Locale } from "../../util/locale"
 import { contextUsage } from "../../util/context-usage"
 import { modeLabel } from "../../util/mode-cycle"
+import { modelLabel, STATUS_GAP } from "../../util/start-screen"
+import { INPUT_HINTS, promptKeys, titleRoom } from "../../util/prompt-line"
 import { errorMessage } from "../../util/error"
 import { useDialog } from "../../ui/dialog"
 import { DialogProvider as DialogProviderConnect } from "../dialog-provider"
@@ -190,10 +192,8 @@ export function Prompt(props: PromptProps) {
   const stash = usePromptStash()
   const keymap = useOpencodeKeymap()
   const commandSlashes = useCommandSlashes()
-  const agentShortcut = useCommandShortcut("agent.cycle")
   const paletteShortcut = useCommandShortcut("command.palette.show")
   const modeShortcut = useCommandShortcut("permission.mode.cycle")
-  const variantShortcut = useCommandShortcut("variant.cycle")
   const interruptShortcut = useCommandShortcut("session.interrupt")
   const historyShortcut = useCommandShortcut("prompt.history.previous")
   const sessionListShortcut = useCommandShortcut("session.list")
@@ -245,13 +245,8 @@ export function Prompt(props: PromptProps) {
   const workspace = usePromptWorkspace(props.sessionID)
   const move = usePromptMove({ projectID: project.project, sessionID: () => props.sessionID })
   const [cursorVersion, setCursorVersion] = createSignal(0)
-  // The hosted lineup's display names already carry the tier ("Velox II · free"), so the
-  // provider name would only repeat "Praex" after it; other providers keep their label.
   const praex = usePraex()
   const praexAccount = usePraexAccount()
-  const currentProviderLabel = createMemo(() =>
-    local.model.current()?.providerID === "praex-cloud" ? "" : local.model.parsed().provider,
-  )
   const hasRightContent = createMemo(() => Boolean(props.right))
 
   function promptModelWarning() {
@@ -417,18 +412,33 @@ export function Prompt(props: PromptProps) {
   })
 
   // Contextual keys on the right of the footer: what you can do from here, nothing more.
-  const footerHints = createMemo(() => {
-    if (store.mode === "shell") return [{ key: "esc", label: "to exit shell mode" }]
-    if (status().type !== "idle") {
-      if (store.prompt.input.trim()) return [{ key: "enter", label: "to queue" }]
-      if (queued().length > 0) return [{ key: historyKey(), label: "to edit queued" }]
-      return []
-    }
-    return [
-      { key: shortKey(agentShortcut()), label: "agents" },
-      { key: shortKey(paletteShortcut()), label: "commands" },
-      { key: "?", label: "help" },
-    ].filter((item) => item.key)
+  // 15 Dec design: the line under the prompt names only the palette key (ctrl+p) while idle; agents and
+  // help keep their keys and are listed in the palette and the shortcut sheet.
+  const footerHints = createMemo(() =>
+    promptKeys({
+      home: !!props.statusInHeader,
+      shell: store.mode === "shell",
+      busy: status().type !== "idle",
+      typed: !!store.prompt.input.trim(),
+      queued: queued().length,
+      paletteKey: shortKey(paletteShortcut()),
+      historyKey: historyKey(),
+    }),
+  )
+
+  // In a conversation there is no header, so the line under the prompt opens with the model, the way
+  // the start screen's status line does.
+  const statusModel = createMemo(() => {
+    const current = local.model.current()
+    const parsed = local.model.parsed()
+    const hosted = current?.providerID === "praex-cloud"
+    return modelLabel({
+      model: parsed.model,
+      provider: hosted ? undefined : parsed.provider,
+      agent: store.mode === "shell" ? "shell" : local.agent.current()?.name,
+      effort: local.model.variant.current(),
+      signedOut: hosted && !praex.signedIn() && !/·\s*free$/i.test(parsed.model),
+    })
   })
 
   const working = createMemo(() => (props.sessionID && status().type !== "idle" ? props.sessionID : undefined))
@@ -445,6 +455,23 @@ export function Prompt(props: PromptProps) {
     const title = raw.replace(/^[\s*_`"'#]+|[\s*_`"']+$/g, "")
     if (!title) return
     return ` ${Locale.truncate(title, Math.max(16, Math.floor(dimensions().width / 3)))} `
+  })
+
+  // The line under the prompt in a conversation: the status on the left wins, then the keys; the
+  // session title gets what is left, or is left out.
+  const statusText = createMemo(() =>
+    [statusModel(), ...footerItems().map((item) => item.label)].filter(Boolean).join(STATUS_GAP),
+  )
+  const keysText = createMemo(() =>
+    footerHints()
+      .map((hint) => (hint.label ? `${hint.key} ${hint.label}` : hint.key))
+      .join(" · "),
+  )
+  const lineTitle = createMemo(() => {
+    const title = sessionTitle()?.trim()
+    if (!title || props.statusInHeader) return
+    const room = titleRoom({ width: dimensions().width, left: statusText().length, right: keysText().length })
+    return room > 0 ? Locale.truncate(title, room) : undefined
   })
 
   createEffect(
@@ -1569,18 +1596,7 @@ export function Prompt(props: PromptProps) {
     return local.agent.color(agent.name)
   })
 
-  const showVariant = createMemo(() => local.model.variant.list().length > 0)
-  const variantLabel = createMemo(() => local.model.variant.current() ?? "default")
-
   const agentMetaAlpha = createFadeIn(() => !!local.agent.current(), animationsEnabled)
-  const modelMetaAlpha = createFadeIn(() => !!local.agent.current() && store.mode === "normal", animationsEnabled)
-  const variantMetaAlpha = createFadeIn(
-    () => !!local.agent.current() && store.mode === "normal" && showVariant(),
-    animationsEnabled,
-  )
-  // Rules stay quiet: a light tint of the agent colour over the neutral border, enough to
-  // tell Build from Plan without framing the input in a bright box.
-  const borderHighlight = createMemo(() => tint(theme.borderSubtle, highlight(), 0.3 * agentMetaAlpha()))
 
   const placeholderText = createMemo(() => {
     if (props.showPlaceholder === false) return undefined
@@ -1589,8 +1605,10 @@ export function Prompt(props: PromptProps) {
       const example = shell()[store.placeholder % shell().length]
       return `Run a shell command, like "${example}"`
     }
-    // In a conversation there are no example prompts, so the hint names the two shortcuts.
-    if (!list().length) return props.sessionID ? "Reply, or type / for commands and @ for files" : undefined
+    // In a conversation there are no example prompts, so the hint names the two shortcuts; the start
+    // screen asks plainly (15 Dec design).
+    if (!list().length)
+      return props.sessionID ? "Reply, or type / for commands and @ for files" : "Ask anything, or / for commands"
     return `Try "${list()[store.placeholder % list().length]}"`
   })
 
@@ -1629,27 +1647,8 @@ export function Prompt(props: PromptProps) {
             </Show>
           </box>
         </Show>
-        <box
-          width="100%"
-          border={["top", "bottom"]}
-          borderColor={borderHighlight()}
-          title={sessionTitle()}
-          titleAlignment="right"
-          titleColor={theme.textMuted}
-          customBorderChars={{
-            topLeft: "╭",
-            topRight: "╮",
-            bottomLeft: "╰",
-            bottomRight: "╯",
-            horizontal: "─",
-            vertical: "│",
-            bottomT: "┴",
-            topT: "┬",
-            cross: "┼",
-            leftT: "├",
-            rightT: "┤",
-          }}
-        >
+        {/* 15 Dec design: no rules around the input; the purple bar marks it, as it marks the user's messages. */}
+        <box width="100%">
           <box paddingLeft={1} paddingRight={1} flexShrink={0} flexGrow={1} width="100%">
             <box flexDirection="row" width="100%">
               <text fg={fadeColor(highlight(), agentMetaAlpha())} flexShrink={0} wrapMode="none">
@@ -1729,70 +1728,9 @@ export function Prompt(props: PromptProps) {
                 syntaxStyle={syntax()}
               />
             </box>
-            <box flexDirection="row" flexShrink={0} gap={1} justifyContent="space-between" paddingLeft={2}>
-              <box flexDirection="row" gap={1}>
-                <Show when={props.statusInHeader ? undefined : local.agent.current()} fallback={<box height={1} />}>
-                  {(agent) => (
-                    <>
-                      <text fg={fadeColor(highlight(), agentMetaAlpha())}>
-                        {store.mode === "shell" ? "Shell" : Locale.titlecase(agent().name)}
-                      </text>
-                      <Show when={store.mode === "normal"}>
-                        <box flexDirection="row" gap={1}>
-                          <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>·</text>
-                          <text
-                            flexShrink={0}
-                            fg={fadeColor(leader() ? theme.textMuted : theme.text, modelMetaAlpha())}
-                          >
-                            {local.model.parsed().model}
-                          </text>
-                          <Show when={currentProviderLabel()}>
-                            <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>{currentProviderLabel()}</text>
-                          </Show>
-                          <Show when={local.model.current()?.providerID === "praex-cloud" && !praex.signedIn()}>
-                            <text fg={fadeColor(theme.textMuted, modelMetaAlpha())}>
-                              {/·\s*free$/i.test(local.model.parsed().model) ? "· guest trial" : "· not signed in"}
-                            </text>
-                          </Show>
-                          <Show when={showVariant()}>
-                            <text fg={fadeColor(theme.textMuted, variantMetaAlpha())}>·</text>
-                            <text>
-                              <span style={{ fg: fadeColor(theme.textMuted, variantMetaAlpha()) }}>effort: </span>
-                              <span
-                                style={{
-                                  fg: fadeColor(
-                                    local.model.variant.current() ? theme.warning : theme.textMuted,
-                                    variantMetaAlpha(),
-                                  ),
-                                  bold: Boolean(local.model.variant.current()),
-                                }}
-                              >
-                                {variantLabel()}
-                              </span>
-                              <Show when={shortKey(variantShortcut())}>
-                                {(key) => (
-                                  <span style={{ fg: fadeColor(theme.textMuted, variantMetaAlpha()) }}>
-                                    {` · ${key()}`}
-                                  </span>
-                                )}
-                              </Show>
-                            </text>
-                          </Show>
-                        </box>
-                      </Show>
-                    </>
-                  )}
-                </Show>
-              </box>
-              <Show when={hasRightContent()}>
-                <box flexDirection="row" gap={1} alignItems="center">
-                  {props.right}
-                </box>
-              </Show>
-            </box>
           </box>
         </box>
-        <box width="100%" flexDirection="row" justifyContent="space-between" gap={2} paddingLeft={1} paddingRight={1}>
+        <box width="100%" flexDirection="row" justifyContent="space-between" gap={3} paddingLeft={3} paddingRight={1}>
           <box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
             <Switch>
               <Match when={workspace.notice()}>
@@ -1846,15 +1784,50 @@ export function Prompt(props: PromptProps) {
                 </box>
               </Match>
               <Match when={props.hint}>{props.hint}</Match>
+              <Match when={props.statusInHeader}>
+                <text fg={theme.textMuted} wrapMode="none">
+                  {INPUT_HINTS.map((hint) => `${hint.key} ${hint.label}`).join(STATUS_GAP)}
+                </text>
+              </Match>
               <Match when={true}>
-                <FooterItems items={footerItems()} />
+                <text wrapMode="none">
+                  <span style={{ fg: theme.text }}>{statusModel()}</span>
+                  <For each={footerItems()}>
+                    {(item) => (
+                      <span style={{ fg: item.color ?? theme.textMuted }}>
+                        {STATUS_GAP}
+                        {item.label}
+                      </span>
+                    )}
+                  </For>
+                </text>
               </Match>
             </Switch>
           </box>
-          <box gap={2} flexDirection="row" flexShrink={0}>
+          {/* Each item brings its own 3-cell gap, so a plugin slot that renders nothing takes no room. */}
+          <box flexDirection="row" flexShrink={0}>
+            <Show when={props.statusInHeader && footerItems().length > 0}>
+              <box marginRight={3}>
+                <FooterItems items={footerItems()} separator={STATUS_GAP} />
+              </box>
+            </Show>
             <Show when={editorContextLabelState() !== "none" ? editorFileLabelDisplay() : undefined}>
               {(file) => (
-                <text fg={editorContextLabelState() === "pending" ? theme.secondary : theme.textMuted}>{file()}</text>
+                <text marginRight={3} fg={editorContextLabelState() === "pending" ? theme.secondary : theme.textMuted}>
+                  {file()}
+                </text>
+              )}
+            </Show>
+            <Show when={hasRightContent()}>
+              <box flexDirection="row" gap={1} alignItems="center">
+                {props.right}
+              </box>
+            </Show>
+            <Show when={lineTitle()}>
+              {(title) => (
+                <text marginRight={3} fg={theme.textMuted} wrapMode="none">
+                  {title()}
+                </text>
               )}
             </Show>
             <Show when={footerHints().length > 0}>
@@ -1865,8 +1838,10 @@ export function Prompt(props: PromptProps) {
                       <Show when={index() > 0}>
                         <span style={{ fg: theme.textMuted }}> · </span>
                       </Show>
-                      <span style={{ fg: theme.text }}>{hint.key}</span>
-                      <span style={{ fg: theme.textMuted }}> {hint.label}</span>
+                      <span style={{ fg: theme.textMuted }}>{hint.key}</span>
+                      <Show when={hint.label}>
+                        <span style={{ fg: theme.textMuted }}> {hint.label}</span>
+                      </Show>
                     </>
                   )}
                 </For>

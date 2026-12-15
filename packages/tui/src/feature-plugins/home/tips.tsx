@@ -23,12 +23,13 @@ function View(props: { api: TuiPluginApi; hidden: boolean; show: boolean; connec
     bindings: props.api.tuiConfig.keybinds.get("tips.toggle"),
   }))
 
+  // The box only takes room while tips show, so the start screen keeps one blank row above the prompt.
   return (
-    <box width="100%" maxWidth={75} alignItems="center" paddingTop={3} flexShrink={1}>
-      <Show when={props.show}>
+    <Show when={props.show}>
+      <box width="100%" maxWidth={75} alignItems="center" paddingTop={3} flexShrink={1}>
         <Tips api={props.api} connected={props.connected} />
-      </Show>
-    </box>
+      </box>
+    </Show>
   )
 }
 
