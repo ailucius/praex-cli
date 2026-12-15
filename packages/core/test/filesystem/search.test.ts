@@ -43,6 +43,21 @@ describe("Ripgrep", () => {
   )
 })
 
+describe("Ripgrep depth bound", () => {
+  it.live("find stops at maxDepth", () =>
+    withTmp((cwd) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(path.join(cwd, "a", "b"), { recursive: true }))
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "top.txt"), ""))
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "a", "mid.txt"), ""))
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "a", "b", "deep.txt"), ""))
+        const result = yield* (yield* Ripgrep.Service).find({ cwd, pattern: "*", limit: 10, maxDepth: 2 })
+        expect(result.map((item) => String(item.path)).sort()).toEqual(["a/mid.txt", "top.txt"])
+      }),
+    ),
+  )
+})
+
 describe("file finder skips build artifacts (10-22)", () => {
   const cases: [string, boolean][] = [
     ["__pycache__/calc.cpython-314.pyc", true],

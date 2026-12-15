@@ -51,11 +51,13 @@ function provide(directory: string, vcs?: Location.Interface["vcs"]) {
 
 function withTmp<A, E, R>(
   f: (directory: string, vcs?: Location.Interface["vcs"]) => Effect.Effect<A, E, R>,
-  options?: { git?: boolean; init?: (directory: string) => Promise<void> },
+  options?: { git?: boolean; home?: boolean; init?: (directory: string) => Promise<void> },
 ) {
+  const previous = process.env.OPENCODE_TEST_HOME
   return Effect.acquireRelease(
     Effect.promise(async () => {
       const tmp = await tmpdir()
+      if (options?.home) process.env.OPENCODE_TEST_HOME = tmp.path
       if (!options?.git) return { tmp, vcs: undefined }
       await $`git init`.cwd(tmp.path).quiet()
       await $`git config core.fsmonitor false`.cwd(tmp.path).quiet()
@@ -66,7 +68,16 @@ function withTmp<A, E, R>(
       await options.init?.(tmp.path)
       return { tmp, vcs: { type: "git" as const, store: AbsolutePath.make(path.join(tmp.path, ".git")) } }
     }),
-    ({ tmp }) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ({ tmp }) =>
+      Effect.promise(() => tmp[Symbol.asyncDispose]()).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (!options?.home) return
+            if (previous === undefined) delete process.env.OPENCODE_TEST_HOME
+            else process.env.OPENCODE_TEST_HOME = previous
+          }),
+        ),
+      ),
   ).pipe(Effect.flatMap(({ tmp, vcs }) => f(tmp.path, vcs).pipe(provide(tmp.path, vcs))))
 }
 
@@ -180,6 +191,18 @@ describeWatcher("Watcher", () => {
           event: "add",
         })
       }),
+    ),
+  )
+
+  it.live("does not watch the home folder", () =>
+    withTmp(
+      (directory) =>
+        Effect.gen(function* () {
+          const fs = yield* FSUtil.Service
+          const file = path.join(directory, "in-home.txt")
+          yield* noUpdate((event) => event.file === file, fs.writeFileString(file, "home"), 1_000)
+        }),
+      { home: true },
     ),
   )
 

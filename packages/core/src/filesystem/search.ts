@@ -12,6 +12,8 @@ import { Ripgrep } from "../ripgrep"
 import { RelativePath } from "../schema"
 import { Flag } from "../flag/flag"
 import { artifact } from "./artifact"
+import { Global } from "../global"
+import { HomeGuard } from "./home-guard"
 
 export interface Interface {
   readonly find: (input: FileSystem.FindInput) => Effect.Effect<FileSystem.Entry[]>
@@ -21,10 +23,113 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/FileSystem/Search") {}
 
+/** Directory entries ("a/", "a/b/") implied by a list of file paths. */
+function parents(files: readonly string[]) {
+  const directories = new Set<string>()
+  for (const file of files) {
+    const parts = file.split("/")
+    parts.slice(0, -1).forEach((_, index) => directories.add(parts.slice(0, index + 1).join("/") + path.sep))
+  }
+  return Array.from(directories)
+}
+
+function rank(
+  location: Location.Interface,
+  input: FileSystem.FindInput,
+  state: { readonly files: readonly string[]; readonly directories: readonly string[] },
+) {
+  const items =
+    input.type === "file"
+      ? state.files
+      : input.type === "directory"
+        ? state.directories
+        : [...state.files, ...state.directories]
+  return fuzzysort
+    .go(
+      input.query,
+      items.filter((item) => !artifact(item)),
+      { limit: input.limit ?? 50 },
+    )
+    .map((item) => {
+      const relative = item.target
+      const type = relative.endsWith(path.sep) ? ("directory" as const) : ("file" as const)
+      const clean = type === "directory" ? relative.slice(0, -path.sep.length) : relative
+      const absolute = path.resolve(location.directory, clean)
+      return new FileSystem.Entry({
+        path: RelativePath.make(relative),
+        type,
+        mime: type === "directory" ? "application/x-directory" : FSUtil.mimeType(absolute),
+      })
+    })
+}
+
+/** glob and grep straight from ripgrep, on demand; `bounds` caps how deep and how many when the caller sets no limit. */
+const onDemand = (bounds?: { readonly depth: number; readonly files: number }) =>
+  Effect.gen(function* () {
+    const fs = yield* FSUtil.Service
+    const location = yield* Location.Service
+    const ripgrep = yield* Ripgrep.Service
+    const glob: Interface["glob"] = (input) =>
+      Effect.gen(function* () {
+        const target = path.resolve(location.directory, input.path ?? ".")
+        const info = yield* fs.stat(target).pipe(Effect.orDie)
+        const cwd = info.type === "File" ? path.dirname(target) : target
+        return yield* ripgrep
+          .glob({
+            cwd,
+            pattern: input.pattern,
+            limit: input.limit ?? bounds?.files ?? Number.MAX_SAFE_INTEGER,
+            maxDepth: bounds?.depth,
+          })
+          .pipe(
+            Effect.map((result) =>
+              result.map(
+                (entry) =>
+                  new FileSystem.Entry({
+                    ...entry,
+                    path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, entry.path))),
+                  }),
+              ),
+            ),
+            Effect.orDie,
+          )
+      })
+    const grep: Interface["grep"] = (input) =>
+      Effect.gen(function* () {
+        const target = path.resolve(location.directory, input.path ?? ".")
+        const info = yield* fs.stat(target).pipe(Effect.orDie)
+        const cwd = info.type === "File" ? path.dirname(target) : target
+        return yield* ripgrep
+          .grep({
+            cwd,
+            pattern: input.pattern,
+            file: info.type === "File" ? path.basename(target) : undefined,
+            include: input.include,
+            limit: input.limit ?? bounds?.files ?? Number.MAX_SAFE_INTEGER,
+            maxDepth: bounds?.depth,
+          })
+          .pipe(
+            Effect.map((result) =>
+              result.map(
+                (match) =>
+                  new FileSystem.Match({
+                    ...match,
+                    entry: new FileSystem.Entry({
+                      ...match.entry,
+                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
+                    }),
+                  }),
+              ),
+            ),
+            Effect.orDie,
+          )
+      })
+    return { glob, grep }
+  })
+
 export const ripgrepLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const fs = yield* FSUtil.Service
     const location = yield* Location.Service
     const ripgrep = yield* Ripgrep.Service
     const scope = yield* Scope.Scope
@@ -47,80 +152,46 @@ export const ripgrepLayer = Layer.effect(
           }),
       })
       .pipe(Effect.orDie, Effect.asVoid, Effect.forkIn(scope))
+    const { glob, grep } = yield* onDemand()
     return Service.of({
-      glob: (input) =>
-        Effect.gen(function* () {
-          const target = path.resolve(location.directory, input.path ?? ".")
-          const info = yield* fs.stat(target).pipe(Effect.orDie)
-          const cwd = info.type === "File" ? path.dirname(target) : target
-          return yield* ripgrep
-            .glob({
-              cwd,
-              pattern: input.pattern,
-              limit: input.limit ?? Number.MAX_SAFE_INTEGER,
-            })
-            .pipe(
-              Effect.map((result) =>
-                result.map(
-                  (entry) =>
-                    new FileSystem.Entry({
-                      ...entry,
-                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, entry.path))),
-                    }),
-                ),
-              ),
-              Effect.orDie,
-            )
-        }),
-      grep: (input) =>
-        Effect.gen(function* () {
-          const target = path.resolve(location.directory, input.path ?? ".")
-          const info = yield* fs.stat(target).pipe(Effect.orDie)
-          const cwd = info.type === "File" ? path.dirname(target) : target
-          return yield* ripgrep
-            .grep({
-              cwd,
-              pattern: input.pattern,
-              file: info.type === "File" ? path.basename(target) : undefined,
-              include: input.include,
-              limit: input.limit ?? Number.MAX_SAFE_INTEGER,
-            })
-            .pipe(
-              Effect.map((result) =>
-                result.map(
-                  (match) =>
-                    new FileSystem.Match({
-                      ...match,
-                      entry: new FileSystem.Entry({
-                        ...match.entry,
-                        path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
-                      }),
-                    }),
-                ),
-              ),
-              Effect.orDie,
-            )
-        }),
+      glob,
+      grep,
+      find: (input) => Effect.sync(() => rank(location, input, state)),
+    })
+  }),
+)
+
+/**
+ * Search for the home folder: no index is built when the session opens. Each find walks home on demand, at
+ * most HomeGuard.BOUNDS.depth folders deep and stopping after HomeGuard.BOUNDS.files files; glob and grep
+ * carry the same bounds when the caller sets no limit.
+ */
+export const homeLayer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const location = yield* Location.Service
+    const ripgrep = yield* Ripgrep.Service
+    const { glob, grep } = yield* onDemand(HomeGuard.BOUNDS)
+    return Service.of({
+      glob,
+      grep,
       find: (input) =>
-        Effect.gen(function* () {
-          const items =
-            input.type === "file"
-              ? state.files
-              : input.type === "directory"
-                ? state.directories
-                : [...state.files, ...state.directories]
-          return fuzzysort.go(input.query, items.filter((item) => !artifact(item)), { limit: input.limit ?? 50 }).map((item) => {
-            const relative = item.target
-            const type = relative.endsWith(path.sep) ? ("directory" as const) : ("file" as const)
-            const clean = type === "directory" ? relative.slice(0, -path.sep.length) : relative
-            const absolute = path.resolve(location.directory, clean)
-            return new FileSystem.Entry({
-              path: RelativePath.make(relative),
-              type,
-              mime: type === "directory" ? "application/x-directory" : FSUtil.mimeType(absolute),
-            })
+        ripgrep
+          .find({
+            cwd: location.directory,
+            pattern: "*",
+            limit: HomeGuard.BOUNDS.files,
+            maxDepth: HomeGuard.BOUNDS.depth,
           })
-        }),
+          .pipe(
+            Effect.map((entries) => {
+              const files = entries.map((entry) => entry.path as string)
+              return rank(location, input, { files, directories: parents(files) })
+            }),
+            Effect.catch((cause) =>
+              Effect.logWarning("home file search failed", { cause: String(cause) }).pipe(Effect.as([])),
+            ),
+          ),
     })
   }),
 )
@@ -252,5 +323,9 @@ export const fffLayer = Layer.effect(
 )
 
 export const defaultLayer = Layer.unwrap(
-  Effect.sync(() => (Flag.OPENCODE_DISABLE_FFF || !Fff.available() ? ripgrepLayer : fffLayer)),
+  Effect.gen(function* () {
+    const location = yield* Location.Service
+    if (HomeGuard.plan(location.directory, Global.Path.home).index === "bounded") return homeLayer
+    return Flag.OPENCODE_DISABLE_FFF || !Fff.available() ? ripgrepLayer : fffLayer
+  }),
 )

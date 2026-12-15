@@ -60,6 +60,29 @@ describe("FileSystem", () => {
     ),
   )
 
+  it.live("in the home folder, find walks on demand and stops at the depth bound", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const deep = path.join(directory, "a", "b", "c", "d", "e")
+        yield* Effect.promise(() => fs.mkdir(deep, { recursive: true }))
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "a", "shallow-needle.txt"), ""))
+        yield* Effect.promise(() => fs.writeFile(path.join(deep, "deep-needle.txt"), ""))
+        const previous = process.env.OPENCODE_TEST_HOME
+        process.env.OPENCODE_TEST_HOME = directory
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_TEST_HOME
+            else process.env.OPENCODE_TEST_HOME = previous
+          }),
+        )
+        const found = yield* Effect.gen(function* () {
+          return yield* (yield* FileSystem.Service).find({ query: "needle", type: "file" })
+        }).pipe(provide(directory))
+        expect(found.map((entry) => entry.path)).toEqual([RelativePath.make(path.join("a", "shallow-needle.txt"))])
+      }),
+    ),
+  )
+
   it.live("rejects lexical escapes", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

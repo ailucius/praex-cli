@@ -54,6 +54,7 @@ export interface FindInput {
   readonly cwd: string
   readonly pattern: string
   readonly limit: number
+  readonly maxDepth?: number
   readonly hidden?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
@@ -64,6 +65,7 @@ export interface GlobInput {
   readonly cwd: string
   readonly pattern: string
   readonly limit: number
+  readonly maxDepth?: number
   readonly hidden?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
@@ -75,6 +77,7 @@ export interface GrepInput {
   readonly file?: string
   readonly include?: string
   readonly limit: number
+  readonly maxDepth?: number
   readonly signal?: AbortSignal
 }
 
@@ -87,6 +90,8 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/Ripgrep") {}
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
+
+const depth = (maxDepth: number | undefined) => (maxDepth === undefined ? [] : [`--max-depth=${maxDepth}`])
 
 const isInvalidPattern = (stderr: string) =>
   stderr.includes("regex parse error") || stderr.includes("error parsing regex")
@@ -164,6 +169,7 @@ export const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
+            ...depth(input.maxDepth),
             `--glob=${input.pattern}`,
             "--glob=!**/.git/**",
             ".",
@@ -198,6 +204,7 @@ export const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
+            ...depth(input.maxDepth),
             ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
             "--glob=!**/.git/**",
             ".",
@@ -228,6 +235,7 @@ export const layer = Layer.effect(
             "--json",
             "--hidden",
             "--no-messages",
+            ...depth(input.maxDepth),
             ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
             "--",

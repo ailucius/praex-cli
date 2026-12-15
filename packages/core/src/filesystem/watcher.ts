@@ -12,6 +12,8 @@ import { FSUtil } from "../fs-util"
 import { Git } from "../git"
 import { Location } from "../location"
 import { lazy } from "../util/lazy"
+import { Global } from "../global"
+import { HomeGuard } from "./home-guard"
 import { Ignore } from "./ignore"
 import { Protected } from "./protected"
 
@@ -112,7 +114,9 @@ export const layer = Layer.effect(
     const config = (yield* (yield* Config.Service).entries())
       .filter((entry): entry is Config.Document => entry.type === "document")
       .flatMap((item) => item.info.watcher?.ignore ?? [])
-    if (yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) {
+    // Never a recursive watch on the home folder itself: on Linux nothing there is skipped, so it would watch
+    // every file the user has. A .git in home (dotfiles) is still watched below, as for any repository.
+    if ((yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) && HomeGuard.plan(location.directory, Global.Path.home).watch) {
       yield* Effect.forkScoped(
         subscribe(location.directory, [...Ignore.PATTERNS, ...config, ...protecteds(location.directory)]),
       )
