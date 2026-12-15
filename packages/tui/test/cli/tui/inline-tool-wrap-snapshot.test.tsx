@@ -2,8 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { createSignal, For, Show } from "solid-js"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { testRender, type JSX } from "@opentui/solid"
+import { RGBA } from "@opentui/core"
+import { compactDiffPreview } from "../../../src/util/compact-diff"
 import {
   backgroundTaskResult,
+  InlineDiffPreview,
   formatCompletedSubagentDetail,
   formatSubagentRetry,
   formatSubagentTitle,
@@ -198,6 +201,35 @@ function FailedCompleteToolFixture() {
   )
 }
 
+// A finished single-file edit: the plain-word row, then the compact diff right under it.
+const EDIT_DIFF = [
+  "@@ -1,2 +1,12 @@",
+  " def add(a, b):",
+  "     return a + b",
+  ...Array.from({ length: 10 }, (_, i) => `+line ${i + 1}`),
+].join("\n")
+
+function EditDiffFixture() {
+  const preview = compactDiffPreview(EDIT_DIFF, 8)!
+  return (
+    <box flexDirection="column" width={72}>
+      <InlineToolRow id="tool-inline-group-edit" icon="" complete={true} pending="">
+        edited calc.py{"  "}+{preview.added}
+      </InlineToolRow>
+      <InlineDiffPreview
+        id="tool-inline-group-diff-edit"
+        preview={preview}
+        shortcut="ctrl+o"
+        maxChars={62}
+        addedColor={RGBA.fromHex("#4fd6be")}
+        removedColor={RGBA.fromHex("#c53b53")}
+        mutedColor={RGBA.fromHex("#9d9599")}
+        borderColor={RGBA.fromHex("#332d36")}
+      />
+    </box>
+  )
+}
+
 async function renderFrame(component: () => JSX.Element, options: { width: number; height: number }) {
   testSetup = await testRender(component, options)
   await testSetup.renderOnce()
@@ -340,6 +372,14 @@ describe("TUI inline tool wrapping", () => {
 
   test("separates a contiguous subagent group from inline tools", async () => {
     expect(await renderFrame(() => <SubagentGroupFixture />, { width: 72, height: 10 })).toMatchSnapshot()
+  })
+
+  test("a finished single-file edit shows its compact diff under the plain-word row", async () => {
+    const frame = await renderFrame(() => <EditDiffFixture />, { width: 72, height: 12 })
+    expect(frame).toContain("edited calc.py  +10")
+    expect(frame).toContain("+ line 1")
+    expect(frame).toContain("... 2 more lines · ctrl+o for full diff")
+    expect(frame).toMatchSnapshot()
   })
 
   test("separates a subagent group after an expanded read", async () => {

@@ -86,3 +86,16 @@ exports[`TUI inline tool wrapping separates a subagent from the previous assista
    ✓ Build · Review changes
      ↳ 48 steps · 1m 40s"
 `;
+
+exports[`TUI inline tool wrapping a finished single-file edit shows its compact diff under the plain-word row 1`] = `
+"   edited calc.py  +10
+   │ + line 1
+   │ + line 2
+   │ + line 3
+   │ + line 4
+   │ + line 5
+   │ + line 6
+   │ + line 7
+   │ + line 8
+   │ ... 2 more lines · ctrl+o for full diff"
+`;

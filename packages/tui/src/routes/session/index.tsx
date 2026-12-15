@@ -55,7 +55,7 @@ import {
   type ScrollFollowEvent,
   type ScrollMetrics,
 } from "../../util/scroll-follow"
-import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
+import { compactDiffPreview, extractToolDiff, type CompactDiffPreview } from "../../util/compact-diff"
 import { receiptLine, runReceipt, visibleReceipt, workCounts } from "../../util/receipt"
 import { fetchedHost, shellRow, toolDenied, toolFailureLine } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
@@ -2408,8 +2408,9 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
   const shortcut = useCommandShortcut("session.toggle.activity")
   const open = createMemo(() => ctx.groupOpen(props.group.id))
 
-  // The added/removed counts of a finished single-file edit, shown after its name ("edited calc.py  +3").
-  // 15 Dec design: the lines themselves are one ctrl+o away, not printed under the row.
+  // Compact inline diff preview directly beneath a finished single-file edit/apply_patch row
+  // while folded, so edits stay verifiable in the transcript after approval; its counts also
+  // follow the file name ("edited calc.py  +3").
   const diffPreview = createMemo(() => {
     if (open()) return undefined
     if (props.group.kind !== "edit") return undefined
@@ -2442,11 +2443,13 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
     return compactDiffPreview(diffs, 8)
   })
 
-  // The key is named once, on the last line.
+  // The key is named once, on the last line (unless the truncated diff preview already names it).
   const hint = createMemo(() => {
     if (!shortcut() || ctx.activity().last !== props.group.id) return ""
+    if (diffPreview()?.truncated) return ""
     return ` · ${shortcut()} to ${open() ? "fold" : "expand"}`
   })
+  const maxPreviewChars = createMemo(() => Math.max(24, ctx.width - 10))
 
   return (
     <>
@@ -2497,12 +2500,73 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
         </Show>
         {hint()}
       </InlineToolRow>
+      <Show when={diffPreview()}>
+        {(preview) => (
+          <InlineDiffPreview
+            id={`tool-inline-group-diff-${props.group.id}`}
+            preview={preview()}
+            shortcut={shortcut()}
+            maxChars={maxPreviewChars()}
+            addedColor={theme.diffAdded}
+            removedColor={theme.diffRemoved}
+            mutedColor={theme.textMuted}
+            borderColor={theme.borderSubtle}
+            onMouseUp={() => {
+              if (renderer.getSelection()?.getSelectedText()) return
+              ctx.toggleGroup(props.group.id)
+            }}
+          />
+        )}
+      </Show>
       <Show when={!open() && props.group.failures.length > 0}>
         <box id={`tool-inline-group-failures-${props.group.id}`} paddingLeft={3}>
           <Index each={props.group.failures}>{(line) => <text fg={theme.error}>{line()}</text>}</Index>
         </box>
       </Show>
     </>
+  )
+}
+
+// The coloured +/- lines of a finished single-file edit, hanging off a hairline under its row, with
+// "... N more lines · ctrl+o for full diff" when the preview is cut. Colours come in as props so the
+// row can be rendered on its own (the snapshot tests do).
+export function InlineDiffPreview(props: {
+  id?: string
+  preview: CompactDiffPreview
+  shortcut: string
+  maxChars: number
+  addedColor: RGBA
+  removedColor: RGBA
+  mutedColor: RGBA
+  borderColor: RGBA
+  onMouseUp?: () => void
+}) {
+  return (
+    <box
+      id={props.id}
+      marginLeft={3}
+      border={["left"]}
+      customBorderChars={HairlineGutter}
+      borderColor={props.borderColor}
+      paddingLeft={1}
+      flexDirection="column"
+      onMouseUp={props.onMouseUp}
+    >
+      <For each={props.preview.lines}>
+        {(line) => (
+          <text fg={line.kind === "add" ? props.addedColor : props.removedColor} wrapMode="none">
+            {line.kind === "add" ? "+ " : "- "}
+            {Locale.truncate(line.text, props.maxChars)}
+          </text>
+        )}
+      </For>
+      <Show when={props.preview.truncated > 0}>
+        <text fg={props.mutedColor} wrapMode="none">
+          ... {props.preview.truncated} more {props.preview.truncated === 1 ? "line" : "lines"} ·{" "}
+          {props.shortcut || "ctrl+o"} for full diff
+        </text>
+      </Show>
+    </box>
   )
 }
 
