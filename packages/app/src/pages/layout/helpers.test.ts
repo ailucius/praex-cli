@@ -19,6 +19,7 @@ import {
   homeProjectDirectories,
   homeSessionServerStatus,
   latestRootSession,
+  recentRows,
   toggleHomeProjectSelection,
 } from "./helpers"
 import { pathKey } from "@/utils/path-key"
@@ -330,5 +331,62 @@ describe("layout workspace helpers", () => {
     expect(errorMessage({ data: { message: "boom" } }, "fallback")).toBe("boom")
     expect(errorMessage(new Error("broken"), "fallback")).toBe("broken")
     expect(errorMessage("unknown", "fallback")).toBe("fallback")
+  })
+})
+
+describe("recentRows (the sidebar's one Recent list)", () => {
+  const home = "/home/ana"
+  const chat = "/state/praex/chat"
+  const projects = [{ worktree: "/home/ana/dev/app", name: "App" }]
+  const now = 10_000_000
+  const at = (minutes: number) => ({
+    created: now - minutes * 60_000,
+    updated: now - minutes * 60_000,
+    archived: undefined,
+  })
+  const stores = [
+    {
+      path: { directory: home },
+      session: [
+        session({ id: "h1", directory: home, time: at(30) }),
+        session({ id: "h-child", directory: home, parentID: "h1", time: at(1) }),
+      ],
+    },
+    {
+      path: { directory: chat },
+      session: [
+        session({ id: "c1", directory: chat, time: at(10) }),
+        session({ id: "c-old", directory: chat, time: { ...at(5), archived: now } }),
+      ],
+    },
+    {
+      path: { directory: "/home/ana/dev/app" },
+      session: [session({ id: "p1", directory: "/home/ana/dev/app", time: at(20) })],
+    },
+  ]
+
+  test("merges home, the old chat folder and open projects, newest first", () => {
+    const rows = recentRows({ stores, now, home, chat, projects })
+    expect(rows.map((row) => row.session.id)).toEqual(["c1", "p1", "h1"])
+  })
+
+  test("tags each row with its folder: ~, the project's name, or chat", () => {
+    const rows = recentRows({ stores, now, home, chat, projects })
+    expect(rows.map((row) => row.tag)).toEqual([
+      { kind: "chat", name: "" },
+      { kind: "project", name: "App" },
+      { kind: "home", name: "~" },
+    ])
+  })
+
+  test("leaves out child and archived sessions", () => {
+    const ids = recentRows({ stores, now, home, chat, projects }).map((row) => row.session.id)
+    expect(ids).not.toContain("h-child")
+    expect(ids).not.toContain("c-old")
+  })
+
+  test("a folder listed twice shows its sessions once", () => {
+    const rows = recentRows({ stores: [...stores, stores[0]], now, home, chat, projects })
+    expect(rows.filter((row) => row.session.id === "h1")).toHaveLength(1)
   })
 })

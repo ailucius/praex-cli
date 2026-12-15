@@ -381,7 +381,9 @@ export default function Layout(props: ParentProps) {
   }
   function searchChats() {
     layout.mobileSidebar.hide()
-    dialog.show(() => <DialogSearchChats chatDirectory={chatDir()} projects={layout.projects.list()} />)
+    dialog.show(() => (
+      <DialogSearchChats chatDirectory={chatDir()} homeDirectory={homeDir()} projects={layout.projects.list()} />
+    ))
   }
 
   function cycleTheme(direction = 1) {

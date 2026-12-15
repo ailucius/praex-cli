@@ -1,6 +1,7 @@
 import { getFilename } from "@opencode-ai/core/util/path"
 import { type Session } from "@opencode-ai/sdk/v2/client"
 import { pathKey } from "@/utils/path-key"
+import { folderTag } from "@/utils/session-folder"
 import type { ServerConnection } from "@/context/server"
 
 type SessionStore = {
@@ -32,6 +33,32 @@ export const sortedRootSessions = (store: SessionStore, now: number) => roots(st
 
 export const latestRootSession = (stores: SessionStore[], now: number) =>
   stores.flatMap(roots).sort(sortSessions(now))[0]
+
+/**
+ * 15 Dec: the sidebar's one Recent list. Root sessions from every folder given (home, the old chat folder,
+ * the open projects), newest first, each once, with the tag that says where it runs.
+ */
+export function recentRows(input: {
+  stores: SessionStore[]
+  now: number
+  home?: string
+  chat?: string
+  projects: readonly { worktree: string; name?: string; sandboxes?: string[] }[]
+}) {
+  const seen = new Set<string>()
+  return input.stores
+    .flatMap(roots)
+    .sort(sortSessions(input.now))
+    .filter((session) => {
+      if (seen.has(session.id)) return false
+      seen.add(session.id)
+      return true
+    })
+    .map((session) => ({
+      session,
+      tag: folderTag({ directory: session.directory, home: input.home, chat: input.chat, projects: input.projects }),
+    }))
+}
 
 export function hasProjectPermissions<T>(
   request: Record<string, T[] | undefined> | undefined,

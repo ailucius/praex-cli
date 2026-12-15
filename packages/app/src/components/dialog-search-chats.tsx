@@ -1,6 +1,5 @@
 import { type Session } from "@opencode-ai/sdk/v2/client"
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { getFilename } from "@opencode-ai/core/util/path"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -9,13 +8,13 @@ import { createMemo, createSignal, For, onMount, Show } from "solid-js"
 import { type LocalProject } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { useServerSync } from "@/context/server-sync"
-import { isChatDirectory } from "@/utils/chat-workspace"
+import { folderTag, projectFolders } from "@/utils/session-folder"
 import { sessionTitle } from "@/utils/session-title"
 
 type Result = { session: Session; title: string; place?: string }
 
-/** Ctrl/Cmd+K: find a chat or project session by title (searches what the sidebar has loaded). */
-export function DialogSearchChats(props: { chatDirectory?: string; projects: LocalProject[] }) {
+/** Ctrl/Cmd+K: find a session in home, an old chat or a project by title (searches what the sidebar has loaded). */
+export function DialogSearchChats(props: { chatDirectory?: string; homeDirectory?: string; projects: LocalProject[] }) {
   const language = useLanguage()
   const dialog = useDialog()
   const navigate = useNavigate()
@@ -26,15 +25,16 @@ export function DialogSearchChats(props: { chatDirectory?: string; projects: Loc
   let list: HTMLUListElement | undefined
 
   const all = createMemo(() => {
-    const dirs = [
-      ...(props.chatDirectory ? [{ dir: props.chatDirectory, place: undefined as string | undefined }] : []),
-      ...props.projects
-        .filter((p) => p.worktree !== "/" && !isChatDirectory(p.worktree, props.chatDirectory))
-        .map((p) => ({ dir: p.worktree, place: p.name || getFilename(p.worktree) })),
-    ]
+    const context = { home: props.homeDirectory, chat: props.chatDirectory }
+    const projects = projectFolders(props.projects, context)
+    const dirs = [props.homeDirectory, props.chatDirectory, ...projects.map((p) => p.worktree)].filter(
+      (dir): dir is string => !!dir,
+    )
     const out: Result[] = []
-    for (const { dir, place } of dirs) {
+    for (const dir of dirs) {
       const [store] = serverSync().child(dir, { bootstrap: false })
+      const tag = folderTag({ directory: dir, ...context, projects })
+      const place = tag.kind === "chat" ? language.t("sidebar.mode.chat") : tag.name
       for (const session of store.session ?? []) {
         if (session.parentID || session.time?.archived) continue
         out.push({ session, title: sessionTitle(session.title) || language.t("sidebar.chat.untitled"), place })

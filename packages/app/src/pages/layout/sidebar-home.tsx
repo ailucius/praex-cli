@@ -23,11 +23,10 @@ import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
 import { decode64 } from "@/utils/base64"
 import { Persist, persisted } from "@/utils/persist"
-import { isChatDirectory } from "@/utils/chat-workspace"
-import { isHomeDirectory } from "@/utils/session-folder"
+import { folderTag, isHomeDirectory, projectFolders } from "@/utils/session-folder"
 import { isPlaceholderTitle, sessionTitle } from "@/utils/session-title"
 import { showToast } from "@/utils/toast"
-import { displayName, sortedRootSessions } from "./helpers"
+import { recentRows, roots, sortedRootSessions } from "./helpers"
 import { useAttentionDirectories } from "@/hooks/use-session-attention"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, waitingRoots, waitingSessions, withElsewhere } from "@/utils/session-attention"
@@ -121,6 +120,51 @@ function useSessionList(directory: Accessor<string | undefined>, enabled: Access
   return { sessions, loading, hasMore, loadMore }
 }
 
+/**
+ * 15 Dec: the one Recent list. Loads the root sessions of several folders (home, the old chat folder, the open
+ * projects) into their stores, keeping at least `limit` of each, and merges them newest first with a folder tag.
+ */
+function useRecentSessions(
+  directories: Accessor<string[]>,
+  context: Accessor<{ home?: string; chat?: string; projects: LocalProject[] }>,
+  limit: number,
+) {
+  const serverSync = useServerSync()
+  const [loading, setLoading] = createSignal(true)
+  const [now, setNow] = createSignal(Date.now())
+  const timer = setInterval(() => setNow(Date.now()), 60_000)
+  onCleanup(() => clearInterval(timer))
+  const loaded = new Set<string>()
+  createEffect(
+    on(directories, (dirs) => {
+      const fresh = dirs.filter((dir) => !loaded.has(pathKey(dir)))
+      if (fresh.length === 0) return setLoading(false)
+      setLoading(true)
+      void Promise.all(
+        fresh.map((dir) => {
+          loaded.add(pathKey(dir))
+          const [store, set] = serverSync().child(dir, { bootstrap: false })
+          if ((store.limit ?? 0) < limit) set("limit", limit)
+          return serverSync()
+            .project.loadSessions(dir)
+            .catch(() => {})
+        }),
+      ).finally(() => setLoading(false))
+    }),
+  )
+  const stores = createMemo(() => directories().map((dir) => serverSync().child(dir, { bootstrap: false })[0]))
+  const rows = createMemo(() => recentRows({ stores: stores(), now: now(), ...context() }))
+  const hasMore = createMemo(() => stores().some((store) => (store.sessionTotal ?? 0) > roots(store).length))
+  const loadMore = () => {
+    for (const dir of directories()) {
+      const [, set] = serverSync().child(dir, { bootstrap: false })
+      set("limit", (value) => (value ?? 0) + PAGE)
+      void serverSync().project.loadSessions(dir)
+    }
+  }
+  return { rows, loading, hasMore, loadMore }
+}
+
 function usePraexAccount() {
   const serverSync = useServerSync()
   const serverSDK = useServerSDK()
@@ -172,21 +216,29 @@ export function SidebarHome(props: SidebarHomeProps) {
 
   // the chat workspace and home are never projects (their sessions are in Recents), nor is the filesystem root
   const projects = createMemo(() =>
-    props
-      .projects()
-      .filter(
-        (project) =>
-          project.worktree !== "/" &&
-          !isChatDirectory(project.worktree, props.chatDirectory()) &&
-          !isHomeDirectory(project.worktree, props.homeDirectory()),
-      ),
+    projectFolders(props.projects(), { home: props.homeDirectory(), chat: props.chatDirectory() }),
   )
 
   const pins = usePins()
 
-  const recents = useSessionList(props.chatDirectory, () => true, PAGE)
-  const pinned = createMemo(() => recents.sessions().filter((session) => pins.has(session.id)))
-  const unpinned = createMemo(() => recents.sessions().filter((session) => !pins.has(session.id)))
+  // Recent: home, the old chat folder and every open project, newest first; Projects below for browsing
+  const recentDirectories = createMemo(() => {
+    const seen = new Set<string>()
+    return [props.homeDirectory(), props.chatDirectory(), ...projects().map((project) => project.worktree)].filter(
+      (dir): dir is string => {
+        if (!dir || seen.has(pathKey(dir))) return false
+        seen.add(pathKey(dir))
+        return true
+      },
+    )
+  })
+  const recents = useRecentSessions(
+    recentDirectories,
+    () => ({ home: props.homeDirectory(), chat: props.chatDirectory(), projects: projects() }),
+    PAGE,
+  )
+  const pinned = createMemo(() => recents.rows().filter((row) => pins.has(row.session.id)))
+  const unpinned = createMemo(() => recents.rows().filter((row) => !pins.has(row.session.id)))
   const [recentsExpanded, setRecentsExpanded] = createSignal(false)
   const shownRecents = createMemo(() => (recentsExpanded() ? unpinned() : unpinned().slice(0, RECENTS_SHOWN)))
   const recentsHaveMore = createMemo(
@@ -270,7 +322,7 @@ export function SidebarHome(props: SidebarHomeProps) {
       </div>
 
       <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]">
-        <NeedsYouSection projects={projects} chatDirectory={props.chatDirectory} />
+        <NeedsYouSection projects={projects} chatDirectory={props.chatDirectory} homeDirectory={props.homeDirectory} />
         <Show when={pinned().length > 0}>
           <section aria-labelledby="sidebar-pinned-label" class="pt-3">
             <div class={SECTION}>
@@ -280,7 +332,14 @@ export function SidebarHome(props: SidebarHomeProps) {
             </div>
             <ul class="flex flex-col gap-px">
               <For each={pinned()}>
-                {(session) => <SessionRow session={session} pinned onTogglePin={() => pins.toggle(session.id)} />}
+                {(row) => (
+                  <SessionRow
+                    session={row.session}
+                    tag={row.tag}
+                    pinned
+                    onTogglePin={() => pins.toggle(row.session.id)}
+                  />
+                )}
               </For>
             </ul>
           </section>
@@ -309,8 +368,13 @@ export function SidebarHome(props: SidebarHomeProps) {
           >
             <ul class="flex flex-col gap-px" data-component="sidebar-chat-list">
               <For each={shownRecents()}>
-                {(session) => (
-                  <SessionRow session={session} pinned={false} onTogglePin={() => pins.toggle(session.id)} />
+                {(row) => (
+                  <SessionRow
+                    session={row.session}
+                    tag={row.tag}
+                    pinned={false}
+                    onTogglePin={() => pins.toggle(row.session.id)}
+                  />
                 )}
               </For>
             </ul>
@@ -529,7 +593,14 @@ function ProjectRow(props: {
   )
 }
 
-function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolean; onTogglePin?: () => void }) {
+function SessionRow(props: {
+  session: Session
+  /** Where it runs, on rows of the Recent list: "~", the project's name, or an old chat. */
+  tag?: { kind: "home" | "chat" | "project"; name: string }
+  indent?: boolean
+  pinned?: boolean
+  onTogglePin?: () => void
+}) {
   const language = useLanguage()
   const dialog = useDialog()
   const navigate = useNavigate()
@@ -680,6 +751,18 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
           onDblClick={() => setEditing(true)}
         >
           <span class="flex-1 truncate">{title()}</span>
+          <Show when={props.tag}>
+            {(tag) => (
+              <span
+                data-slot="session-folder-tag"
+                data-kind={tag().kind}
+                class="max-w-[40%] shrink-0 truncate text-12-regular text-text-weaker group-hover/chat:hidden group-focus-within/chat:hidden"
+                title={props.session.directory}
+              >
+                {tag().kind === "chat" ? language.t("sidebar.mode.chat") : tag().name}
+              </span>
+            )}
+          </Show>
           <span class="flex w-3 justify-center group-hover/chat:hidden group-focus-within/chat:hidden">{status()}</span>
         </A>
         <DropdownMenu>
@@ -723,7 +806,11 @@ function SessionRow(props: { session: Session; indent?: boolean; pinned?: boolea
  * group is not shown when nothing waits. The app keeps no "reviewed" state, so unreviewed changes are
  * not listed.
  */
-function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirectory: Accessor<string | undefined> }) {
+function NeedsYouSection(props: {
+  projects: Accessor<LocalProject[]>
+  chatDirectory: Accessor<string | undefined>
+  homeDirectory: Accessor<string | undefined>
+}) {
   const language = useLanguage()
   const serverSync = useServerSync()
   const directories = createMemo(() => {
@@ -743,6 +830,8 @@ function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirect
       add(project.worktree, true)
       for (const sandbox of project.sandboxes ?? []) add(sandbox, false)
     }
+    const home = props.homeDirectory()
+    if (home) add(home, true)
     const chat = props.chatDirectory()
     if (chat) add(chat, true)
     return list
@@ -753,12 +842,13 @@ function NeedsYouSection(props: { projects: Accessor<LocalProject[]>; chatDirect
     withElsewhere(waitingSessions(attention()), serverSync().live.list(), (id) => serverSync().live.info(id)),
   )
   const place = (item: AttentionItem) => {
-    if (isChatDirectory(item.directory, props.chatDirectory())) return language.t("sidebar.mode.chat")
-    const key = pathKey(item.directory)
-    const project = props
-      .projects()
-      .find((p) => pathKey(p.worktree) === key || p.sandboxes?.some((dir) => pathKey(dir) === key))
-    return project ? displayName(project) : getFilename(item.directory)
+    const tag = folderTag({
+      directory: item.directory,
+      home: props.homeDirectory(),
+      chat: props.chatDirectory(),
+      projects: props.projects(),
+    })
+    return tag.kind === "chat" ? language.t("sidebar.mode.chat") : tag.name
   }
 
   return (
