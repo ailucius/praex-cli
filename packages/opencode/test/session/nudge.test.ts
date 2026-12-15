@@ -12,6 +12,22 @@ describe("nudgeReason", () => {
     expect(nudgeReason("stop", "**Next, I will try a different seed:**")).toBe("announce")
   })
 
+  // 15 Dec: after saving a memory the model said "Saved. I'll use tabs for indentation in all code going forward.",
+  // the nudge read it as an unfinished step, and the model had to answer a second time.
+  test("a standing promise about later work is not an announced next step", () => {
+    const done = { usedTools: true }
+    expect(nudgeReason("stop", "Saved. I'll use tabs for indentation in all code going forward.", done)).toBeUndefined()
+    expect(nudgeReason("stop", "Got it. I'll use tabs from now on.", done)).toBeUndefined()
+    expect(nudgeReason("stop", "Noted. I will write tests first in future sessions.", done)).toBeUndefined()
+    expect(nudgeReason("stop", "Understood, I'll check with you first next time.", done)).toBeUndefined()
+    expect(nudgeReason("stop", "Saved. I'll always use pnpm in this repo.", done)).toBeUndefined()
+  })
+
+  test("a real next step is still nudged, even after a promise word elsewhere", () => {
+    expect(nudgeReason("stop", "Now I'll run the tests.")).toBe("announce")
+    expect(nudgeReason("stop", "Done going forward with the plan. Let me fix the import:")).toBe("announce")
+  })
+
   test("a tool call written as text gets a nudge", () => {
     expect(nudgeReason("stop", "I checked the ratio.\n<image> </function> </tool_call>")).toBe("tool-as-text")
     expect(nudgeReason("stop", '<tool_call>\n{"name": "bash", "arguments": {"command": "ls"}}\n</tool_call>')).toBe(
@@ -50,7 +66,10 @@ describe("nudgeReason", () => {
     expect(nudgeReason("stop", "The model must wrap calls in `<tool_call>` tags.")).toBeUndefined()
     expect(nudgeReason("stop", "DeepSeek uses `<｜DSML｜ invoke>` inside code spans.")).toBeUndefined()
     expect(
-      nudgeReason("stop", 'The format is:\n```xml\n<tool_call>\n{"name": "bash"}\n</tool_call>\n```\nThat is all it needs.'),
+      nudgeReason(
+        "stop",
+        'The format is:\n```xml\n<tool_call>\n{"name": "bash"}\n</tool_call>\n```\nThat is all it needs.',
+      ),
     ).toBeUndefined()
   })
 
@@ -61,13 +80,13 @@ describe("nudgeReason", () => {
       nudgeReason("stop", `\`\`\`xml\n${padding}\n<tool_call>{"name":"bash"}</tool_call>\n\`\`\`\nDone.`),
     ).toBeUndefined()
     // Real leaked tool-call markup AFTER a >4000-char code block must still be caught (no false negative).
-    expect(
-      nudgeReason("stop", `\`\`\`txt\n${padding}\n\`\`\`\n<tool_call>{"name":"bash"}</tool_call>`),
-    ).toBe("tool-as-text")
+    expect(nudgeReason("stop", `\`\`\`txt\n${padding}\n\`\`\`\n<tool_call>{"name":"bash"}</tool_call>`)).toBe(
+      "tool-as-text",
+    )
     // A closed code block before the 4000-char boundary must not invert parity in the tail.
-    expect(
-      nudgeReason("stop", `\`\`\`txt\nshort\n\`\`\`\n${padding}\n<tool_call>{"name":"bash"}</tool_call>`),
-    ).toBe("tool-as-text")
+    expect(nudgeReason("stop", `\`\`\`txt\nshort\n\`\`\`\n${padding}\n<tool_call>{"name":"bash"}</tool_call>`)).toBe(
+      "tool-as-text",
+    )
     // A fence sitting directly across the 4000-char slice boundary keeps its parity.
     const prefix = "a".repeat(200) + "```"
     const body = "b".repeat(3999) + "\n```\n<tool_call>bash</tool_call>"
@@ -119,7 +138,9 @@ describe("nudgeReason", () => {
     const xtmlReasoning =
       '<|open|>response<|sep|><|close|>response<|sep|><|open|>tools<|sep|><|open|>call tool="todowrite" index="1"<|sep|><|open|>argument key="todos" type="array"<|sep|>[]<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>'
     expect(nudgeReason("stop", "", { usedTools: false, headless: true, reasoning: xtmlReasoning })).toBe("tool-as-text")
-    expect(nudgeReason("stop", "", { usedTools: false, headless: false, reasoning: xtmlReasoning })).toBe("tool-as-text")
+    expect(nudgeReason("stop", "", { usedTools: false, headless: false, reasoning: xtmlReasoning })).toBe(
+      "tool-as-text",
+    )
     expect(nudgeReason("stop", '<|open|>call tool="bash" index="1"<|sep|>', { usedTools: false })).toBe("tool-as-text")
     // Quoted XTML in markdown code remains ignored
     expect(nudgeReason("stop", "Kimi K3 uses `<|open|>tools<|sep|>` in its chat template.")).toBeUndefined()
@@ -129,12 +150,14 @@ describe("nudgeReason", () => {
     expect(nudgeReason("stop", "", { usedTools: false, headless: true, reasoning: "Let me inspect /app first." })).toBe(
       "empty",
     )
-    expect(
-      nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: true }),
-    ).toBe("empty")
+    expect(nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: true })).toBe(
+      "empty",
+    )
     // Normal headless text answers (e.g. identity checks) never trigger a nudge
     expect(nudgeReason("stop", "I was built by Praex.", { usedTools: false, headless: true })).toBeUndefined()
-    expect(nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: false })).toBeUndefined()
+    expect(
+      nudgeReason("stop", "Placeholder only; no tools were used.", { usedTools: false, headless: false }),
+    ).toBeUndefined()
   })
 })
 
@@ -179,7 +202,10 @@ describe("detectReasoningRepetition", () => {
     expect(detectReasoningRepetition("= **IV ".repeat(80))).toBe(false)
 
     // Normal varied reasoning never triggers
-    const normal = Array.from({ length: 80 }, (_, i) => `Step ${i}: check hypothesis ${i * 7} against file ${i}.py.`).join(" ")
+    const normal = Array.from(
+      { length: 80 },
+      (_, i) => `Step ${i}: check hypothesis ${i * 7} against file ${i}.py.`,
+    ).join(" ")
     expect(detectReasoningRepetition(normal)).toBe(false)
 
     // Markdown separators and repeated single-digit zeros never trigger
@@ -190,7 +216,9 @@ describe("detectReasoningRepetition", () => {
 
 describe("isPraexModel", () => {
   test("Praex model ids", () => {
-    for (const id of ["velox-iii", "velox-ii-baked", "faber-ii", "lucia-ii", "Velox"]) expect(SystemPrompt.isPraexModel(id)).toBe(true)
-    for (const id of ["qwen3.8-27b", "glm-5.3", "claude-sonnet-5-5", "veloxity", "gpt-5"]) expect(SystemPrompt.isPraexModel(id)).toBe(false)
+    for (const id of ["velox-iii", "velox-ii-baked", "faber-ii", "lucia-ii", "Velox"])
+      expect(SystemPrompt.isPraexModel(id)).toBe(true)
+    for (const id of ["qwen3.8-27b", "glm-5.3", "claude-sonnet-5-5", "veloxity", "gpt-5"])
+      expect(SystemPrompt.isPraexModel(id)).toBe(false)
   })
 })

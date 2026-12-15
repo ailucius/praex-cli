@@ -42,6 +42,11 @@ const ANNOUNCE = new RegExp(
   "i",
 )
 
+// 15 Dec: "Saved. I'll use tabs ... going forward." is a promise about later work, not the next step of this turn;
+// the nudge made the model answer a second time. A last sentence that says when the promise applies is left alone.
+const STANDING =
+  /\b(?:going forward|from now on|from here on|in (?:the )?future|in future sessions|next time|always|whenever|every time|each time)\b/i
+
 const TOOL_AS_TEXT =
   /<\/?tool_call>|<function=[\w.-]+>|<\/function>|<invoke\s+name=|<[|｜]tool[_▁]call|<\/?[|｜]DSML[|｜]|<\|open\|>(?:tools<\|sep\|>|call\s+tool=)/i
 
@@ -99,13 +104,21 @@ export function nudgeReason(
   if (ctx?.headless && !ctx?.usedTools && /^placeholder\s+only\b/i.test(t)) return "empty"
   if (TOOL_AS_TEXT.test(tailWithoutCode(t))) return "tool-as-text"
   if (t.endsWith("```")) return
-  const lines = t.split("\n").map((l) => l.trim()).filter(Boolean)
+  const lines = t
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
   const last = (lines.at(-1) ?? "").replace(/^[\s>*_#-]+|[\s*_]+$/g, "")
   if (!last) return
   // A question is never an announcement. A tool-less question is a real one (bare Q&A or a clarification).
   if (/[?？]$/.test(last)) return ctx?.headless && ctx.usedTools ? "question" : undefined
-  const sentence = last.split(/(?<=[.!])\s+/).filter(Boolean).at(-1) ?? last
+  const sentence =
+    last
+      .split(/(?<=[.!])\s+/)
+      .filter(Boolean)
+      .at(-1) ?? last
   if (!ANNOUNCE.test(sentence)) return
+  if (STANDING.test(sentence)) return
   // An announcement that ends the message: "Let me run the tests:" or "Now I'll fix the import." (a short
   // last sentence; a long one is usually part of a finished explanation).
   if (/[:…]$|\.\.\.$/.test(last) || sentence.length <= 160) return "announce"
