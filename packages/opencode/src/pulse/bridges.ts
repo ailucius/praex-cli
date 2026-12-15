@@ -537,7 +537,7 @@ export const realImapClient: ImapClient = {
         }
       })
 
-      socket.on("error", (err) => done(new Error(`IMAP TLS error: ${err.message}`)))
+      socket.on("error", (err: Error) => done(new Error(`IMAP TLS error: ${err.message}`)))
       socket.on("close", () => {
         if (!settled) done(new Error("IMAP connection closed unexpectedly."))
       })
