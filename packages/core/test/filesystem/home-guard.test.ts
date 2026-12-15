@@ -35,6 +35,31 @@ describe("HomeGuard.isHome", () => {
   })
 })
 
+describe("HomeGuard.isHome through symlinks", () => {
+  // Fedora Atomic: /home is a link to /var/home
+  const links: Record<string, string> = { "/home/ana": "/var/home/ana", "/Users/Ana": "/Volumes/Data/Users/Ana" }
+  const real = (p: string) => links[p] ?? p
+
+  test("a symlinked home matches its real folder, either way round", () => {
+    expect(HomeGuard.isHome("/var/home/ana", "/home/ana", "linux", real)).toBe(true)
+    expect(HomeGuard.isHome("/home/ana", "/var/home/ana", "linux", real)).toBe(true)
+    expect(HomeGuard.plan("/var/home/ana", "/home/ana", "linux", real)).toEqual({ watch: false, index: "bounded" })
+  })
+
+  test("a folder inside the real home is still not home", () => {
+    expect(HomeGuard.isHome("/var/home/ana/dev", "/home/ana", "linux", real)).toBe(false)
+  })
+
+  test("the case rule still holds after resolving", () => {
+    expect(HomeGuard.isHome("/volumes/data/users/ana", "/Users/Ana", "darwin", real)).toBe(true)
+    expect(HomeGuard.isHome("/VAR/home/ana", "/home/ana", "linux", real)).toBe(false)
+  })
+
+  test("realpath falls back to the path itself when it cannot resolve", () => {
+    expect(HomeGuard.realpath("/no/such/folder/praex-test")).toBe("/no/such/folder/praex-test")
+  })
+})
+
 describe("HomeGuard.plan", () => {
   test("home gets no recursive watcher and no full index", () => {
     expect(HomeGuard.plan("/home/ana", "/home/ana", "linux")).toEqual({ watch: false, index: "bounded" })

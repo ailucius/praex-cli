@@ -51,13 +51,19 @@ function provide(directory: string, vcs?: Location.Interface["vcs"]) {
 
 function withTmp<A, E, R>(
   f: (directory: string, vcs?: Location.Interface["vcs"]) => Effect.Effect<A, E, R>,
-  options?: { git?: boolean; home?: boolean; init?: (directory: string) => Promise<void> },
+  options?: { git?: boolean; home?: boolean | "symlink"; init?: (directory: string) => Promise<void> },
 ) {
   const previous = process.env.OPENCODE_TEST_HOME
   return Effect.acquireRelease(
     Effect.promise(async () => {
       const tmp = await tmpdir()
-      if (options?.home) process.env.OPENCODE_TEST_HOME = tmp.path
+      if (options?.home === true) process.env.OPENCODE_TEST_HOME = tmp.path
+      if (options?.home === "symlink") {
+        // home spelled through a symlink (/home -> /var/home on Fedora Atomic), the session in the real folder
+        const link = `${tmp.path}-home-link`
+        await fs.symlink(tmp.path, link)
+        process.env.OPENCODE_TEST_HOME = link
+      }
       if (!options?.git) return { tmp, vcs: undefined }
       await $`git init`.cwd(tmp.path).quiet()
       await $`git config core.fsmonitor false`.cwd(tmp.path).quiet()
@@ -73,6 +79,7 @@ function withTmp<A, E, R>(
         Effect.ensuring(
           Effect.sync(() => {
             if (!options?.home) return
+            if (options.home === "symlink") void fs.rm(`${tmp.path}-home-link`, { force: true })
             if (previous === undefined) delete process.env.OPENCODE_TEST_HOME
             else process.env.OPENCODE_TEST_HOME = previous
           }),
@@ -203,6 +210,18 @@ describeWatcher("Watcher", () => {
           yield* noUpdate((event) => event.file === file, fs.writeFileString(file, "home"), 1_000)
         }),
       { home: true },
+    ),
+  )
+
+  it.live("does not watch a home reached through a symlink", () =>
+    withTmp(
+      (directory) =>
+        Effect.gen(function* () {
+          const fs = yield* FSUtil.Service
+          const file = path.join(directory, "in-linked-home.txt")
+          yield* noUpdate((event) => event.file === file, fs.writeFileString(file, "home"), 1_000)
+        }),
+      { home: "symlink" },
     ),
   )
 

@@ -1,5 +1,6 @@
 export * as HomeGuard from "./home-guard"
 
+import fs from "fs"
 import path from "path"
 
 /**
@@ -17,11 +18,31 @@ export const BOUNDS = { depth: 4, files: 5_000 } as const
  */
 export const SKIP: readonly string[] = ["node_modules", "/Library", "/Downloads", "/snap", "/AppData"]
 
-/** True when `directory` is exactly the user's home folder: not a folder inside it, not one above it. */
-export function isHome(directory: string, home: string, platform: NodeJS.Platform = process.platform) {
+/** The real path of `filepath` (symlinks resolved), or the path itself when it cannot be resolved. */
+export function realpath(filepath: string) {
+  try {
+    return fs.realpathSync(filepath)
+  } catch {
+    return filepath
+  }
+}
+
+type Real = (filepath: string) => string
+
+/**
+ * True when `directory` is exactly the user's home folder: not a folder inside it, not one above it. Both are
+ * compared as real paths (`real`), so a symlinked home (/home -> /var/home on Fedora Atomic) still matches;
+ * case is ignored on macOS and Windows. The default `real` leaves paths as they are, which keeps this pure.
+ */
+export function isHome(
+  directory: string,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+  real: Real = (filepath) => filepath,
+) {
   if (!home) return false
-  const a = path.resolve(directory)
-  const b = path.resolve(home)
+  const a = path.resolve(real(path.resolve(directory)))
+  const b = path.resolve(real(path.resolve(home)))
   if (platform === "darwin" || platform === "win32") return a.toLowerCase() === b.toLowerCase()
   return a === b
 }
@@ -29,8 +50,14 @@ export function isHome(directory: string, home: string, platform: NodeJS.Platfor
 /**
  * What a session folder gets. Home gets no recursive file watcher (on Linux nothing in home is skipped, so the
  * whole tree would be watched) and no full file index; any other folder is watched and indexed as before.
+ * The server passes `realpath` as `real`.
  */
-export function plan(directory: string, home: string, platform: NodeJS.Platform = process.platform) {
-  const atHome = isHome(directory, home, platform)
+export function plan(
+  directory: string,
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+  real: Real = (filepath) => filepath,
+) {
+  const atHome = isHome(directory, home, platform, real)
   return { watch: !atHome, index: atHome ? ("bounded" as const) : ("full" as const) }
 }

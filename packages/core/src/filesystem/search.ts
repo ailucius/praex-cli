@@ -327,7 +327,8 @@ export const fffLayer = Layer.effect(
 export const defaultLayer = Layer.unwrap(
   Effect.gen(function* () {
     const location = yield* Location.Service
-    if (HomeGuard.plan(location.directory, Global.Path.home).index === "bounded") return homeLayer
+    if (HomeGuard.plan(location.directory, Global.Path.home, process.platform, HomeGuard.realpath).index === "bounded")
+      return homeLayer
     return Flag.OPENCODE_DISABLE_FFF || !Fff.available() ? ripgrepLayer : fffLayer
   }),
 )

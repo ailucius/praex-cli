@@ -122,6 +122,32 @@ describe("FileSystem", () => {
     ),
   )
 
+  it.live("a home reached through a symlink is still treated as home", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const real = path.join(directory, "real-home")
+        const link = path.join(directory, "home-link")
+        const deep = path.join(real, "a", "b", "c", "d", "e")
+        yield* Effect.promise(() => fs.mkdir(deep, { recursive: true }))
+        yield* Effect.promise(() => fs.symlink(real, link))
+        yield* Effect.promise(() => fs.writeFile(path.join(real, "a", "shallow-needle.txt"), ""))
+        yield* Effect.promise(() => fs.writeFile(path.join(deep, "deep-needle.txt"), ""))
+        const previous = process.env.OPENCODE_TEST_HOME
+        process.env.OPENCODE_TEST_HOME = link
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_TEST_HOME
+            else process.env.OPENCODE_TEST_HOME = previous
+          }),
+        )
+        const found = yield* Effect.gen(function* () {
+          return yield* (yield* FileSystem.Service).find({ query: "needle", type: "file" })
+        }).pipe(provide(real))
+        expect(found.map((entry) => entry.path)).toEqual([RelativePath.make(path.join("a", "shallow-needle.txt"))])
+      }),
+    ),
+  )
+
   it.live("rejects lexical escapes", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

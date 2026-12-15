@@ -116,7 +116,10 @@ export const layer = Layer.effect(
       .flatMap((item) => item.info.watcher?.ignore ?? [])
     // Never a recursive watch on the home folder itself: on Linux nothing there is skipped, so it would watch
     // every file the user has. A .git in home (dotfiles) is still watched below, as for any repository.
-    if ((yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) && HomeGuard.plan(location.directory, Global.Path.home).watch) {
+    if (
+      (yield* Flag.OPENCODE_EXPERIMENTAL_FILEWATCHER) &&
+      HomeGuard.plan(location.directory, Global.Path.home, process.platform, HomeGuard.realpath).watch
+    ) {
       yield* Effect.forkScoped(
         subscribe(location.directory, [...Ignore.PATTERNS, ...config, ...protecteds(location.directory)]),
       )
