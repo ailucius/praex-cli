@@ -118,12 +118,11 @@ export function HomeComposerStart() {
 /**
  * 15 Dec: the folder chip, where the session runs: "~" for home, the project's name for a project, "Chat" for
  * an old chat. With no messages yet it is the folder/project picker and moves the new session (opens the
- * picked folder's new-session page); once there are messages it offers a new session in another folder.
+ * picked folder's new-session page, taking the typed draft along); once there are messages it offers a new
+ * session in another folder.
  */
 export function ComposerFolderChip(props: { compact?: boolean }) {
   const sdk = useSDK()
-  const sync = useSync()
-  const params = useParams()
   const language = useLanguage()
   const chatDir = useChatDirectory()
   const home = useHomeProjects()
@@ -131,13 +130,12 @@ export function ComposerFolderChip(props: { compact?: boolean }) {
     folderTag({ directory: sdk().directory, home: home.home(), chat: chatDir(), projects: home.projects() }),
   )
   const label = () => (tag().kind === "chat" ? language.t("sidebar.mode.chat") : tag().name)
-  const hasMessages = createMemo(() => !!params.id && (sync().data.message[params.id]?.length ?? 0) > 0)
   const options = createMemo(() =>
     chipOptions({
       directory: sdk().directory,
       home: home.home(),
       projects: home.projects(),
-      hasMessages: hasMessages(),
+      hasMessages: !home.moving(),
     }),
   )
   return (

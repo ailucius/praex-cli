@@ -1,5 +1,5 @@
 import { createMemo, For, type JSX, Match, onMount, Show, Switch } from "solid-js"
-import { A, useNavigate, useParams } from "@solidjs/router"
+import { A, useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { DateTime } from "luxon"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { getFilename } from "@opencode-ai/core/util/path"
@@ -13,10 +13,12 @@ import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
 import { useServer } from "@/context/server"
 import { useServerSync } from "@/context/server-sync"
+import { useSync } from "@/context/sync"
+import { useTabs } from "@/context/tabs"
 import { useAttentionDirectories, useMinuteClock, useUnreviewed, useUnseen } from "@/hooks/use-session-attention"
 import { displayName } from "@/pages/layout/helpers"
 import { useChatDirectory } from "@/utils/chat-workspace"
-import { chipOptions, isHomeDirectory, projectFolders } from "@/utils/session-folder"
+import { carryDraft, chipOptions, isHomeDirectory, projectFolders } from "@/utils/session-folder"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, pickUpSessions } from "@/utils/session-attention"
 import { sessionTitle } from "@/utils/session-title"
@@ -36,8 +38,15 @@ export function useHomeProjects() {
   const language = useLanguage()
   const pickDirectory = useDirectoryPicker()
 
+  const prompt = usePrompt()
+  const tabs = useTabs()
+  const sync = useSync()
+  const [search] = useSearchParams<{ draftId?: string }>()
+
   const home = createMemo(() => serverSync().data.path.home || undefined)
   const projects = createMemo(() => projectFolders(layout.projects.list(), { home: home(), chat: chatDir() }))
+  // a session with no messages yet moves when another folder is picked; one with messages starts a new one there
+  const moving = createMemo(() => !params.id || (sync().data.message[params.id]?.length ?? 0) === 0)
   const current = createMemo(() => {
     const key = pathKey(sdk().directory)
     return projects().find(
@@ -60,6 +69,17 @@ export function useHomeProjects() {
       layout.projects.open(worktree)
       server.projects.touch(worktree)
     }
+    // a draft tab keeps its own prompt: only its folder changes (as the composer's picker does)
+    if (search.draftId) {
+      tabs.updateDraft(search.draftId, { server: server.key, directory: worktree })
+      return
+    }
+    // moving a new session: the typed text and images go along to the other folder's composer
+    const draft = moving() ? carryDraft(prompt.current()) : undefined
+    if (draft) {
+      prompt.set(draft, prompt.cursor(), { dir: base64Encode(worktree) })
+      prompt.reset()
+    }
     navigate(`/${base64Encode(worktree)}/session`)
   }
   const openFolder = () => {
@@ -73,7 +93,7 @@ export function useHomeProjects() {
       },
     })
   }
-  return { home, projects, current, name, select, openFolder }
+  return { home, projects, current, name, moving, select, openFolder }
 }
 
 export type PickerItem = { kind: "home" | "project"; worktree: string; name: string; current: boolean }

@@ -1,4 +1,5 @@
 import { getFilename } from "@opencode-ai/core/util/path"
+import type { Prompt } from "@/context/prompt"
 import { CHAT_AGENT, isChatDirectory } from "./chat-workspace"
 import { pathKey } from "./path-key"
 
@@ -98,4 +99,26 @@ export function chipOptions(input: {
   ].map((item) => ({ ...item, current: pathKey(item.worktree) === pathKey(current) }))
   if (!input.hasMessages) return { mode: "move" as const, items }
   return { mode: "new" as const, items: items.filter((item) => !item.current) }
+}
+
+/**
+ * The draft to take along when a new session moves to another folder (the folder chip): text, agent mentions
+ * and images as they are; a file mention becomes the text that was typed, since its path belongs to the old
+ * folder. Undefined when nothing was typed, so an empty composer never overwrites the other folder's draft.
+ */
+export function carryDraft(prompt: Prompt): Prompt | undefined {
+  const typed = prompt.some((part) => part.type !== "text" || part.content.length > 0)
+  if (!typed) return
+  const out: Prompt = []
+  for (const part of prompt) {
+    const next =
+      part.type === "file" ? { type: "text" as const, content: part.content, start: part.start, end: part.end } : part
+    const last = out[out.length - 1]
+    if (next.type === "text" && last?.type === "text") {
+      out[out.length - 1] = { ...last, content: last.content + next.content, end: next.end }
+      continue
+    }
+    out.push(next)
+  }
+  return out
 }

@@ -320,7 +320,12 @@ export const { use: usePrompt, provider: PromptProvider } = createSimpleContext(
           session().context.updateComment(path, commentID, next),
         replaceComments: (items: FileContextItem[]) => session().context.replaceComments(items),
       },
-      set: (prompt: Prompt, cursorPosition?: number, scope?: Scope) => pick(scope).set(prompt, cursorPosition),
+      set: (prompt: Prompt, cursorPosition?: number, scope?: Scope) => {
+        const target = pick(scope)
+        // another scope's store loads from disk first; set it after, so its stored draft cannot overwrite this one
+        if (!scope || target.ready() || !target.ready.promise) return target.set(prompt, cursorPosition)
+        void target.ready.promise.then(() => target.set(prompt, cursorPosition))
+      },
       reset: (scope?: Scope) => pick(scope).reset(),
     }
   },

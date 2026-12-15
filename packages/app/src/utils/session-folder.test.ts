@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   agentsForFolder,
+  carryDraft,
   chatRedirect,
   chipOptions,
   folderTag,
@@ -167,5 +168,31 @@ describe("chipOptions (the composer's folder chip)", () => {
   test("before home is known, only projects are offered", () => {
     const result = chipOptions({ directory: "/home/ana/dev/app", home: undefined, projects, hasMessages: false })
     expect(result.items.map((item) => item.kind)).toEqual(["project", "project"])
+  })
+})
+
+describe("carryDraft (moving a new session to another folder keeps what was typed)", () => {
+  test("nothing typed: nothing to carry", () => {
+    expect(carryDraft([{ type: "text", content: "", start: 0, end: 0 }])).toBeUndefined()
+    expect(carryDraft([])).toBeUndefined()
+  })
+
+  test("text, agent mentions and images go along as they are", () => {
+    const image = { type: "image" as const, id: "img1", filename: "a.png", mime: "image/png", dataUrl: "data:x" }
+    const prompt = [
+      { type: "text" as const, content: "ask ", start: 0, end: 4 },
+      { type: "agent" as const, name: "plan", content: "@plan", start: 4, end: 9 },
+      image,
+    ]
+    expect(carryDraft(prompt)).toEqual(prompt)
+  })
+
+  test("a file mention from the old folder stays as the text that was typed", () => {
+    const result = carryDraft([
+      { type: "text", content: "fix ", start: 0, end: 4 },
+      { type: "file", path: "src/a.ts", content: "@src/a.ts", start: 4, end: 13 },
+      { type: "text", content: " now", start: 13, end: 17 },
+    ])
+    expect(result).toEqual([{ type: "text", content: "fix @src/a.ts now", start: 0, end: 17 }])
   })
 })
