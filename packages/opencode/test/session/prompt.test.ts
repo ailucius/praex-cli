@@ -4073,3 +4073,77 @@ it.instance(
     }),
   30_000,
 )
+
+it.instance(
+  "12-16: self verification mode runs one same-context pass and blind mode cleans leftover workspace files",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+
+      // Part A: PRAEX_VERIFY_BEFORE_FINISH=self runs single-pass same-context self-check
+      const selfSession = yield* sessions.create({
+        title: "Self verify mode",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: selfSession.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create self.txt" }],
+      })
+      yield* llm.tool("write", { filePath: "self.txt", content: "v1\n" })
+      yield* llm.text("Initial self done.")
+      yield* llm.text("Re-verified self.txt.")
+
+      process.env.PRAEX_HEADLESS = "1"
+      process.env.PRAEX_VERIFY_BEFORE_FINISH = "self"
+      const selfRes = yield* prompt.loop({ sessionID: selfSession.id }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            delete process.env.PRAEX_HEADLESS
+            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
+          }),
+        ),
+      )
+      expect(yield* llm.calls).toBe(3)
+      const selfHit = JSON.stringify(((yield* llm.hits)[2]!.body as Record<string, any>).messages ?? [])
+      expect(selfHit).toContain("Before finalizing, run one brief end-to-end verification pass")
+      expect(selfRes.parts.some((p) => p.type === "text" && p.text === "Re-verified self.txt.")).toBe(true)
+
+      // Part B: PRAEX_VERIFY_BEFORE_FINISH=blind removes cache/probe files created by verifier bash commands
+      const blindSession = yield* sessions.create({
+        title: "Blind verify cleanup",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: blindSession.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create clean.txt" }],
+      })
+      yield* llm.tool("write", { filePath: "clean.txt", content: "ok\n" })
+      yield* llm.text("Clean deliverable ready.")
+      yield* llm.tool("bash", {
+        command: "mkdir -p .pytest_cache && echo junk > .pytest_cache/data && echo tmp > probe_leftover.txt",
+        description: "simulate verifier test run creating cache files",
+      })
+      yield* llm.text("Verified clean.txt.\n\nVERDICT: PASS")
+
+      process.env.PRAEX_HEADLESS = "1"
+      process.env.PRAEX_VERIFY_BEFORE_FINISH = "blind"
+      yield* prompt.loop({ sessionID: blindSession.id }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            delete process.env.PRAEX_HEADLESS
+            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
+          }),
+        ),
+      )
+      expect(existsSync(path.join(dir, "clean.txt"))).toBe(true)
+      expect(existsSync(path.join(dir, ".pytest_cache"))).toBe(false)
+      expect(existsSync(path.join(dir, "probe_leftover.txt"))).toBe(false)
+    }),
+  30_000,
+)

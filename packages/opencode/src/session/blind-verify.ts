@@ -16,6 +16,14 @@ const MAX_SNAPSHOT_CHARS = 4_000
 const MAX_FINDINGS_CHARS = 8_000
 const MAX_TOP_LEVEL_ENTRIES = 40
 const MAX_TOUCHED_FILES = 40
+const MAX_INVENTORY_ENTRIES = 50_000
+const MAX_INVENTORY_DEPTH = 10
+
+export type WorkspaceInventory = {
+  complete: boolean
+  entries: Set<string>
+  gitUntracked?: Set<string>
+}
 
 export type VerifyVerdict = "pass" | "fail" | "inconclusive"
 
@@ -97,6 +105,141 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
     return { ok: false, stdout: "" }
   }
   return { ok: true, stdout: (res.stdout ?? "").trim() }
+}
+
+function listGitUntrackedAndIgnored(cwd: string): Set<string> | undefined {
+  const probe = runGit(cwd, ["rev-parse", "--is-inside-work-tree"])
+  if (!probe.ok || probe.stdout !== "true") return undefined
+  const res = spawnSync("git", ["status", "--porcelain", "--ignored", "-z", "--untracked-files=all"], {
+    cwd,
+    encoding: "utf-8",
+    timeout: SNAPSHOT_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  if (res.error || res.status !== 0) return undefined
+  const out = new Set<string>()
+  for (const record of (res.stdout ?? "").split("\0")) {
+    if (record.length < 4) continue
+    const code = record.slice(0, 2)
+    if (code !== "??" && code !== "!!") continue
+    const rel = record.slice(3).replace(/\/+$/, "")
+    if (rel && rel !== ".git" && !rel.startsWith(".git/")) out.add(rel)
+  }
+  return out
+}
+
+function walkWorkspace(workdir: string): { complete: boolean; entries: Set<string> } {
+  const entries = new Set<string>()
+  let complete = true
+
+  const walk = (absDir: string, relPrefix: string, depth: number) => {
+    if (!complete || depth > MAX_INVENTORY_DEPTH) {
+      if (depth > MAX_INVENTORY_DEPTH) complete = false
+      return
+    }
+    let dirEntries: fs.Dirent[]
+    try {
+      dirEntries = fs.readdirSync(absDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of dirEntries) {
+      if (entry.name === ".git") continue
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+      if (entries.size >= MAX_INVENTORY_ENTRIES) {
+        complete = false
+        return
+      }
+      entries.add(rel)
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        walk(path.join(absDir, entry.name), rel, depth + 1)
+        if (!complete) return
+      }
+    }
+  }
+
+  walk(workdir, "", 0)
+  return { complete, entries }
+}
+
+/**
+ * Snapshot all existing workspace paths before the blind verifier runs so any
+ * test caches, build artifacts, or probe files it creates via shell commands
+ * can be removed deterministically afterward.
+ */
+export function captureWorkspaceInventory(workdir: string): WorkspaceInventory {
+  const walked = walkWorkspace(workdir)
+  if (walked.complete) {
+    return { complete: true, entries: walked.entries }
+  }
+  const gitUntracked = listGitUntrackedAndIgnored(workdir)
+  return { complete: false, entries: walked.entries, gitUntracked }
+}
+
+function isSafeWorkspaceTarget(workdir: string, rel: string): string | undefined {
+  if (!rel || rel === "." || rel === ".git" || rel.startsWith(".git/")) return undefined
+  const root = path.resolve(workdir)
+  const target = path.resolve(root, rel)
+  const check = path.relative(root, target)
+  if (!check || check.startsWith("..") || path.isAbsolute(check)) return undefined
+  return target
+}
+
+/**
+ * Remove any files, symlinks, or directories created inside `workdir` after
+ * `before` was captured. Fails safe (deletes nothing) if the workspace exceeded
+ * the walk cap and git fallback was unavailable.
+ */
+export function cleanupNewWorkspaceEntries(
+  workdir: string,
+  before: WorkspaceInventory,
+): { removed: string[] } {
+  const candidates: string[] = []
+  if (before.complete) {
+    const after = walkWorkspace(workdir)
+    for (const rel of after.entries) {
+      if (!before.entries.has(rel)) {
+        candidates.push(rel)
+      }
+    }
+  } else if (before.gitUntracked) {
+    const afterUntracked = listGitUntrackedAndIgnored(workdir)
+    if (afterUntracked) {
+      for (const rel of afterUntracked) {
+        if (!before.gitUntracked.has(rel)) {
+          candidates.push(rel)
+        }
+      }
+    }
+  } else {
+    return { removed: [] }
+  }
+
+  // Delete deepest paths first so files inside new directories go before parent dirs.
+  candidates.sort((a, b) => {
+    const da = a.split("/").length
+    const db = b.split("/").length
+    if (da !== db) return db - da
+    return b.localeCompare(a)
+  })
+
+  const removed: string[] = []
+  for (const rel of candidates) {
+    const target = isSafeWorkspaceTarget(workdir, rel)
+    if (!target) continue
+    try {
+      const stat = fs.lstatSync(target)
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        fs.rmSync(target, { recursive: true, force: true })
+      } else {
+        fs.rmSync(target, { force: true })
+      }
+      removed.push(rel)
+    } catch {
+      // Already removed (for example by a parent removal) or inaccessible.
+    }
+  }
+  return { removed }
 }
 
 /**

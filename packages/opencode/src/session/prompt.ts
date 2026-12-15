@@ -24,10 +24,11 @@ import MAX_STEPS from "../session/prompt/max-steps.txt"
 import {
   MAX_NUDGES,
   NUDGE_TEXT,
+  VERIFY_BEFORE_FINISH_PROMPT,
   isHeadless,
-  isVerifyBeforeFinishEnabled,
   nudgeReason,
   shouldVerifyBeforeFinish,
+  verifyBeforeFinishMode,
 } from "./nudge"
 import * as BlindVerify from "./blind-verify"
 import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
@@ -1444,11 +1445,13 @@ export const layer = Layer.effect(
                 if (part.type === "tool") turnToolCalls++
               }
             }
+            const verifyMode = verifyBeforeFinishMode()
+            const maxVerifyRounds = verifyMode === "self" ? 1 : BlindVerify.MAX_VERIFY_ROUNDS
             if (
               shouldVerifyBeforeFinish({
-                enabled: isVerifyBeforeFinishEnabled(),
+                enabled: verifyMode !== "off",
                 roundsRun: verifyRounds,
-                maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                maxRounds: maxVerifyRounds,
                 headless: isHeadless(),
                 parentID: session.parentID,
                 agent: lastUser.agent,
@@ -1461,6 +1464,32 @@ export const layer = Layer.effect(
               })
             ) {
               verifyRounds++
+              if (verifyMode === "self") {
+                yield* Effect.logInfo("running opt-in pre-exit self-verification pass", {
+                  "session.id": sessionID,
+                  turnToolCalls,
+                })
+                const verifyMsg: SessionV1.User = {
+                  id: MessageID.ascending(),
+                  sessionID,
+                  role: "user",
+                  time: { created: Date.now() },
+                  agent: lastUser.agent,
+                  model: lastUser.model,
+                  ...(lastUser.format ? { format: lastUser.format } : {}),
+                  ...(lastUser.system ? { system: lastUser.system } : {}),
+                }
+                yield* sessions.updateMessage(verifyMsg)
+                yield* sessions.updatePart({
+                  id: PartID.ascending(),
+                  messageID: verifyMsg.id,
+                  sessionID,
+                  type: "text",
+                  text: VERIFY_BEFORE_FINISH_PROMPT,
+                  synthetic: true,
+                } satisfies SessionV1.TextPart)
+                continue
+              }
               const verifyAgent = yield* agents.get(BlindVerify.VERIFY_AGENT_NAME)
               if (verifyAgent) {
                 const workdir = ctx.worktree && ctx.worktree !== "/" ? ctx.worktree : ctx.directory
@@ -1494,6 +1523,7 @@ export const layer = Layer.effect(
                     ),
                   )
                 if (childSession) {
+                  const beforeInventory = BlindVerify.captureWorkspaceInventory(workdir)
                   yield* Effect.logInfo("running fresh-context blind verification pass", {
                     "session.id": sessionID,
                     "verify.session.id": childSession.id,
@@ -1512,6 +1542,19 @@ export const layer = Layer.effect(
                     agent: verifyAgent.name,
                     parts: [{ type: "text", text: verifyPrompt }],
                   }).pipe(
+                    Effect.ensuring(
+                      Effect.gen(function* () {
+                        const cleaned = BlindVerify.cleanupNewWorkspaceEntries(workdir, beforeInventory)
+                        if (cleaned.removed.length > 0) {
+                          yield* Effect.logInfo("cleaned leftover workspace entries from blind verification", {
+                            "session.id": sessionID,
+                            "verify.session.id": childSession.id,
+                            round: verifyRounds,
+                            removedCount: cleaned.removed.length,
+                          })
+                        }
+                      }),
+                    ),
                     Effect.catchCause((cause) =>
                       Cause.hasInterruptsOnly(cause)
                         ? Effect.failCause(cause as Cause.Cause<never>)

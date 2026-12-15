@@ -8,6 +8,8 @@ import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import {
   MAX_VERIFY_ROUNDS,
   buildBlindVerifyPrompt,
+  captureWorkspaceInventory,
+  cleanupNewWorkspaceEntries,
   collectTouchedFiles,
   collectWorkspaceSnapshot,
   extractOriginalRequest,
@@ -256,5 +258,47 @@ describe("blind-verify", () => {
     const fb2 = formatVerifyFeedback({ findings: "1. RMSE was 1.80 > 1.75", round: 2, maxRounds: 2 })
     expect(fb2).toContain("round 2/2")
     expect(fb2).toContain("final verification feedback")
+  })
+
+  test("captureWorkspaceInventory and cleanupNewWorkspaceEntries remove verifier-created caches and probes while preserving pre-existing files", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "praex-verify-cleanup-"))
+    try {
+      const workdir = path.join(tmpRoot, "app")
+      fs.mkdirSync(path.join(workdir, "src"), { recursive: true })
+      fs.mkdirSync(path.join(workdir, ".git"), { recursive: true })
+      fs.writeFileSync(path.join(workdir, "answer.py"), "print('ok')\n")
+      fs.writeFileSync(path.join(workdir, "src", "lib.py"), "x = 1\n")
+      fs.writeFileSync(path.join(workdir, ".git", "HEAD"), "ref: refs/heads/main\n")
+
+      const before = captureWorkspaceInventory(workdir)
+      expect(before.complete).toBe(true)
+
+      // Simulate verifier running pytest + writing temp probe files inside the workspace
+      fs.mkdirSync(path.join(workdir, ".pytest_cache", "v", "cache"), { recursive: true })
+      fs.writeFileSync(path.join(workdir, ".pytest_cache", "v", "cache", "nodeids"), "[]\n")
+      fs.mkdirSync(path.join(workdir, "src", "__pycache__"), { recursive: true })
+      fs.writeFileSync(path.join(workdir, "src", "__pycache__", "lib.cpython-312.pyc"), "bytecode")
+      fs.writeFileSync(path.join(workdir, "src", "verifier_probe.py"), "assert True\n")
+      fs.writeFileSync(path.join(workdir, "leftover.log"), "junk\n")
+
+      const { removed } = cleanupNewWorkspaceEntries(workdir, before)
+      expect(removed.length).toBeGreaterThanOrEqual(4)
+      expect(fs.existsSync(path.join(workdir, ".pytest_cache"))).toBe(false)
+      expect(fs.existsSync(path.join(workdir, "src", "__pycache__"))).toBe(false)
+      expect(fs.existsSync(path.join(workdir, "src", "verifier_probe.py"))).toBe(false)
+      expect(fs.existsSync(path.join(workdir, "leftover.log"))).toBe(false)
+      // Pre-existing files, dirs, and .git stay untouched
+      expect(fs.readFileSync(path.join(workdir, "answer.py"), "utf-8")).toBe("print('ok')\n")
+      expect(fs.readFileSync(path.join(workdir, "src", "lib.py"), "utf-8")).toBe("x = 1\n")
+      expect(fs.readFileSync(path.join(workdir, ".git", "HEAD"), "utf-8")).toBe("ref: refs/heads/main\n")
+
+      // Fail-safe: incomplete inventory without git fallback deletes nothing
+      fs.writeFileSync(path.join(workdir, "keep.txt"), "safe\n")
+      const noop = cleanupNewWorkspaceEntries(workdir, { complete: false, entries: new Set() })
+      expect(noop.removed).toEqual([])
+      expect(fs.existsSync(path.join(workdir, "keep.txt"))).toBe(true)
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 })

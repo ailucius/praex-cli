@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { detectReasoningRepetition, nudgeReason, shouldVerifyBeforeFinish } from "../../src/session/nudge"
+import {
+  detectReasoningRepetition,
+  nudgeReason,
+  shouldVerifyBeforeFinish,
+  verifyBeforeFinishMode,
+} from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
 describe("nudgeReason", () => {
@@ -175,6 +180,16 @@ describe("shouldVerifyBeforeFinish", () => {
     editedFiles: true,
     toolCallCount: 6,
   }
+
+  test("verifyBeforeFinishMode distinguishes off, self, and blind cleanly", () => {
+    expect(verifyBeforeFinishMode(undefined)).toBe("off")
+    expect(verifyBeforeFinishMode("")).toBe("off")
+    expect(verifyBeforeFinishMode("0")).toBe("off")
+    expect(verifyBeforeFinishMode("self")).toBe("self")
+    expect(verifyBeforeFinishMode("SELF")).toBe("self")
+    expect(verifyBeforeFinishMode("blind")).toBe("blind")
+    expect(verifyBeforeFinishMode("1")).toBe("blind")
+  })
 
   test("fires on multi-step headless engineering turns up to maxRounds when explicitly enabled", () => {
     expect(shouldVerifyBeforeFinish(base)).toBe(true)
