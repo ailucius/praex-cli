@@ -7,8 +7,12 @@ import {
   derivePilotStatusBadge,
   estimatePilotHudHeight,
   formatPilotToolSummary,
+  formatPulseBudgetSummary,
+  formatPulseDuration,
+  formatPulseModelBadge,
   getPilotAssistantText,
   hydratePilotMessages,
+  parsePilotModelRef,
   permissionRulesForScope,
   sidecarAuthHeader,
   suggestSkillName,
@@ -196,6 +200,60 @@ describe("Pilot HUD formatting helpers", () => {
         drawerOpen: "schedule",
       }),
     ).toBe(600)
+
+    const pulseHeight = estimatePilotHudHeight({
+      hasAttachments: false,
+      windowPickerOpen: false,
+      panelOpen: "pulse",
+      toolCount: 0,
+      answerLength: 0,
+      permissionCount: 0,
+      hasError: false,
+      showPostActions: false,
+      drawerOpen: "none",
+    })
+    const pulseExpandedHeight = estimatePilotHudHeight({
+      hasAttachments: false,
+      windowPickerOpen: false,
+      panelOpen: "pulse",
+      panelExpanded: true,
+      toolCount: 0,
+      answerLength: 0,
+      permissionCount: 0,
+      hasError: false,
+      showPostActions: false,
+      drawerOpen: "none",
+    })
+    const memoryHeight = estimatePilotHudHeight({
+      hasAttachments: false,
+      windowPickerOpen: false,
+      panelOpen: "memory",
+      toolCount: 0,
+      answerLength: 0,
+      permissionCount: 0,
+      hasError: false,
+      showPostActions: false,
+      drawerOpen: "none",
+    })
+    expect(pulseHeight).toBeGreaterThan(400)
+    expect(pulseExpandedHeight).toBeGreaterThan(pulseHeight)
+    expect(pulseExpandedHeight).toBeLessThanOrEqual(600)
+    expect(memoryHeight).toBeGreaterThan(380)
+    expect(memoryHeight).toBeLessThanOrEqual(600)
+
+    expect(parsePilotModelRef("praex/velox-iv")).toEqual({ providerID: "praex", modelID: "velox-iv" })
+    expect(parsePilotModelRef("invalid-model")).toBeUndefined()
+    expect(formatPulseModelBadge("ollama/qwen3", 0)).toBe("Local / $0")
+    expect(formatPulseModelBadge("praex/faber-iii", 0.12)).toBe("praex/faber-iii")
+    expect(formatPulseModelBadge(undefined, 0)).toBe("Local / $0")
+    expect(
+      formatPulseBudgetSummary(
+        { runs: 3, costUsd: 0.45, overBudget: false },
+        { dailyBudgetUsd: 2, maxRunsPerDay: 10 },
+      ),
+    ).toBe("$0.45 / $2.00, 3 / 10 runs")
+    expect(formatPulseDuration(1000, 1450)).toBe("<1s")
+    expect(formatPulseDuration(1000, 76000)).toBe("1m 15s")
   })
 
   test("derives concise live status badges across tool calls, approvals, and idle states", () => {

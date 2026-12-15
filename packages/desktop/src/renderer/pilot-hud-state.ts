@@ -3,6 +3,8 @@ import type {
   PilotMiniScope,
   PilotScreenCapture,
   PilotWindowCapture,
+  PulseBudgetPolicy,
+  PulseTodayUsage,
 } from "../preload/types"
 
 export type PilotToolRow = {
@@ -473,10 +475,64 @@ export function suggestSkillName(prompt: string): string {
   return words.join("-") || "pilot-task"
 }
 
+export type PilotHudPanel = "none" | "briefs" | "pulse" | "memory" | "minis"
+
+export function parsePilotModelRef(model?: string): { providerID: string; modelID: string } | undefined {
+  const trimmed = model?.trim()
+  if (!trimmed) return undefined
+  const slash = trimmed.indexOf("/")
+  if (slash <= 0 || slash >= trimmed.length - 1) return undefined
+  const providerID = trimmed.slice(0, slash).trim()
+  const modelID = trimmed.slice(slash + 1).trim()
+  if (!providerID || !modelID) return undefined
+  return { providerID, modelID }
+}
+
+const LOCAL_MODEL_PREFIXES = ["ollama/", "local/", "lmstudio/", "vllm/"]
+
+export function formatPulseModelBadge(model?: string, costUsd?: number): string | null {
+  const trimmed = model?.trim()
+  if (trimmed) {
+    const lower = trimmed.toLowerCase()
+    if (LOCAL_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+      return "Local / $0"
+    }
+    return trimmed
+  }
+  if (costUsd === 0) return "Local / $0"
+  return null
+}
+
+export function formatPulseBudgetSummary(today: PulseTodayUsage, budget: PulseBudgetPolicy): string {
+  const costText =
+    budget.dailyBudgetUsd !== null
+      ? `$${today.costUsd.toFixed(2)} / $${budget.dailyBudgetUsd.toFixed(2)}`
+      : today.costUsd > 0
+        ? `$${today.costUsd.toFixed(2)} (Unlimited)`
+        : "Unlimited"
+  const runText =
+    budget.maxRunsPerDay !== null
+      ? `${today.runs} / ${budget.maxRunsPerDay} runs`
+      : `${today.runs} ${today.runs === 1 ? "run" : "runs"}`
+  return `${costText}, ${runText}`
+}
+
+export function formatPulseDuration(started: number, ended: number): string {
+  if (!started || !ended || ended < started) return ""
+  const ms = ended - started
+  if (ms < 1000) return "<1s"
+  const sec = Math.round(ms / 1000)
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`
+}
+
 export function estimatePilotHudHeight(input: {
   hasAttachments: boolean
   windowPickerOpen: boolean
-  panelOpen?: "none" | "briefs" | "minis"
+  panelOpen?: PilotHudPanel
+  panelExpanded?: boolean
   toolCount: number
   answerLength: number
   permissionCount: number
@@ -487,7 +543,17 @@ export function estimatePilotHudHeight(input: {
   let height = 132
   if (input.hasAttachments) height += 46
   if (input.windowPickerOpen) height += 148
-  if (input.panelOpen && input.panelOpen !== "none") height += 236
+  if (input.panelOpen && input.panelOpen !== "none") {
+    if (input.panelOpen === "pulse") {
+      height += input.panelExpanded ? 416 : 336
+    } else if (input.panelOpen === "memory") {
+      height += input.panelExpanded ? 368 : 296
+    } else if (input.panelOpen === "minis") {
+      height += 256
+    } else {
+      height += 236
+    }
+  }
   if (input.permissionCount > 0) height += 116
   if (input.toolCount > 0) height += Math.min(110, 26 + input.toolCount * 24)
   if (input.answerLength > 0) {
@@ -496,6 +562,7 @@ export function estimatePilotHudHeight(input: {
   }
   if (input.hasError) height += 48
   if (input.showPostActions) height += 44
-  if (input.drawerOpen !== "none") height += 164
+  if (input.drawerOpen === "skill") height += 208
+  else if (input.drawerOpen !== "none") height += 164
   return Math.min(600, Math.max(128, height))
 }

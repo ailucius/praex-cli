@@ -22,6 +22,10 @@ import type {
   PilotSaveMiniInput,
   PilotSaveScheduleInput,
   PilotSaveSkillInput,
+  PulseBudgetPolicy,
+  PulseSaveMemoryInput,
+  PulseSaveTriggerInput,
+  PulseWorktreeRef,
   ServerReadyData,
   TitlebarTheme,
 } from "../preload/types"
@@ -39,6 +43,22 @@ import {
   type PilotClipboardImage,
   type PilotScreenCapture,
 } from "./pilot-hud"
+import {
+  approvePendingPulseMemory,
+  approvePulseWorktree,
+  discardPulseWorktree,
+  dreamPulseMemories,
+  forgetPulseMemory,
+  getPulseRunDiff,
+  readPulseSnapshot,
+  rejectPendingPulseMemory,
+  removePulseTrigger,
+  savePulseMemory,
+  savePulseTrigger,
+  togglePulseMemoryPin,
+  togglePulseTrigger,
+  updatePulseBudget,
+} from "./pilot-pulse"
 import { getStore } from "./store"
 import { PILOT_HOME_THREAD_KEY } from "./store-keys"
 import type { RemoteHub } from "./remote-hub"
@@ -499,6 +519,44 @@ export function registerIpcHandlers(deps: Deps) {
     getStore().delete(PILOT_HOME_THREAD_KEY)
   })
   ipc.handle("pilot-save-mini", (_event: IpcMainInvokeEvent, input: PilotSaveMiniInput) => savePilotMini(input))
+
+  // Praex Pulse IPC (all sender-gated via guardIpc above).
+  ipc.handle("pilot-pulse-get-snapshot", () => readPulseSnapshot())
+  ipc.handle("pilot-pulse-update-budget", (_event: IpcMainInvokeEvent, input: PulseBudgetPolicy) =>
+    updatePulseBudget(input),
+  )
+  ipc.handle("pilot-pulse-get-run-diff", (_event: IpcMainInvokeEvent, input: PulseWorktreeRef) =>
+    getPulseRunDiff(input),
+  )
+  ipc.handle("pilot-pulse-approve-worktree", (_event: IpcMainInvokeEvent, input: PulseWorktreeRef) =>
+    approvePulseWorktree(input),
+  )
+  ipc.handle("pilot-pulse-discard-worktree", (_event: IpcMainInvokeEvent, input: PulseWorktreeRef) =>
+    discardPulseWorktree(input),
+  )
+  ipc.handle("pilot-pulse-save-memory", (_event: IpcMainInvokeEvent, input: PulseSaveMemoryInput) =>
+    savePulseMemory(input),
+  )
+  ipc.handle(
+    "pilot-pulse-toggle-memory-pin",
+    (_event: IpcMainInvokeEvent, input: { slug: string; pinned: boolean }) => togglePulseMemoryPin(input),
+  )
+  ipc.handle("pilot-pulse-forget-memory", (_event: IpcMainInvokeEvent, slug: string) => forgetPulseMemory(slug))
+  ipc.handle("pilot-pulse-approve-pending-memory", (_event: IpcMainInvokeEvent, id: string) =>
+    approvePendingPulseMemory(id),
+  )
+  ipc.handle("pilot-pulse-reject-pending-memory", (_event: IpcMainInvokeEvent, id: string) =>
+    rejectPendingPulseMemory(id),
+  )
+  ipc.handle("pilot-pulse-dream-memories", () => dreamPulseMemories())
+  ipc.handle("pilot-pulse-save-trigger", (_event: IpcMainInvokeEvent, input: PulseSaveTriggerInput) =>
+    savePulseTrigger(input),
+  )
+  ipc.handle(
+    "pilot-pulse-toggle-trigger",
+    (_event: IpcMainInvokeEvent, input: { id: string; enabled: boolean }) => togglePulseTrigger(input),
+  )
+  ipc.handle("pilot-pulse-remove-trigger", (_event: IpcMainInvokeEvent, id: string) => removePulseTrigger(id))
 }
 
 export const FOCUS_COMPOSER_CHANNEL = "praex:focus-composer"

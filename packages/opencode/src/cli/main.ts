@@ -2,6 +2,7 @@ import yargs from "yargs"
 import { hideBin } from "yargs/helpers"
 import { RunCommand } from "./cmd/run"
 import { ScheduleCommand } from "./cmd/schedule"
+import { PulseCommand } from "./cmd/pulse"
 import { GenerateCommand } from "./cmd/generate"
 import { ProvidersCommand, LoginCommand, LogoutCommand } from "./cmd/providers"
 import { AgentCommand } from "./cmd/agent"
@@ -119,6 +120,7 @@ const cli = yargs(args)
   .command(TuiThreadCommand)
   .command(RunCommand)
   .command(ScheduleCommand)
+  .command(PulseCommand)
   .command(LoginCommand)
   .command(LogoutCommand)
   .command(ModelsCommand)

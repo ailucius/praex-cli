@@ -63,6 +63,7 @@ export type PilotSaveSkillInput = {
   schedule?: string
   folder?: string
   scope?: PilotMiniScope
+  model?: string
 }
 
 export type PilotSaveSkillResult =
@@ -74,6 +75,7 @@ export type PilotSaveScheduleInput = {
   at: string
   directory: string
   name?: string
+  model?: string
 }
 
 export type PilotSaveScheduleResult = {
@@ -183,6 +185,8 @@ export function savePilotSkill(
   if (input.scope === "read-only" || input.scope === "workspace" || input.scope === "full") {
     frontmatterLines.push(`scope: ${input.scope}`)
   }
+  const model = input.model?.trim()
+  if (model) frontmatterLines.push(`model: ${JSON.stringify(sanitizeYamlScalar(model))}`)
   frontmatterLines.push(`---`)
   const body = `${frontmatterLines.join("\n")}\n\n${prompt}\n`
 
@@ -204,6 +208,7 @@ export function formatScheduleCommand(input: PilotSaveScheduleInput): string {
   const quote = (value: string) => JSON.stringify(value)
   const parts = ["praex", "schedule", "add", quote(input.prompt.trim()), "--at", quote(input.at.trim())]
   if (input.name?.trim()) parts.push("--name", quote(slugifySkillName(input.name)))
+  if (input.model?.trim()) parts.push("--model", quote(input.model.trim()))
   return parts.join(" ")
 }
 
@@ -239,6 +244,8 @@ export async function savePilotSchedule(
   const args = ["schedule", "add", prompt, "--at", at]
   const slug = input.name ? slugifySkillName(input.name) : ""
   if (slug) args.push("--name", slug)
+  const model = input.model?.trim()
+  if (model) args.push("--model", model)
 
   const runner =
     deps?.run ??

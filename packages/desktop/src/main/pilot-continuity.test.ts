@@ -193,6 +193,43 @@ describe("Pilot proactive briefs, local memory, and Portable Local Minis", () =>
       )
       expect(dup.skill.ok).toBe(false)
       expect(dup.schedule).toBeUndefined()
+
+      // Mini with optional model serializes model to SKILL.md, parses it via readLocalMinis, and passes --model to schedule add
+      const modelCalls: Array<{ bin: string; args: string[]; cwd: string }> = []
+      const withModel = await savePilotMini(
+        {
+          name: "Fast Watcher",
+          description: "Quick local check",
+          prompt: "Check open PRs.",
+          scope: "read-only",
+          schedule: "every 4h",
+          folder: "/repo/app",
+          model: "praex/velox-iv",
+        },
+        {
+          skillsRoot: root,
+          bin: "/usr/local/bin/praex",
+          runSchedule: async (bin, args, cwd) => {
+            modelCalls.push({ bin, args, cwd })
+            return { code: 0, stdout: "Scheduled fast-watcher.", stderr: "" }
+          },
+        },
+      )
+      expect(withModel.skill.ok).toBe(true)
+      expect(withModel.schedule?.ok).toBe(true)
+      expect(modelCalls[0]?.args).toEqual([
+        "schedule",
+        "add",
+        "Check open PRs.",
+        "--at",
+        "every 4h",
+        "--name",
+        "fast-watcher",
+        "--model",
+        "praex/velox-iv",
+      ])
+      const loaded = readLocalMinis(root)
+      expect(loaded.find((m) => m.slug === "fast-watcher")?.model).toBe("praex/velox-iv")
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

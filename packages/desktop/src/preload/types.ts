@@ -78,6 +78,7 @@ export type PilotSaveSkillInput = {
   schedule?: string
   folder?: string
   scope?: PilotMiniScope
+  model?: string
 }
 
 export type PilotSaveSkillResult =
@@ -89,6 +90,7 @@ export type PilotSaveScheduleInput = {
   at: string
   directory: string
   name?: string
+  model?: string
 }
 
 export type PilotSaveScheduleResult = {
@@ -140,6 +142,7 @@ export type PilotLocalMini = {
   schedule?: string
   folder?: string
   scope: PilotMiniScope
+  model?: string
 }
 
 export type PilotMemorySummary = {
@@ -164,12 +167,209 @@ export type PilotSaveMiniInput = {
   scope?: PilotMiniScope
   schedule?: string
   folder?: string
+  model?: string
   overwrite?: boolean
 }
 
 export type PilotSaveMiniResult = {
   skill: PilotSaveSkillResult
   schedule?: PilotSaveScheduleResult
+}
+
+export type PulseBudgetPolicy = {
+  dailyBudgetUsd: number | null
+  maxRunsPerDay: number | null
+  defaultWatcherModel?: string
+}
+
+export type PulseTriggerType = "git-branch" | "file-pattern" | "ci-failure"
+
+export type PulseTrigger = {
+  id: string
+  name: string
+  enabled: boolean
+  type: PulseTriggerType
+  dir: string
+  prompt: string
+  scope: PilotMiniScope
+  model?: string
+  cooldownSec: number
+  branch?: string
+  filePath?: string
+  pattern?: string
+  workflow?: string
+  createdAt: number
+  lastFiredAt?: number
+  lastFingerprint?: string
+}
+
+export type PulseBridgeKind = "telegram" | "slack" | "imap"
+
+export type PulseBridgeSummary = {
+  kind: PulseBridgeKind
+  enabled: boolean
+  configured: boolean
+  allowlistCount: number
+  envVar: string
+  target?: string
+}
+
+export type PulseApprovalStatus = "pending" | "merged" | "discarded" | "none"
+
+export type PulseRunResult = "ok" | "no-changes" | "failed" | "timeout" | "skipped"
+
+export type PulseRunEntry = {
+  name: string
+  started: number
+  ended: number
+  result: PulseRunResult
+  sessionID: string | null
+  branch: string | null
+  filesChanged: number
+  summary: string
+  dir?: string
+  model?: string
+  costUsd?: number
+  source?: string
+  triggerId?: string
+  scope?: PilotMiniScope
+  reason?: string
+  approvalStatus: PulseApprovalStatus
+}
+
+export type PulseDaemonSummary = {
+  running: boolean
+  pid?: number
+  lastTickAt?: number
+  pollIntervalSec?: number
+}
+
+export type PulseTodayUsage = {
+  runs: number
+  costUsd: number
+  overBudget: boolean
+  reason?: string
+}
+
+export type PulseMemoryItem = {
+  slug: string
+  title: string
+  content: string
+  pinned: boolean
+  source: string
+  updatedAt: number
+}
+
+export type PulsePendingMemory = {
+  id: string
+  slug: string
+  title: string
+  content: string
+  source: string
+  createdAt: number
+  reason?: string
+}
+
+export type PulseSnapshot = {
+  budget: PulseBudgetPolicy
+  today: PulseTodayUsage
+  daemon: PulseDaemonSummary
+  runs: PulseRunEntry[]
+  triggers: PulseTrigger[]
+  bridges: PulseBridgeSummary[]
+  memories: PulseMemoryItem[]
+  pendingMemories: PulsePendingMemory[]
+}
+
+export type PulseWorktreeRef = {
+  dir: string
+  branch: string
+}
+
+export type PulseUpdateBudgetResult =
+  | { ok: true; budget: PulseBudgetPolicy }
+  | { ok: false; error: string }
+
+export type PulseRunDiffResult =
+  | { ok: true; branch: string; base: string; stat: string; diff: string; truncated: boolean }
+  | { ok: false; error: string }
+
+export type PulseApproveWorktreeResult =
+  | { ok: true; branch: string; mergedInto: string; commitSha: string }
+  | { ok: false; conflict?: boolean; error: string }
+
+export type PulseDiscardWorktreeResult =
+  | { ok: true; branch: string }
+  | { ok: false; error: string }
+
+export type PulseSaveMemoryInput = {
+  slug?: string
+  title: string
+  content: string
+  pinned?: boolean
+  source?: string
+  overwrite?: boolean
+}
+
+export type PulseSaveMemoryResult =
+  | { ok: true; memory: PulseMemoryItem }
+  | { ok: false; exists?: boolean; slug?: string; error: string }
+
+export type PulseMemoryMutationResult =
+  | { ok: true; memory: PulseMemoryItem }
+  | { ok: false; error: string }
+
+export type PulseMemoryForgetResult =
+  | { ok: true; slug: string }
+  | { ok: false; error: string }
+
+export type PulsePendingRejectResult =
+  | { ok: true; id: string }
+  | { ok: false; error: string }
+
+export type PulseDreamResult =
+  | { ok: true; staged: number; skipped: number; proposals: PulsePendingMemory[] }
+  | { ok: false; error: string }
+
+export type PulseSaveTriggerInput = {
+  id?: string
+  name: string
+  enabled?: boolean
+  type: PulseTriggerType
+  dir: string
+  prompt: string
+  scope?: PilotMiniScope
+  model?: string
+  cooldownSec?: number
+  branch?: string
+  filePath?: string
+  pattern?: string
+  workflow?: string
+}
+
+export type PulseSaveTriggerResult =
+  | { ok: true; trigger: PulseTrigger }
+  | { ok: false; error: string }
+
+export type PulseRemoveTriggerResult =
+  | { ok: true; id: string }
+  | { ok: false; error: string }
+
+export type PilotPulseAPI = {
+  getSnapshot: () => Promise<PulseSnapshot>
+  updateBudget: (input: PulseBudgetPolicy) => Promise<PulseUpdateBudgetResult>
+  getRunDiff: (input: PulseWorktreeRef) => Promise<PulseRunDiffResult>
+  approveWorktree: (input: PulseWorktreeRef) => Promise<PulseApproveWorktreeResult>
+  discardWorktree: (input: PulseWorktreeRef) => Promise<PulseDiscardWorktreeResult>
+  saveMemory: (input: PulseSaveMemoryInput) => Promise<PulseSaveMemoryResult>
+  toggleMemoryPin: (input: { slug: string; pinned: boolean }) => Promise<PulseMemoryMutationResult>
+  forgetMemory: (slug: string) => Promise<PulseMemoryForgetResult>
+  approvePendingMemory: (id: string) => Promise<PulseSaveMemoryResult>
+  rejectPendingMemory: (id: string) => Promise<PulsePendingRejectResult>
+  dreamMemories: () => Promise<PulseDreamResult>
+  saveTrigger: (input: PulseSaveTriggerInput) => Promise<PulseSaveTriggerResult>
+  toggleTrigger: (input: { id: string; enabled: boolean }) => Promise<PulseSaveTriggerResult>
+  removeTrigger: (id: string) => Promise<PulseRemoveTriggerResult>
 }
 
 export type PilotAPI = {
@@ -189,6 +389,7 @@ export type PilotAPI = {
   setHomeThread: (thread: PilotHomeThread) => Promise<void>
   clearHomeThread: () => Promise<void>
   saveMini: (input: PilotSaveMiniInput) => Promise<PilotSaveMiniResult>
+  pulse: PilotPulseAPI
   onSummon: (cb: () => void) => () => void
   onNavigate: (cb: (href: string) => void) => () => void
 }

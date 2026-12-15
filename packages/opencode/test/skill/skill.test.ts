@@ -750,6 +750,7 @@ mini: true
 schedule: "weekdays 08:30"
 folder: "/tmp/repo"
 scope: read-only
+model: "ollama/velox-iv"
 ---
 
 Summarize commits and open PRs.
@@ -776,10 +777,12 @@ Still loads cleanly without invalid scope.
           expect(valid?.schedule).toBe("weekdays 08:30")
           expect(valid?.folder).toBe("/tmp/repo")
           expect(valid?.scope).toBe("read-only")
+          expect(valid?.model).toBe("ollama/velox-iv")
 
           const badScope = yield* skill.get("bad-scope-mini")
           expect(badScope?.mini).toBe(true)
           expect(badScope?.scope).toBeUndefined()
+          expect(badScope?.model).toBeUndefined()
         }),
       { git: true },
     ),

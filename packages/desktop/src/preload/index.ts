@@ -102,6 +102,22 @@ const api: ElectronAPI = {
     setHomeThread: (thread) => ipcRenderer.invoke("pilot-set-home-thread", thread),
     clearHomeThread: () => ipcRenderer.invoke("pilot-clear-home-thread"),
     saveMini: (input) => ipcRenderer.invoke("pilot-save-mini", input),
+    pulse: {
+      getSnapshot: () => ipcRenderer.invoke("pilot-pulse-get-snapshot"),
+      updateBudget: (input) => ipcRenderer.invoke("pilot-pulse-update-budget", input),
+      getRunDiff: (input) => ipcRenderer.invoke("pilot-pulse-get-run-diff", input),
+      approveWorktree: (input) => ipcRenderer.invoke("pilot-pulse-approve-worktree", input),
+      discardWorktree: (input) => ipcRenderer.invoke("pilot-pulse-discard-worktree", input),
+      saveMemory: (input) => ipcRenderer.invoke("pilot-pulse-save-memory", input),
+      toggleMemoryPin: (input) => ipcRenderer.invoke("pilot-pulse-toggle-memory-pin", input),
+      forgetMemory: (slug) => ipcRenderer.invoke("pilot-pulse-forget-memory", slug),
+      approvePendingMemory: (id) => ipcRenderer.invoke("pilot-pulse-approve-pending-memory", id),
+      rejectPendingMemory: (id) => ipcRenderer.invoke("pilot-pulse-reject-pending-memory", id),
+      dreamMemories: () => ipcRenderer.invoke("pilot-pulse-dream-memories"),
+      saveTrigger: (input) => ipcRenderer.invoke("pilot-pulse-save-trigger", input),
+      toggleTrigger: (input) => ipcRenderer.invoke("pilot-pulse-toggle-trigger", input),
+      removeTrigger: (id) => ipcRenderer.invoke("pilot-pulse-remove-trigger", id),
+    },
     onSummon: (cb) => {
       const handler = () => cb()
       ipcRenderer.on("praex:pilot-summon", handler)

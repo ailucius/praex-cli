@@ -5,6 +5,8 @@ import { DatabaseBusy } from "@opencode-ai/core/database/busy"
 import { Global } from "@opencode-ai/core/global"
 import { ScheduleError } from "./grammar"
 
+export type ScheduleScope = "read-only" | "workspace" | "full"
+
 export type Schedule = {
   name: string
   prompt: string
@@ -12,6 +14,7 @@ export type Schedule = {
   dir: string
   branch: string
   model?: string
+  scope?: ScheduleScope
   quiet: boolean
   bin: string
   path: string
@@ -26,6 +29,8 @@ export type XdgName = (typeof XDG_NAMES)[number]
 
 export type RunResult = "ok" | "no-changes" | "failed" | "timeout" | "skipped"
 
+export type RunSource = "schedule" | "trigger" | "telegram" | "slack" | "imap" | "manual"
+
 export type RunRecord = {
   name: string
   started: number
@@ -38,6 +43,12 @@ export type RunRecord = {
   refused: number
   summary: string
   reason?: string
+  dir?: string
+  model?: string
+  costUsd?: number
+  source?: RunSource
+  triggerId?: string
+  scope?: ScheduleScope
 }
 
 // 10 Dec: paths are functions so a test or a changed Global is read at call time.

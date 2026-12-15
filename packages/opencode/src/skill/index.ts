@@ -51,6 +51,7 @@ export const Info = Schema.Struct({
   schedule: Schema.optional(Schema.String),
   folder: Schema.optional(Schema.String),
   scope: Schema.optional(MiniScope),
+  model: Schema.optional(Schema.String),
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
@@ -73,6 +74,7 @@ function isSkillFrontmatter(data: unknown): data is {
   schedule?: string
   folder?: string
   scope?: MiniScope
+  model?: string
 } {
   return (
     isRecord(data) &&
@@ -158,6 +160,7 @@ const add = Effect.fnUntraced(function* (state: State, match: string, events: Ev
   const schedule = typeof md.data.schedule === "string" && md.data.schedule.trim() ? md.data.schedule.trim() : undefined
   const folder = typeof md.data.folder === "string" && md.data.folder.trim() ? md.data.folder.trim() : undefined
   const scope = isMiniScope(md.data.scope) ? md.data.scope : undefined
+  const model = typeof md.data.model === "string" && md.data.model.trim() ? md.data.model.trim() : undefined
 
   state.dirs.add(path.dirname(match))
   state.skills[md.data.name] = {
@@ -169,6 +172,7 @@ const add = Effect.fnUntraced(function* (state: State, match: string, events: Ev
     ...(schedule !== undefined ? { schedule } : {}),
     ...(folder !== undefined ? { folder } : {}),
     ...(scope !== undefined ? { scope } : {}),
+    ...(model !== undefined ? { model } : {}),
   }
 })
 

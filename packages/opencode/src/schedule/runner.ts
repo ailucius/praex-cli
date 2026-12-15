@@ -8,11 +8,14 @@ import {
   clearLease,
   IN_PROGRESS_GIT_FILES,
   readLease,
+  readRuns,
   scheduleLock,
   writeLease,
   type RunRecord,
   type Schedule,
 } from "./store"
+import { evaluatePulseBudget } from "../pulse/budget"
+import { defaultPulseConfig, loadPulseConfig, PulsePaths } from "../pulse/store"
 
 // 10 Dec: signal, error (the child could not start) and stderrLine (its last non-empty stderr line) are optional, set
 // only when there is something to report.
@@ -35,7 +38,7 @@ export type RunDeps = {
   isAlive(pid: number): boolean
   /** The command line of a live process, or undefined where it cannot be read (Windows). */
   cmdline?(pid: number): string | undefined
-  paths: { runs: string; locks: string; worktrees: string }
+  paths: { runs: string; locks: string; worktrees: string; pulseConfig?: string }
 }
 
 export const TIME_LIMIT_MS = 60 * 60 * 1000
@@ -94,7 +97,7 @@ export function noticeText(rec: RunRecord): { title: string; body: string } {
       body = "Timed out after 60 min"
       break
     default:
-      body = "Skipped: previous run still going"
+      body = `Skipped: ${clip(rec.reason ?? "previous run still going", NOTICE_REASON_MAX)}`
   }
   if (rec.refused > 0) body += `, ${rec.refused} ${rec.refused === 1 ? "action" : "actions"} refused`
   return { title: `Praex: ${rec.name}`, body }
@@ -272,6 +275,11 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
     filesChanged: 0,
     refused: 0,
     summary: "",
+    dir: s.dir,
+    ...(s.model ? { model: s.model } : {}),
+    costUsd: 0,
+    source: "schedule",
+    ...(s.scope ? { scope: s.scope } : {}),
   }
   const finish = () => {
     rec.ended = deps.now()
@@ -385,6 +393,28 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       return finish()
     }
 
+    // Check Pulse daily budget policy before spawning the child run.
+    let pulseBudget = defaultPulseConfig().budget
+    try {
+      pulseBudget = loadPulseConfig(deps.paths.pulseConfig ?? PulsePaths.config()).budget
+    } catch {
+      // Fall back to unlimited default if pulse.json is missing or unreadable.
+    }
+    if (pulseBudget.dailyBudgetUsd !== null || pulseBudget.maxRunsPerDay !== null) {
+      let existingRuns: RunRecord[] = []
+      try {
+        existingRuns = readRuns({ file: deps.paths.runs, limit: 1000 })
+      } catch {
+        existingRuns = []
+      }
+      const decision = evaluatePulseBudget(existingRuns, pulseBudget, s.model, started)
+      if (!decision.allowed) {
+        rec.result = "skipped"
+        rec.reason = decision.reason ?? "Daily budget limit reached."
+        return finish()
+      }
+    }
+
     const wt = path.join(deps.paths.worktrees, s.name)
     let runBranch = ""
     let startSha = ""
@@ -456,6 +486,13 @@ export async function runSchedule(s: Schedule, deps: RunDeps, timeoutMs: number 
       if (rec.sessionID === null && typeof ev.sessionID === "string") rec.sessionID = ev.sessionID
       if (ev.type === "text" && typeof ev.part?.text === "string") lastText = ev.part.text
       if (ev.type === "permission.refused") rec.refused++
+      const stepCost =
+        typeof ev.part?.cost === "number" && Number.isFinite(ev.part.cost) && ev.part.cost >= 0
+          ? ev.part.cost
+          : typeof ev.cost === "number" && Number.isFinite(ev.cost) && ev.cost >= 0
+            ? ev.cost
+            : 0
+      if (stepCost > 0) rec.costUsd = Number(((rec.costUsd ?? 0) + stepCost).toFixed(6))
       // 10 Dec: the child's own error event (run.ts emits the session or prompt error) is why a run failed.
       if (ev.type === "error") {
         const e = ev.error

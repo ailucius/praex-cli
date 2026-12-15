@@ -53,6 +53,7 @@ export type PilotLocalMini = {
   schedule?: string
   folder?: string
   scope: PilotMiniScope
+  model?: string
 }
 
 export type PilotMemorySummary = {
@@ -77,6 +78,7 @@ export type PilotSaveMiniInput = {
   scope?: PilotMiniScope
   schedule?: string
   folder?: string
+  model?: string
   overwrite?: boolean
 }
 
@@ -227,6 +229,7 @@ export function readLocalMinis(skillsRoot: string): PilotLocalMini[] {
       mini,
       ...(parsed.meta.schedule ? { schedule: parsed.meta.schedule } : {}),
       ...(parsed.meta.folder ? { folder: parsed.meta.folder } : {}),
+      ...(parsed.meta.model ? { model: parsed.meta.model } : {}),
       scope: parseMiniScope(parsed.meta.scope),
     })
   }
@@ -356,6 +359,7 @@ export async function savePilotMini(
   const scope: PilotMiniScope = input.scope ?? "read-only"
   const schedule = input.schedule?.trim() || undefined
   const folder = input.folder?.trim() || undefined
+  const model = input.model?.trim() || undefined
 
   const skill = savePilotSkill(
     {
@@ -367,6 +371,7 @@ export async function savePilotMini(
       schedule,
       folder,
       scope,
+      model,
     },
     { skillsRoot: deps?.skillsRoot, env: deps?.env, home: deps?.home },
   )
@@ -382,6 +387,7 @@ export async function savePilotMini(
       at: schedule,
       directory: targetDir,
       name: skill.slug,
+      model,
     },
     { run: deps?.runSchedule, bin: deps?.bin },
   )

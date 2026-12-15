@@ -137,6 +137,30 @@ describe("Pilot schedule creation", () => {
     )
     expect(missingBin.ok).toBe(false)
     expect(missingBin.command).toBe(formatScheduleCommand({ prompt: "run tests", at: "every 6h", directory: "/repo/app" }))
+
+    const withModelCalls: string[][] = []
+    const withModel = await savePilotSchedule(
+      { prompt: "run lint", at: "daily 09:00", directory: "/repo/app", name: "Lint", model: "praex/faber-iii" },
+      {
+        run: async (_bin, args) => {
+          withModelCalls.push(args)
+          return { code: 0, stdout: "Scheduled lint.", stderr: "" }
+        },
+      },
+    )
+    expect(withModel.ok).toBe(true)
+    expect(withModelCalls[0]).toEqual([
+      "schedule",
+      "add",
+      "run lint",
+      "--at",
+      "daily 09:00",
+      "--name",
+      "lint",
+      "--model",
+      "praex/faber-iii",
+    ])
+    expect(withModel.command).toContain('--model "praex/faber-iii"')
   })
 })
 
