@@ -203,8 +203,9 @@ function usePraexAccount() {
 }
 
 /**
- * The sidebar: app menu, New chat, Search, Projects (folders with their chats nested)
- * and Recents (plain chats in the private chat workspace, newest first), account at the bottom.
+ * The sidebar: app menu, New session, Search, Needs you, Pinned, Recent (sessions in home, old chats and
+ * open projects, newest first, each with its folder tag), Projects (folders with their sessions nested),
+ * account at the bottom.
  */
 export function SidebarHome(props: SidebarHomeProps) {
   const language = useLanguage()
@@ -609,7 +610,7 @@ function SessionRow(props: {
   const serverSync = useServerSync()
   const notification = useNotification()
   const [editing, setEditing] = createSignal(false)
-  // chat threads read "New chat" until titled; project sessions keep the server's "New session"
+  // untitled sessions read "New session" (sidebar.chat.untitled) until the server gives them a title
   const title = createMemo(() =>
     !props.indent && isPlaceholderTitle(props.session.title)
       ? language.t("sidebar.chat.untitled")

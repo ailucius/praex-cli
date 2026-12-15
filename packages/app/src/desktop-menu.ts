@@ -93,18 +93,14 @@ export const DESKTOP_MENU: DesktopMenu[] = [
     id: "file",
     label: "File",
     items: [
-      { type: "item", label: "New Chat", command: "chat.new", accelerator: { macos: "Cmd+N", windows: "Ctrl+N" } },
+      // 15 Dec: one New Session (Cmd+N, in the folder you are in); the old second "New Session" item
+      // (session.new, Shift+Cmd+S) did the same and is gone from the menu; its shortcut still works.
+      { type: "item", label: "New Session", command: "chat.new", accelerator: { macos: "Cmd+N", windows: "Ctrl+N" } },
       {
         type: "item",
-        label: "Search Chats...",
+        label: "Search Sessions...",
         command: "chat.search",
         accelerator: { macos: "Cmd+K", windows: "Ctrl+K" },
-      },
-      {
-        type: "item",
-        label: "New Session",
-        command: "session.new",
-        accelerator: { macos: "Shift+Cmd+S" },
       },
       { type: "item", label: "Open Folder...", command: "project.open", accelerator: { macos: "Cmd+O" } },
       {

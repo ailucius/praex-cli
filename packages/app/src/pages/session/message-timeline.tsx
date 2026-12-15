@@ -409,7 +409,7 @@ export function MessageTimeline(props: {
   })
   const chatDir = useChatDirectory()
   const childTitle = createMemo(() => {
-    // threads in the chat workspace read "New chat" until they get a real title
+    // old threads in the chat workspace read "New session" until they get a real title
     if (!parentID() && isPlaceholderTitle(titleValue()) && isChatDirectory(sdk().directory, chatDir()))
       return language.t("sidebar.chat.untitled")
     if (!parentID()) return titleLabel() ?? ""
