@@ -9,6 +9,14 @@ import path from "path"
  */
 export const BOUNDS = { depth: 4, files: 5_000 } as const
 
+/**
+ * Folders the home walk leaves out, so the file cap goes to work folders. Hidden folders (~/.cache, ~/.local,
+ * ~/.var, ...) are already skipped, as ripgrep skips hidden paths unless asked. node_modules is skipped at any
+ * depth; the rest only directly in home (a project's own Library folder is kept): macOS app data, downloads,
+ * Ubuntu snaps, Windows app data.
+ */
+export const SKIP: readonly string[] = ["node_modules", "/Library", "/Downloads", "/snap", "/AppData"]
+
 /** True when `directory` is exactly the user's home folder: not a folder inside it, not one above it. */
 export function isHome(directory: string, home: string, platform: NodeJS.Platform = process.platform) {
   if (!home) return false

@@ -163,7 +163,8 @@ export const ripgrepLayer = Layer.effect(
 
 /**
  * Search for the home folder: no index is built when the session opens. Each find walks home on demand, at
- * most HomeGuard.BOUNDS.depth folders deep and stopping after HomeGuard.BOUNDS.files files; glob and grep
+ * most HomeGuard.BOUNDS.depth folders deep, leaving out HomeGuard.SKIP and hidden folders, and stopping after
+ * HomeGuard.BOUNDS.files files; glob and grep
  * carry the same bounds when the caller sets no limit.
  */
 export const homeLayer = Layer.effect(
@@ -182,6 +183,7 @@ export const homeLayer = Layer.effect(
             pattern: "*",
             limit: HomeGuard.BOUNDS.files,
             maxDepth: HomeGuard.BOUNDS.depth,
+            exclude: HomeGuard.SKIP,
           })
           .pipe(
             Effect.map((entries) => {

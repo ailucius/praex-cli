@@ -55,6 +55,8 @@ export interface FindInput {
   readonly pattern: string
   readonly limit: number
   readonly maxDepth?: number
+  /** Globs to leave out of the walk (gitignore syntax; a leading "/" anchors to cwd). */
+  readonly exclude?: readonly string[]
   readonly hidden?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
@@ -205,6 +207,7 @@ export const layer = Layer.effect(
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             ...depth(input.maxDepth),
+            ...(input.exclude ?? []).map((glob) => `--glob=!${glob}`),
             ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
             "--glob=!**/.git/**",
             ".",

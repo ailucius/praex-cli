@@ -83,6 +83,45 @@ describe("FileSystem", () => {
     ),
   )
 
+  it.live("in the home folder, find skips hidden, dependency, download and app-data folders", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const skipped = [
+          ".cache/pip",
+          ".local/share/app",
+          ".var/app",
+          "node_modules/pkg",
+          "Library/Caches",
+          "Downloads",
+          "snap/core",
+          "AppData/Local",
+          "dev/app/node_modules/pkg",
+        ]
+        const kept = ["dev/app", "dev/app/Library", "notes"]
+        for (const dir of [...skipped, ...kept])
+          yield* Effect.promise(() => fs.mkdir(path.join(directory, dir), { recursive: true }))
+        for (const dir of skipped)
+          yield* Effect.promise(() => fs.writeFile(path.join(directory, dir, "junk-needle.txt"), ""))
+        for (const dir of kept)
+          yield* Effect.promise(() => fs.writeFile(path.join(directory, dir, "work-needle.txt"), ""))
+        const previous = process.env.OPENCODE_TEST_HOME
+        process.env.OPENCODE_TEST_HOME = directory
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_TEST_HOME
+            else process.env.OPENCODE_TEST_HOME = previous
+          }),
+        )
+        const found = yield* Effect.gen(function* () {
+          return yield* (yield* FileSystem.Service).find({ query: "needle", type: "file", limit: 50 })
+        }).pipe(provide(directory))
+        expect(found.map((entry) => String(entry.path)).sort()).toEqual(
+          kept.map((dir) => path.join(dir, "work-needle.txt")).sort(),
+        )
+      }),
+    ),
+  )
+
   it.live("rejects lexical escapes", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
