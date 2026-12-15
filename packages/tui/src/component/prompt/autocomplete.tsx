@@ -18,6 +18,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "../../util/locale"
 import type { PromptInfo } from "../../prompt/history"
 import { useFrecency } from "../../prompt/frecency"
+import { rankSlashMatches, slashPriority } from "./slash-rank"
 import { useBindings, useCommandSlashes, useOpencodeModeStack } from "../../keymap"
 import { displayCharAt, mentionTriggerIndex } from "../../prompt/display"
 
@@ -453,38 +454,8 @@ export function Autocomplete(props: {
     }
 
     // Order by likely everyday use (like Claude Code) rather than alphabetically opening on /agents.
-    const PRIORITY = [
-      "/help",
-      "/models",
-      "/mode",
-      "/compact",
-      "/diff",
-      "/undo",
-      "/new",
-      "/sessions",
-      "/keys",
-      "/login",
-      "/permissions",
-      "/context",
-      "/usage",
-      "/pulse",
-      "/copy",
-      "/export",
-      "/editor",
-      "/fork",
-      "/share",
-      "/init",
-      "/connectors",
-      "/agents",
-      "/browser",
-      "/exit",
-    ]
-    const rank = (display: string) => {
-      const idx = PRIORITY.indexOf(display.trim())
-      return idx === -1 ? PRIORITY.length : idx
-    }
     results.sort((a, b) => {
-      const diff = rank(a.display) - rank(b.display)
+      const diff = slashPriority(a.display) - slashPriority(b.display)
       return diff !== 0 ? diff : a.display.localeCompare(b.display)
     })
 
@@ -529,7 +500,8 @@ export function Autocomplete(props: {
           ...(mode === "/" ? ["description" as const] : []),
           (obj) => obj.aliases?.join(" ") ?? "",
         ],
-        limit: 10,
+        // no limit here: the slash ranking below may lift a match from further down; the list is cut to 10 after it
+        ...(mode === "@" ? { limit: 10 } : {}),
         scoreFn: (objResults) => {
           const displayResult = objResults[0]
           let score = objResults.score
@@ -541,8 +513,9 @@ export function Autocomplete(props: {
         },
       })
       .map((arr) => arr.obj)
+    const ranked = mode === "/" ? rankSlashMatches(removeLineRange(searchValue), fuzziedNonFiles) : fuzziedNonFiles
 
-    return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
+    return [...ranked, ...fileOptions].slice(0, 10)
   }
 
   const options = createMemo((prev: AutocompleteOption[] | undefined) => {
