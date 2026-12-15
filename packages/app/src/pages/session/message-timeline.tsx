@@ -20,7 +20,11 @@ import { Accordion } from "@opencode-ai/ui/accordion"
 import { Button } from "@opencode-ai/ui/button"
 import { Card } from "@opencode-ai/ui/card"
 import { isPraexSignInError, PraexSignInCard } from "@/components/praex-sign-in-card"
-import { DocumentReview, isDocumentReviewDraftEmpty, type DocumentReviewDraft } from "@/components/session/document-review"
+import {
+  DocumentReview,
+  isDocumentReviewDraftEmpty,
+  type DocumentReviewDraft,
+} from "@/components/session/document-review"
 import { detectReviewableDocument } from "@/components/session/document-review-helpers"
 import {
   ContextToolGroup,
@@ -126,16 +130,6 @@ function writeTimelineCache(id: string, keys: readonly string[], handle: Virtual
   timelineCache.delete(id)
   timelineCache.set(id, { keys: keys.slice(), cache: handle.cache })
   while (timelineCache.size > timelineCacheLimit) timelineCache.delete(timelineCache.keys().next().value!)
-}
-
-function reuseTimelineRows(previous: TimelineRow.TimelineRow[] | undefined, rows: TimelineRow.TimelineRow[]) {
-  if (!previous?.length) return rows
-  const byKey = new Map(previous.map((row) => [TimelineRow.key(row), row] as const))
-  return rows.map((row) => {
-    const existing = byKey.get(TimelineRow.key(row))
-    if (!existing) return row
-    return TimelineRow.equals(existing, row) ? existing : row
-  })
 }
 
 const taskDescription = (part: PartType, sessionID: string) => {
@@ -448,16 +442,16 @@ export function MessageTimeline(props: {
             { workOpen: turnView.work[userMessage.id], diffsOpen: turnView.diffs[userMessage.id] },
           )
 
-          return reuseTimelineRows(previous, rows)
+          return Timeline.reuseRows(previous, rows)
         })
       },
     ),
   )
 
   const timelineRows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) => {
-    const rows = messageRowMemos().flatMap((memo) => memo())
+    const rows = Timeline.joinRows(messageRowMemos().map((memo) => memo()))
     if (rows.length === 0) return rows
-    return reuseTimelineRows(previous, [...rows, new TimelineRow.BottomSpacer()])
+    return Timeline.reuseRows(previous, [...rows, new TimelineRow.BottomSpacer()])
   })
   const timelineRowKeys = createMemo(() => timelineRows().map(TimelineRow.key), [] as string[], { equals: sameKeys })
   const virtualCache = createMemo(() => readTimelineCache(sessionKey(), timelineRowKeys()))
@@ -767,14 +761,22 @@ export function MessageTimeline(props: {
   const shareMutation = useMutation(() => ({
     mutationFn: (id: string) => serverSDK().client.session.share({ sessionID: id, directory: sdk().directory }),
     onError: (err) => {
-      showToast({ title: language.t("toast.session.share.failed.title"), description: errorMessage(err), variant: "error" })
+      showToast({
+        title: language.t("toast.session.share.failed.title"),
+        description: errorMessage(err),
+        variant: "error",
+      })
     },
   }))
 
   const unshareMutation = useMutation(() => ({
     mutationFn: (id: string) => serverSDK().client.session.unshare({ sessionID: id, directory: sdk().directory }),
     onError: (err) => {
-      showToast({ title: language.t("toast.session.unshare.failed.title"), description: errorMessage(err), variant: "error" })
+      showToast({
+        title: language.t("toast.session.unshare.failed.title"),
+        description: errorMessage(err),
+        variant: "error",
+      })
     },
   }))
 
@@ -1400,7 +1402,10 @@ export function MessageTimeline(props: {
                 </div>
                 <For each={receiptRow().lines}>
                   {(line) => (
-                    <div data-slot="session-turn-receipt-line" class="flex items-baseline gap-3 min-w-0 text-12-regular">
+                    <div
+                      data-slot="session-turn-receipt-line"
+                      class="flex items-baseline gap-3 min-w-0 text-12-regular"
+                    >
                       <span class="shrink-0 w-24 text-text-weak">{language.t(RECEIPT_LABEL[line.label])}</span>
                       <span class="min-w-0 flex-1 text-text-strong break-words">{line.text}</span>
                       <Show when={line.label === "Changed" && receiptRow().diffs}>
@@ -1411,9 +1416,7 @@ export function MessageTimeline(props: {
                           aria-expanded={review()}
                           onClick={toggleReview}
                         >
-                          {language.t(
-                            review() ? "ui.sessionTurn.receipt.hideReview" : "ui.sessionTurn.receipt.review",
-                          )}
+                          {language.t(review() ? "ui.sessionTurn.receipt.hideReview" : "ui.sessionTurn.receipt.review")}
                         </button>
                       </Show>
                     </div>

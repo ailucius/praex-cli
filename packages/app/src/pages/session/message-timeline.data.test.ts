@@ -102,7 +102,13 @@ describe("Timeline.constructMessageRows run view", () => {
     id: "prt_read",
     type: "tool",
     tool: "read",
-    state: { status: "completed", input: { filePath: "/w/calc.py" }, output: "", metadata: {}, time: { start: 2, end: 3 } },
+    state: {
+      status: "completed",
+      input: { filePath: "/w/calc.py" },
+      output: "",
+      metadata: {},
+      time: { start: 2, end: 3 },
+    },
   } as unknown as Part
   const edit = {
     id: "prt_edit",
@@ -132,7 +138,10 @@ describe("Timeline.constructMessageRows run view", () => {
   const long = { id: "prt_long", type: "reasoning", text: "a plan", time: { start: 2, end: 5000 } } as unknown as Part
   const note = { id: "prt_note", type: "text", text: "Let me look at calc.py." } as unknown as Part
   const answer = { id: "prt_answer", type: "text", text: "Fixed add() in calc.py." } as unknown as Part
-  const reply = { ...assistant("msg_work", false), time: { created: 2, completed: 38_001 } } as unknown as AssistantMessage
+  const reply = {
+    ...assistant("msg_work", false),
+    time: { created: 2, completed: 38_001 },
+  } as unknown as AssistantMessage
   const changed = {
     ...user,
     summary: {
@@ -148,7 +157,16 @@ describe("Timeline.constructMessageRows run view", () => {
     status: "idle" | "busy" = "idle",
     active = false,
     message: UserMessage = changed,
-  ) => Timeline.constructMessageRows(message, (id) => parts[id as keyof typeof parts] ?? [], [reply], 1, status, active, view)
+  ) =>
+    Timeline.constructMessageRows(
+      message,
+      (id) => parts[id as keyof typeof parts] ?? [],
+      [reply],
+      1,
+      status,
+      active,
+      view,
+    )
   const partIDs = (rows: ReturnType<typeof build>) =>
     rows.flatMap((row) => (row._tag === "AssistantPart" && row.group.type === "part" ? [row.group.ref.partID] : []))
 
@@ -199,7 +217,14 @@ describe("Timeline.constructMessageRows run view", () => {
 
   test("without a Changed line the changed-files card shows as before", () => {
     const only = { msg_work: [bash, answer] }
-    const rows = Timeline.constructMessageRows(changed, (id) => only[id as keyof typeof only] ?? [], [reply], 1, "idle", false)
+    const rows = Timeline.constructMessageRows(
+      changed,
+      (id) => only[id as keyof typeof only] ?? [],
+      [reply],
+      1,
+      "idle",
+      false,
+    )
     const tags = rows.map((row) => row._tag)
     expect(tags).toContain("RunReceipt")
     expect(tags).toContain("DiffSummary")
@@ -207,9 +232,14 @@ describe("Timeline.constructMessageRows run view", () => {
 
   test("a turn without tools is not folded and has no receipt", () => {
     const plain = { msg_work: [long, answer] }
-    const tags = Timeline.constructMessageRows(user, (id) => plain[id as keyof typeof plain] ?? [], [reply], 1, "idle", false).map(
-      (row) => row._tag,
-    )
+    const tags = Timeline.constructMessageRows(
+      user,
+      (id) => plain[id as keyof typeof plain] ?? [],
+      [reply],
+      1,
+      "idle",
+      false,
+    ).map((row) => row._tag)
     expect(tags).not.toContain("WorkSummary")
     expect(tags).not.toContain("RunReceipt")
   })
@@ -256,14 +286,23 @@ describe("summary and receipt rows keep their identity", () => {
     const a = new TimelineRow.RunReceipt({ userMessageID: "msg_u", lines: lines(), diffs: true })
     const b = new TimelineRow.RunReceipt({ userMessageID: "msg_u", lines: lines(), diffs: true })
     expect(TimelineRow.equals(a, b)).toBe(true)
-    const c = new TimelineRow.RunReceipt({ userMessageID: "msg_u", lines: [{ label: "Ran", text: "make" }], diffs: true })
+    const c = new TimelineRow.RunReceipt({
+      userMessageID: "msg_u",
+      lines: [{ label: "Ran", text: "make" }],
+      diffs: true,
+    })
     expect(TimelineRow.equals(a, c)).toBe(false)
   })
 
   test("opening the steps leaves the summary row as it was", () => {
     const parts = {
       msg_a1: [
-        { id: "prt_t", type: "tool", tool: "read", state: { status: "completed", input: { filePath: "/w/a.py" }, time: { start: 0, end: 1 } } },
+        {
+          id: "prt_t",
+          type: "tool",
+          tool: "read",
+          state: { status: "completed", input: { filePath: "/w/a.py" }, time: { start: 0, end: 1 } },
+        },
         { id: "prt_x", type: "text", text: "Done." },
       ] as unknown as Part[],
     }
@@ -277,5 +316,34 @@ describe("summary and receipt rows keep their identity", () => {
     const open = summary(build(true))
     expect(closed).toBeDefined()
     expect(TimelineRow.equals(closed!, open!)).toBe(true)
+  })
+})
+
+// 15 Dec: "Cannot read properties of undefined (reading '_tag')" in TimelineRow.key took the whole conversation view
+// down. While a conversation opens, one turn's rows can read as undefined for a moment; flatMap kept that as a hole.
+describe("joining the turns' rows", () => {
+  const a = new TimelineRow.UserMessage({ userMessageID: "msg_a", anchor: true, previousUserMessage: false })
+  const b = new TimelineRow.UserMessage({ userMessageID: "msg_b", anchor: true, previousUserMessage: true })
+
+  test("a turn without rows yet is skipped, and every row left has a key", () => {
+    const rows = Timeline.joinRows([[a], undefined, [b]])
+    expect(rows).toEqual([a, b])
+    expect(rows.map(TimelineRow.key)).toEqual([TimelineRow.key(a), TimelineRow.key(b)])
+  })
+
+  test("a missing row inside a turn is skipped too", () => {
+    expect(Timeline.joinRows([[a, undefined as never, b]])).toEqual([a, b])
+  })
+
+  test("reusing rows tolerates holes in the previous list", () => {
+    const previous = [a, undefined as never]
+    expect(Timeline.reuseRows(previous, [a, b])).toEqual([a, b])
+  })
+
+  test("an unchanged row keeps its old object, so the view does not redraw it", () => {
+    const again = new TimelineRow.UserMessage({ userMessageID: "msg_a", anchor: true, previousUserMessage: false })
+    const out = Timeline.reuseRows([a], [again, b])
+    expect(out[0]).toBe(a)
+    expect(out[1]).toBe(b)
   })
 })

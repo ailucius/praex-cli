@@ -162,20 +162,23 @@ export namespace TimelineRow {
   export class RunReceipt extends (taggedClass("RunReceipt") as new (
     props: TimelineRunReceipt,
   ) => { readonly _tag: "RunReceipt" } & Readonly<TimelineRunReceipt>) {}
-  export class Thinking extends (taggedClass("Thinking") as new (props: {
-    userMessageID: string
-  }) => { readonly _tag: "Thinking"; readonly userMessageID: string }) {}
+  export class Thinking extends (taggedClass("Thinking") as new (props: { userMessageID: string }) => {
+    readonly _tag: "Thinking"
+    readonly userMessageID: string
+  }) {}
   export class DiffSummary extends (taggedClass("DiffSummary") as new (props: {
     userMessageID: string
     diffs: SummaryDiff[]
   }) => { readonly _tag: "DiffSummary"; readonly userMessageID: string; readonly diffs: SummaryDiff[] }) {}
-  export class Error extends (taggedClass("Error") as new (props: {
-    userMessageID: string
-    text: string
-  }) => { readonly _tag: "Error"; readonly userMessageID: string; readonly text: string }) {}
-  export class Retry extends (taggedClass("Retry") as new (props: {
-    userMessageID: string
-  }) => { readonly _tag: "Retry"; readonly userMessageID: string }) {}
+  export class Error extends (taggedClass("Error") as new (props: { userMessageID: string; text: string }) => {
+    readonly _tag: "Error"
+    readonly userMessageID: string
+    readonly text: string
+  }) {}
+  export class Retry extends (taggedClass("Retry") as new (props: { userMessageID: string }) => {
+    readonly _tag: "Retry"
+    readonly userMessageID: string
+  }) {}
   export class BottomSpacer extends (taggedClass("BottomSpacer") as new () => { readonly _tag: "BottomSpacer" }) {}
 
   export type TimelineRow =
@@ -224,6 +227,31 @@ export namespace TimelineRow {
 }
 
 export namespace Timeline {
+  /**
+   * 15 Dec: the turns' rows in one list. While a conversation opens, one turn's rows can read as undefined for a
+   * moment (its memo has no value yet); flatMap kept that as a hole and TimelineRow.key threw on it, which took the
+   * whole conversation view down ("Cannot read properties of undefined (reading '_tag')"). A turn without rows yet
+   * is skipped until it has them, and so is a missing row.
+   */
+  export function joinRows(turns: ReadonlyArray<ReadonlyArray<TimelineRow.TimelineRow> | undefined>) {
+    return turns.flatMap((rows) => (rows ?? []).filter((row): row is TimelineRow.TimelineRow => !!row))
+  }
+
+  /** A row equal to the one in the previous list keeps the old object, so the view does not redraw it. */
+  export function reuseRows(
+    previous: ReadonlyArray<TimelineRow.TimelineRow | undefined> | undefined,
+    rows: TimelineRow.TimelineRow[],
+  ) {
+    const kept = (previous ?? []).filter((row): row is TimelineRow.TimelineRow => !!row)
+    if (!kept.length) return rows
+    const byKey = new Map(kept.map((row) => [TimelineRow.key(row), row] as const))
+    return rows.map((row) => {
+      const existing = byKey.get(TimelineRow.key(row))
+      if (!existing) return row
+      return TimelineRow.equals(existing, row) ? existing : row
+    })
+  }
+
   export function constructMessageRows(
     userMessage: UserMessage,
     getMessageParts: (messageID: string) => Part[],
@@ -259,19 +287,21 @@ export namespace Timeline {
     const assistantItems =
       interrupted && !compaction
         ? [
-            ...groupParts(assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex), fold).map(
-              (group) => ({
-                type: "part" as const,
-                group,
-              }),
-            ),
+            ...groupParts(
+              assistantPartRefs.filter((ref) => ref.messageIndex <= interruptedMessageIndex),
+              fold,
+            ).map((group) => ({
+              type: "part" as const,
+              group,
+            })),
             { type: "interrupted" as const },
-            ...groupParts(assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex), fold).map(
-              (group) => ({
-                type: "part" as const,
-                group,
-              }),
-            ),
+            ...groupParts(
+              assistantPartRefs.filter((ref) => ref.messageIndex > interruptedMessageIndex),
+              fold,
+            ).map((group) => ({
+              type: "part" as const,
+              group,
+            })),
           ]
         : groupParts(assistantPartRefs, fold).map((group) => ({ type: "part" as const, group }))
 
@@ -420,9 +450,7 @@ export namespace Timeline {
 
   // What the person asked, for the receipt's "Installed: nothing" when they asked for an install.
   function askedText(parts: Part[]) {
-    return parts
-      .flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : []))
-      .join("\n")
+    return parts.flatMap((part) => (part.type === "text" && !part.synthetic ? [part.text] : [])).join("\n")
   }
 
   function isSummaryDiff(value: SnapshotFileDiff): value is SummaryDiff {
