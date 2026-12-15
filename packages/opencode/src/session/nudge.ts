@@ -122,8 +122,30 @@ export const VERIFY_BEFORE_FINISH_PROMPT = [
   "Before finalizing, run one brief end-to-end verification pass against the original request:",
   "1. Re-read every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case in the prompt.",
   "2. Run a concrete check or test confirming your final outputs on disk satisfy every constraint (including clean read-back, no unfinished stubs/placeholders/axioms, and no leftover temporary files).",
-  "3. If everything passes, give your concise final summary. If anything fails or is borderline, fix it and re-verify first.",
+  "3. If everything passes, give your concise final summary. If anything fails, is missing, or is borderline, do not stop to report failure: fix the root cause with your tools and re-verify until every check passes.",
 ].join("\n")
+
+// 12-15: catch degenerate periodic repetition loops inside reasoning streams (e.g. `= **IV = **IV...`
+// running 65,536 tokens / ~19 min to finish="length") so the processor can abort after ~250 tokens,
+// compact the poisoned reasoning block, and nudge the model into a fresh concrete tool call.
+export function detectReasoningRepetition(text: string): boolean {
+  if (text.length < 1024) return false
+  const tail = text.slice(-600)
+  const n = tail.length
+  for (let p = 4; p <= 120; p++) {
+    const unit = tail.slice(n - p)
+    const alnum = new Set(unit.match(/[a-zA-Z0-9]/g) ?? [])
+    if (alnum.size < 2) continue
+    let repeats = 1
+    let pos = n - p * 2
+    while (pos >= 0 && tail.startsWith(unit, pos)) {
+      repeats++
+      pos -= p
+    }
+    if (repeats >= 12 && repeats * p >= 480) return true
+  }
+  return false
+}
 
 export function shouldVerifyBeforeFinish(input: {
   enabled: boolean

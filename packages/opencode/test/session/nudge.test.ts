@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { nudgeReason, shouldVerifyBeforeFinish } from "../../src/session/nudge"
+import { detectReasoningRepetition, nudgeReason, shouldVerifyBeforeFinish } from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
 describe("nudgeReason", () => {
@@ -164,6 +164,27 @@ describe("shouldVerifyBeforeFinish", () => {
     expect(shouldVerifyBeforeFinish({ ...base, agent: "plan" })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, atStepLimit: true })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, hasError: true })).toBe(false)
+  })
+})
+
+describe("detectReasoningRepetition", () => {
+  test("catches degenerate periodic reasoning loops early without false positives", () => {
+    const shadowRelayLoop = "Perhaps IV = " + "= **IV ".repeat(200)
+    expect(detectReasoningRepetition(shadowRelayLoop)).toBe(true)
+
+    const repeatedSentence = "Initial thoughts. " + "Wait, let me double check the IV offset. ".repeat(30)
+    expect(detectReasoningRepetition(repeatedSentence)).toBe(true)
+
+    // Short text never triggers
+    expect(detectReasoningRepetition("= **IV ".repeat(80))).toBe(false)
+
+    // Normal varied reasoning never triggers
+    const normal = Array.from({ length: 80 }, (_, i) => `Step ${i}: check hypothesis ${i * 7} against file ${i}.py.`).join(" ")
+    expect(detectReasoningRepetition(normal)).toBe(false)
+
+    // Markdown separators and repeated single-digit zeros never trigger
+    expect(detectReasoningRepetition("Analysis:\n" + "| --- ".repeat(250))).toBe(false)
+    expect(detectReasoningRepetition("Vector:\n" + "0, ".repeat(400))).toBe(false)
   })
 })
 

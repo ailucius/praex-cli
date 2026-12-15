@@ -20,6 +20,7 @@ import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
+import { detectReasoningRepetition } from "./nudge"
 import type { Provider } from "@/provider/provider"
 import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
@@ -91,6 +92,8 @@ interface ProcessorContext extends Input {
   snapshot: string | undefined
   blocked: boolean
   needsCompaction: boolean
+  repetitionCut: boolean
+  reasoningCheckedLen: Record<string, number>
   currentText: SessionV1.TextPart | undefined
   currentTextID: string | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
@@ -133,6 +136,8 @@ export const layer = Layer.effect(
         snapshot: initialSnapshot,
         blocked: false,
         needsCompaction: false,
+        repetitionCut: false,
+        reasoningCheckedLen: {},
         currentText: undefined,
         currentTextID: undefined,
         reasoningMap: {},
@@ -448,6 +453,25 @@ export const layer = Layer.effect(
               field: "text",
               delta: value.text,
             })
+            {
+              const part = ctx.reasoningMap[value.id]
+              if (
+                !ctx.repetitionCut &&
+                part.text.length >= 1024 &&
+                part.text.length - (ctx.reasoningCheckedLen[value.id] ?? 0) >= 256
+              ) {
+                ctx.reasoningCheckedLen[value.id] = part.text.length
+                if (detectReasoningRepetition(part.text)) {
+                  ctx.repetitionCut = true
+                  ctx.assistantMessage.finish = "length"
+                  yield* Effect.logWarning("aborting degenerate reasoning repetition loop", {
+                    "session.id": ctx.sessionID,
+                    messageID: ctx.assistantMessage.id,
+                    length: part.text.length,
+                  })
+                }
+              }
+            }
             return
 
           case "reasoning-end":
@@ -1023,6 +1047,8 @@ export const layer = Layer.effect(
           messageID: input.assistantMessage.id,
         })
         ctx.needsCompaction = false
+        ctx.repetitionCut = false
+        ctx.reasoningCheckedLen = {}
         ctx.shouldBreak = (yield* config.get()).experimental?.continue_loop_on_deny !== true
 
         return yield* Effect.gen(function* () {
@@ -1035,7 +1061,7 @@ export const layer = Layer.effect(
 
             yield* stream.pipe(
               Stream.tap((event) => handleEvent(event)),
-              Stream.takeUntil(() => ctx.needsCompaction),
+              Stream.takeUntil(() => ctx.needsCompaction || ctx.repetitionCut),
               Stream.runDrain,
             )
           }).pipe(
