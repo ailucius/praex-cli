@@ -152,7 +152,7 @@
       "light": "lightStep12"
     },
     "markdownHeading": {
-      "dark": "darkStep12",
+      "dark": "#f4efe9",
       "light": "lightStep12"
     },
     "markdownLink": {

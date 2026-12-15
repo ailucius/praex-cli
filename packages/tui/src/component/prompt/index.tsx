@@ -291,7 +291,7 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     if (!input || input.isDestroyed) return
     if (props.disabled) input.cursorColor = theme.backgroundElement
-    if (!props.disabled) input.cursorColor = theme.text
+    if (!props.disabled) input.cursorColor = theme.primary
   })
 
   const lastUserMessage = createMemo(() => {
@@ -396,7 +396,7 @@ export function Prompt(props: PromptProps) {
       items.push({
         id: "needs-you",
         label: `${waiting} ${waiting === 1 ? "session needs" : "sessions need"} you${listKey ? ` (${listKey})` : " (/sessions)"}`,
-        color: theme.warning,
+        color: theme.primary,
       })
     }
     items.push(...registeredItems())
@@ -1563,9 +1563,9 @@ export function Prompt(props: PromptProps) {
     if (store.mode === "shell") return theme.primary
     const agent = local.agent.current()
     if (!agent) return theme.border
-    // The default agent reads in the text colour, so the brand ink stays on the Praex name and
-    // the conversation's ▎ column. Plan and custom agents keep their hue so a mode change shows.
-    if (agent.name === "build") return theme.text
+    // 15 Dec design: purple is the one accent, and the prompt bar is one of its places, the same as
+    // the ▌ on the user's own messages. Plan and custom agents keep their hue so a mode change shows.
+    if (agent.name === "build") return theme.primary
     return local.agent.color(agent.name)
   })
 
@@ -1653,7 +1653,7 @@ export function Prompt(props: PromptProps) {
           <box paddingLeft={1} paddingRight={1} flexShrink={0} flexGrow={1} width="100%">
             <box flexDirection="row" width="100%">
               <text fg={fadeColor(highlight(), agentMetaAlpha())} flexShrink={0} wrapMode="none">
-                {store.mode === "shell" ? "! " : "› "}
+                {store.mode === "shell" ? "! " : "▌ "}
               </text>
               <textarea
                 flexGrow={1}
@@ -1721,11 +1721,11 @@ export function Prompt(props: PromptProps) {
                   setTimeout(() => {
                     // setTimeout is a workaround and needs to be addressed properly
                     if (!input || input.isDestroyed) return
-                    input.cursorColor = theme.text
+                    input.cursorColor = theme.primary
                   }, 0)
                 }}
                 onMouseDown={(r: MouseEvent) => r.target?.focus()}
-                cursorColor={props.disabled ? theme.backgroundElement : theme.text}
+                cursorColor={props.disabled ? theme.backgroundElement : theme.primary}
                 syntaxStyle={syntax()}
               />
             </box>

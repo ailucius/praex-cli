@@ -43,15 +43,15 @@ describe("cleanCopyText", () => {
   })
 
   test("strips at most one outer gutter column only when a majority shares the same glyph", () => {
-    const uniformNested = [
-      "│ ┃ const a = 1",
-      "│ ┃   const b = 2",
-      "│ ┃ return a + b",
-    ].join("\n")
+    const uniformNested = ["│ ┃ const a = 1", "│ ┃   const b = 2", "│ ┃ return a + b"].join("\n")
     expect(cleanCopyText(uniformNested)).toBe(["┃ const a = 1", "┃   const b = 2", "┃ return a + b"].join("\n"))
 
     const promptGutter = ["▎ Write a quick test", "▎ cover edge cases"].join("\n")
     expect(cleanCopyText(promptGutter)).toBe("Write a quick test\ncover edge cases")
+
+    // 15 Dec design: the user's message bar is the half block ▌.
+    const userBar = ["▌ add a subtract function", "▌ to calc.py"].join("\n")
+    expect(cleanCopyText(userBar)).toBe("add a subtract function\nto calc.py")
 
     // Mixed minority glyphs must not be stripped.
     const mixed = ["plain line 1", "plain line 2", "plain line 3", "│ single bar line"].join("\n")
@@ -59,19 +59,14 @@ describe("cleanCopyText", () => {
   })
 
   test("strips stray ANSI SGR and OSC escape codes", () => {
-    const raw = "\u001b[32m┃ \u001b[1mPASS\u001b[0m src/app.test.ts\r\n\u001b[38;5;242m┃ \u001b[0m  12 tests passed\u001b[0m"
+    const raw =
+      "\u001b[32m┃ \u001b[1mPASS\u001b[0m src/app.test.ts\r\n\u001b[38;5;242m┃ \u001b[0m  12 tests passed\u001b[0m"
     expect(cleanCopyText(raw)).toBe("PASS src/app.test.ts\n  12 tests passed")
     expect(stripAnsiCodes("\u001b[31merror\u001b[0m")).toBe("error")
   })
 
   test("preserves ASCII markdown rules, pipe tables, and union types", () => {
-    const raw = [
-      "---",
-      "| Name | Value |",
-      "| --- | --- |",
-      "| a | string | number |",
-      "---",
-    ].join("\n")
+    const raw = ["---", "| Name | Value |", "| --- | --- |", "| a | string | number |", "---"].join("\n")
 
     expect(cleanCopyText(raw)).toBe(raw)
   })
@@ -118,14 +113,7 @@ describe("cleanCopyText", () => {
   })
 
   test("never deletes box-drawing lines inside fenced code blocks", () => {
-    const fenced = [
-      "```text",
-      "╭──────────╮",
-      "│ box art  │",
-      "╰──────────╯",
-      "────────────",
-      "```",
-    ].join("\n")
+    const fenced = ["```text", "╭──────────╮", "│ box art  │", "╰──────────╯", "────────────", "```"].join("\n")
 
     expect(cleanCopyText(fenced)).toBe(fenced)
 

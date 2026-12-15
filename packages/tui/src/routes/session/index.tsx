@@ -2669,7 +2669,7 @@ function InlineTool(props: {
   const active = createMemo(() => props.part.state.status === "running" || props.part.state.status === "pending")
   const fg = createMemo(() => {
     if (props.color) return props.color
-    if (permission()) return theme.warning
+    if (permission()) return theme.primary
     if (failed()) return theme.error
     if (hover() && props.onClick) return theme.text
     if (active()) return theme.text

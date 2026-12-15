@@ -2,7 +2,7 @@ import stripAnsi from "strip-ansi"
 
 // Pure horizontal/corner box-drawing divider lines ("╭───╮", "╰───╯", "─────", "├───┤").
 const HORIZONTAL_BOX_GLYPH = /[╭╮╰╯┌┐└┘├┤┬┴┼─━═╞╡╪╟╢╫╠╣╦╩╬]/u
-const BOX_ONLY_LINE = /^[ \t]*[╭╮╰╯┌┐└┘├┤┬┴┼─━═╞╡╪╟╢╫╠╣╦╩╬│┃║▎▏▕]+[ \t]*$/u
+const BOX_ONLY_LINE = /^[ \t]*[╭╮╰╯┌┐└┘├┤┬┴┼─━═╞╡╪╟╢╫╠╣╦╩╬│┃║▌▎▏▕]+[ \t]*$/u
 
 // Multi-column Unicode box tables use column junctions (┬, ┴, ┼, etc.) on horizontal rules.
 const TABLE_JUNCTION_GLYPH = /[┬┴┼╦╩╬╪╫]/u
@@ -10,8 +10,9 @@ const TABLE_JUNCTION_GLYPH = /[┬┴┼╦╩╬╪╫]/u
 // Pure outer frame top/bottom borders (no multi-column junctions).
 const OUTER_FRAME_LINE = /^[ \t]*[╭╮╰╯┌┐└┘─━═]+[ \t]*$/u
 
-// Leading TUI vertical gutter glyphs (HairlineGutter │, SplitBorder ┃, double ║, PromptGutter ▎, thin ▏).
-const LEADING_GUTTER_CAPTURE = /^[ \t]*([│┃║▎▏])[ ]?/u
+// Leading TUI vertical gutter glyphs (HairlineGutter │, SplitBorder ┃, double ║, PromptGutter ▌ (▎ before
+// 15 Dec), thin ▏).
+const LEADING_GUTTER_CAPTURE = /^[ \t]*([│┃║▌▎▏])[ ]?/u
 
 // Trailing box frame glyphs on right-bordered panels/dialogs.
 const TRAILING_FRAME = /[ \t]*[│┃║╮╯┐┘▕]+$/u
@@ -151,7 +152,8 @@ export function cleanCopyText(raw: string): string {
     if (TRAILING_FRAME.test(line)) trailingFrameCount += 1
   }
   const stripTrailing =
-    !tableContent && (outerFrameCount > 0 || (nonEmptyOutsideFence > 0 && trailingFrameCount > nonEmptyOutsideFence / 2))
+    !tableContent &&
+    (outerFrameCount > 0 || (nonEmptyOutsideFence > 0 && trailingFrameCount > nonEmptyOutsideFence / 2))
 
   // Pass 2: remove outer pure box-drawing divider lines (never inside fenced code blocks or box tables)
   // and trim trailing frame glyphs / trailing whitespace.
@@ -166,7 +168,13 @@ export function cleanCopyText(raw: string): string {
     const isFenceBoundary = Boolean(fence) !== Boolean(nextFence)
     fence = nextFence
 
-    if (!insideFence && !isFenceBoundary && !tableContent && BOX_ONLY_LINE.test(currentLine) && HORIZONTAL_BOX_GLYPH.test(currentLine)) {
+    if (
+      !insideFence &&
+      !isFenceBoundary &&
+      !tableContent &&
+      BOX_ONLY_LINE.test(currentLine) &&
+      HORIZONTAL_BOX_GLYPH.test(currentLine)
+    ) {
       if (out.length === 0) removedLeadingBorder = true
       removedTrailingBorder = true
       continue
