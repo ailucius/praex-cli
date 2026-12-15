@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { toolDisplayMetadata, toolFailureLine, webSearchProviderLabel } from "../../src/util/tool-display"
+import {
+  fetchedHost,
+  shellRow,
+  toolDisplayMetadata,
+  toolFailureLine,
+  webSearchProviderLabel,
+} from "../../src/util/tool-display"
 
 describe("webSearchProviderLabel", () => {
   test("labels known providers", () => {
@@ -66,5 +72,25 @@ describe("toolFailureLine", () => {
   test("no error, no line", () => {
     expect(toolFailureLine(undefined)).toBeUndefined()
     expect(toolFailureLine("  \n ")).toBeUndefined()
+  })
+})
+
+describe("plain-word tool rows (15 Dec design)", () => {
+  test("a fetch names the host, or the address when it is not a URL", () => {
+    expect(fetchedHost("https://docs.python.org/3/library/math.html")).toBe("docs.python.org")
+    expect(fetchedHost("not a url")).toBe("not a url")
+    expect(fetchedHost(undefined)).toBe("a page")
+  })
+
+  test("a command row reads 'ran <command>' and says whether the body must repeat it", () => {
+    expect(shellRow("python3 -c 'print(1)'", undefined)).toEqual({ title: "ran python3 -c 'print(1)'", repeat: false })
+    expect(shellRow("pytest -q", "packages/app")).toEqual({ title: "ran pytest -q in packages/app", repeat: false })
+    const long = 'python3 -c "' + "x".repeat(100) + '"'
+    const row = shellRow(long, undefined)
+    expect(row.title.startsWith("ran python3 -c")).toBe(true)
+    expect(row.title.endsWith("…")).toBe(true)
+    expect(row.repeat).toBe(true)
+    expect(shellRow("cd app\nnpm test", undefined)).toEqual({ title: "ran cd app …", repeat: true })
+    expect(shellRow(undefined, undefined)).toEqual({ title: "ran a command", repeat: false })
   })
 })

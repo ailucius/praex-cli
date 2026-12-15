@@ -32,3 +32,30 @@ export function toolFailureLine(error: string | undefined, limit = 96): string |
   const room = limit - "Failed: ".length
   return `Failed: ${text.length > room ? text.slice(0, room - 1).trimEnd() + "…" : text}`
 }
+
+// 15 Dec design: tool rows read in plain words, lower-case verb first ("fetched docs.python.org").
+export function fetchedHost(url: string | undefined): string {
+  if (!url) return "a page"
+  try {
+    return new URL(url).host || url
+  } catch {
+    return url
+  }
+}
+
+// The longest command a row title shows whole; a longer or multi-line one is cut and shown in full
+// in the row's body.
+const SHELL_TITLE_MAX = 72
+
+// "ran pytest -q in packages/app". `repeat` says the title had to cut the command, so the body shows it.
+export function shellRow(command: string | undefined, workdir: string | undefined): { title: string; repeat: boolean } {
+  const where = workdir ? ` in ${workdir}` : ""
+  const text = command?.trim()
+  if (!text) return { title: `ran a command${where}`, repeat: false }
+  const lines = text.split("\n")
+  const first = lines[0]!.trim()
+  if (lines.length > 1) return { title: `ran ${first.slice(0, SHELL_TITLE_MAX - 2)} …${where}`, repeat: true }
+  if (first.length > SHELL_TITLE_MAX)
+    return { title: `ran ${first.slice(0, SHELL_TITLE_MAX - 1).trimEnd()}…${where}`, repeat: true }
+  return { title: `ran ${first}${where}`, repeat: false }
+}

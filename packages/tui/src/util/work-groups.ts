@@ -6,9 +6,9 @@ import { toolDenied, toolFailureLine } from "./tool-display"
 export { fileLabels, lastLine, short }
 export { THOUGHT_MIN_MS } from "@opencode-ai/ui/util/run-summary"
 
-// A run reads cleanly when finished work folds into short lines by kind, in plain words:
-// "Explored 2 files (calc.py, test_calc.py)", "Edited 1 file (calc.py)",
-// "Ran 2 commands (pytest: failed · python3 test_calc.py)". Calls that follow each other fold
+// A run reads cleanly when finished work folds into short lines by kind, in plain words, lower-case
+// verb first (15 Dec design): "read calc.py, test_calc.py", "edited calc.py",
+// "ran pytest: failed · python3 test_calc.py". Calls that follow each other fold
 // as soon as they finish; a call that is still running keeps its own row, so progress stays
 // visible. A failed call is named in the line and its "Failed: …" line stays under it.
 // Thinking rows of one stretch of work fold the same way, into one row with the summed time.
@@ -39,14 +39,17 @@ const FAILURES_SHOWN = 3
 
 export type ActivityItem = { label: string; failed: boolean }
 
+// "read calc.py, test_calc.py and 2 more": one verb and the names it applies to.
+export type ActivityPhrase = { verb: string; items: ActivityItem[]; more: number; separator: string }
+
 export type ActivityGroup = {
   // The first call of the run; it carries the line.
   id: string
   kind: ActivityKind
   members: string[]
-  // "Explored 2 files"
-  title: string
-  // What the brackets list, and how many names they leave out.
+  // One phrase per verb, in reading order: "read calc.py · searched "mean"".
+  phrases: ActivityPhrase[]
+  // Every name the line lists, and how many it leaves out.
   items: ActivityItem[]
   more: number
   // "Failed: …" lines for the calls that failed, shown under the folded line.
@@ -166,20 +169,25 @@ function describe(part: Tool): Call[] {
   return []
 }
 
-function title(kind: ActivityKind, calls: readonly Call[]) {
-  const n = (unit: Call["unit"]) => calls.filter((call) => call.unit === unit).length
-  if (kind === "edit") return `Edited ${count(n("file"), "file", "files")}`
-  if (kind === "run") return `Ran ${count(n("command"), "command", "commands")}`
-  if (kind === "fetch") return `Fetched ${count(n("page"), "page", "pages")}`
-  if (kind === "websearch")
-    return n("websearch") === 1 ? "Searched the web once" : `Searched the web ${n("websearch")} times`
-  const phrases = [
-    n("file") ? `explored ${count(n("file"), "file", "files")}` : "",
-    n("search") ? `searched ${count(n("search"), "time", "times")}` : "",
-  ]
-    .filter(Boolean)
-    .join(", ")
-  return phrases.charAt(0).toUpperCase() + phrases.slice(1)
+// The verb each kind of call reads as. Commands and web searches are long, so their names are
+// set apart with a dot instead of a comma.
+const VERBS: Record<Call["unit"], { verb: string; separator: string }> = {
+  file: { verb: "read", separator: ", " },
+  search: { verb: "searched", separator: ", " },
+  command: { verb: "ran", separator: " · " },
+  page: { verb: "fetched", separator: ", " },
+  websearch: { verb: "searched the web for", separator: " · " },
+}
+const ORDER: Call["unit"][] = ["file", "search", "command", "page", "websearch"]
+
+// One line from its phrases: "read calc.py · searched "mean"", "ran pytest: failed · ls and 2 more".
+export function activityLine(phrases: readonly ActivityPhrase[]): string {
+  return phrases
+    .map((phrase) => {
+      const names = phrase.items.map((item) => (item.failed ? `${item.label}: failed` : item.label))
+      return `${phrase.verb} ${names.join(phrase.separator)}${phrase.more ? ` and ${phrase.more} more` : ""}`
+    })
+    .join(" · ")
 }
 
 function build(kind: ActivityKind, parts: readonly Tool[]): ActivityGroup {
@@ -200,12 +208,26 @@ function build(kind: ActivityKind, parts: readonly Tool[]): ActivityGroup {
 
   const keep = new Set(list.flatMap((call, index) => (call.failed ? [index] : [])))
   for (let index = 0; index < list.length && keep.size < LISTED; index++) keep.add(index)
-  const items = list.flatMap((call, index) => (keep.has(index) ? [{ label: call.label, failed: call.failed }] : []))
+  // An edit group names its files after "edited"; every other kind reads by what each call did.
+  const phrases = ORDER.flatMap((unit): ActivityPhrase[] => {
+    const calls = list.flatMap((call, index) => (call.unit === unit ? [{ call, index }] : []))
+    if (!calls.length) return []
+    const items = calls.flatMap(({ call, index }) =>
+      keep.has(index) ? [{ label: call.label, failed: call.failed }] : [],
+    )
+    const words = VERBS[unit]
+    return [
+      {
+        verb: kind === "edit" ? "edited" : words.verb,
+        items,
+        more: calls.length - items.length,
+        separator: words.separator,
+      },
+    ]
+  })
+  const items = phrases.flatMap((phrase) => phrase.items)
   const more = list.length - items.length
-  const separator = kind === "run" || kind === "websearch" ? " · " : ", "
-  const heading = title(kind, list)
-  const listed = items.map((item) => (item.failed ? `${item.label}: failed` : item.label)).join(separator)
-  const line = `${heading} (${listed}${more ? ` and ${more} more` : ""})`
+  const line = activityLine(phrases)
   const shown =
     failures.length > FAILURES_SHOWN
       ? [...failures.slice(0, FAILURES_SHOWN), `and ${failures.length - FAILURES_SHOWN} more failed`]
@@ -215,7 +237,7 @@ function build(kind: ActivityKind, parts: readonly Tool[]): ActivityGroup {
     id: members[0]!,
     kind,
     members,
-    title: heading,
+    phrases,
     items,
     more,
     failures: shown,

@@ -54,9 +54,9 @@ describe("grouped activity lines", () => {
       [bash("python3 test_calc.py")],
     )
     expect(lines(activity)).toEqual([
-      "Explored 2 files (calc.py, test_calc.py)",
-      "Edited 1 file (calc.py)",
-      "Ran 2 commands (pytest: failed · python3 test_calc.py)",
+      "read calc.py, test_calc.py",
+      "edited calc.py",
+      "ran pytest: failed · python3 test_calc.py",
     ])
     const group = activity.groups.get(second.id)!
     expect(group.id).toBe(first.id)
@@ -70,15 +70,29 @@ describe("grouped activity lines", () => {
       [call("read", { filePath: "/w/calc.py", offset: 0, limit: 2000 })],
       [read("/w/calc.py")],
     )
-    expect(lines(activity)).toEqual(["Explored 1 file (calc.py)"])
+    expect(lines(activity)).toEqual(["read calc.py"])
   })
 
-  test("searches are counted in their own words", () => {
+  test("searches read as their own verb, after the files read", () => {
     expect(lines(session([call("grep", { pattern: "def mean" }), call("glob", { pattern: "*.py" })]))).toEqual([
-      'Searched 2 times ("def mean", "*.py")',
+      'searched "def mean", "*.py"',
     ])
-    expect(lines(session([read("/w/calc.py"), call("grep", { pattern: "mean" })]))).toEqual([
-      'Explored 1 file, searched 1 time (calc.py, "mean")',
+    expect(lines(session([call("grep", { pattern: "mean" }), read("/w/calc.py")]))).toEqual([
+      'read calc.py · searched "mean"',
+    ])
+    const [group] = groups(session([call("grep", { pattern: "mean" }), read("/w/calc.py")]))
+    expect(group!.phrases).toEqual([
+      { verb: "read", items: [{ label: "calc.py", failed: false }], more: 0, separator: ", " },
+      { verb: "searched", items: [{ label: '"mean"', failed: false }], more: 0, separator: ", " },
+    ])
+  })
+
+  test("fetches and web searches read in plain words", () => {
+    expect(lines(session([call("webfetch", { url: "https://docs.python.org/3/library/math.html" })]))).toEqual([
+      "fetched docs.python.org",
+    ])
+    expect(lines(session([call("websearch", { query: "python subtract" })]))).toEqual([
+      'searched the web for "python subtract"',
     ])
   })
 
@@ -87,11 +101,11 @@ describe("grouped activity lines", () => {
     const running = read("/w/b.py", { status: "running" })
     const later = read("/w/c.py")
     const activity = session([done, running, later])
-    expect(lines(activity)).toEqual(["Explored 2 files (a.py, c.py)"])
+    expect(lines(activity)).toEqual(["read a.py, c.py"])
     expect(activity.groups.has(running.id)).toBe(false)
     // A running call of another kind ends the line above it.
     const split = session([read("/w/a.py"), bash("pytest", 0), call("bash", { command: "ls" }, { status: "running" })])
-    expect(lines(split)).toEqual(["Explored 1 file (a.py)", "Ran 1 command (pytest)"])
+    expect(lines(split)).toEqual(["read a.py", "ran pytest"])
   })
 
   test("a failed call is named in the line and keeps its failure line", () => {
@@ -100,7 +114,7 @@ describe("grouped activity lines", () => {
       read("/w/missing.py", { status: "error", error: "File not found: /w/missing.py\n\nDid you mean /w/calc.py?" }),
     ])
     const [group] = groups(activity)
-    expect(group!.line).toBe("Explored 2 files (calc.py, missing.py: failed)")
+    expect(group!.line).toBe("read calc.py, missing.py: failed")
     expect(group!.items).toEqual([
       { label: "calc.py", failed: false },
       { label: "missing.py", failed: true },
@@ -111,7 +125,7 @@ describe("grouped activity lines", () => {
   test("a command that exits with an error is failed, with the last line it printed", () => {
     const output = "collected 0 items\n/usr/bin/python3: No module named pytest\n"
     const [group] = groups(session([bash("python3 -m pytest -q", 1, output)]))
-    expect(group!.line).toBe("Ran 1 command (python3 -m pytest -q: failed)")
+    expect(group!.line).toBe("ran python3 -m pytest -q: failed")
     expect(group!.failures).toEqual(["Failed: /usr/bin/python3: No module named pytest"])
     const [silent] = groups(session([bash("false", 1)]))
     expect(silent!.failures).toEqual(["Failed: exit code 1"])
@@ -125,13 +139,13 @@ describe("grouped activity lines", () => {
     )
     const activity = session([bash("pytest", 1), denied, bash("ls")])
     expect(activity.groups.has(denied.id)).toBe(false)
-    expect(lines(activity)).toEqual(["Ran 1 command (pytest: failed)", "Ran 1 command (ls)"])
+    expect(lines(activity)).toEqual(["ran pytest: failed", "ran ls"])
   })
 
   test("text from the model, a message from the user and other tools end the line", () => {
     expect(lines(session([read("/w/a.py")], [text("Now the tests."), read("/w/b.py")]))).toEqual([
-      "Explored 1 file (a.py)",
-      "Explored 1 file (b.py)",
+      "read a.py",
+      "read b.py",
     ])
     const task = call("task", { description: "look around" })
     const activity = session([read("/w/a.py"), task, read("/w/b.py")])
@@ -151,14 +165,14 @@ describe("grouped activity lines", () => {
 
   test("a long line names four and counts the rest, and always names the failed ones", () => {
     const files = ["a", "b", "c", "d", "e", "f"].map((name) => read(`/w/${name}.py`))
-    expect(lines(session(files))).toEqual(["Explored 6 files (a.py, b.py, c.py, d.py and 2 more)"])
+    expect(lines(session(files))).toEqual(["read a.py, b.py, c.py, d.py and 2 more"])
     const failed = read("/w/z.py", { status: "error", error: "File not found: /w/z.py" })
-    expect(lines(session([...files, failed]))).toEqual(["Explored 7 files (a.py, b.py, c.py, z.py: failed and 3 more)"])
+    expect(lines(session([...files, failed]))).toEqual(["read a.py, b.py, c.py, z.py: failed and 3 more"])
   })
 
   test("two files with the same name are told apart by their folder", () => {
     expect(lines(session([read("/w/src/index.ts"), read("/w/test/index.ts")]))).toEqual([
-      "Explored 2 files (src/index.ts, test/index.ts)",
+      "read src/index.ts, test/index.ts",
     ])
   })
 
@@ -182,7 +196,7 @@ describe("merged thinking rows", () => {
     expect(activity.thoughts.get(third.id)).toBe(row)
     // Thinking between two calls does not split their line.
     expect(lines(session([thought(500), read("/w/a.py")], [thought(500), read("/w/b.py")]))).toEqual([
-      "Explored 2 files (a.py, b.py)",
+      "read a.py, b.py",
     ])
   })
 

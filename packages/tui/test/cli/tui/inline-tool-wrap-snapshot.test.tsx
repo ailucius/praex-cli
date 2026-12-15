@@ -28,27 +28,27 @@ type ToolFixture = { icon: string; label: string; error?: string }
 
 const tools: readonly ToolFixture[] = [
   {
-    icon: "✱",
+    icon: "",
     label:
-      'Grep "OPENCODE.*DB|database|sqlite|drizzle|dev.*db|data.*dir|xdg|APPDATA" in packages/opencode/src (151 matches)',
+      'searched "OPENCODE.*DB|database|sqlite|drizzle|dev.*db|data.*dir|xdg|APPDATA" in packages/opencode/src (151 matches)',
   },
   {
-    icon: "✱",
-    label: 'Glob "**/*db*" in packages/opencode (6 matches)',
+    icon: "",
+    label: 'searched "**/*db*" in packages/opencode (6 matches)',
   },
   {
-    icon: "→",
-    label: "Read packages/opencode/src/storage/db.ts [offset=1, limit=130]",
+    icon: "",
+    label: "read packages/opencode/src/storage/db.ts [offset=1, limit=130]",
   },
   {
-    icon: "→",
-    label: "Read packages/opencode/src/index.ts [offset=1, limit=100]",
+    icon: "",
+    label: "read packages/opencode/src/index.ts [offset=1, limit=100]",
     error: "No LSP server available for this file type.",
   },
   {
-    icon: "✱",
+    icon: "",
     label:
-      'Grep "export const OPENCODE_DB|OPENCODE_DB|OPENCODE_DEV|Global\\.Path\\.data|data =" in packages/opencode/src (115 matches)',
+      'searched "export const OPENCODE_DB|OPENCODE_DB|OPENCODE_DEV|Global\\.Path\\.data|data =" in packages/opencode/src (115 matches)',
   },
 ] as const
 
@@ -103,8 +103,8 @@ function Fixture(props: { errorExpanded?: boolean; before?: "shell" | "user" }) 
 function SubagentGroupFixture() {
   return (
     <box flexDirection="column" width={72}>
-      <InlineToolRow id="tool-inline-before" icon="✱" complete={true} pending="">
-        Grep "Task" (2 matches)
+      <InlineToolRow id="tool-inline-before" icon="" complete={true} pending="">
+        searched "Task" (2 matches)
       </InlineToolRow>
       <InlineToolRow id="tool-inline-subagent-one" icon="⠙" complete={true} pending="" subagent={true}>
         Explore · Inspect active task spacing
@@ -112,8 +112,8 @@ function SubagentGroupFixture() {
       <InlineToolRow id="tool-inline-subagent-two" icon="✓" complete={true} pending="" subagent={true}>
         {"Task · Confirm completed task spacing\n↳ 1 step · 501ms"}
       </InlineToolRow>
-      <InlineToolRow id="tool-inline-after" icon="→" complete={true} pending="">
-        Read src/cli/cmd/tui/routes/session/index.tsx
+      <InlineToolRow id="tool-inline-after" icon="" complete={true} pending="">
+        read src/cli/cmd/tui/routes/session/index.tsx
       </InlineToolRow>
     </box>
   )
@@ -122,11 +122,11 @@ function SubagentGroupFixture() {
 function LoadedReadBeforeSubagentFixture() {
   return (
     <box flexDirection="column" width={72}>
-      <InlineToolRow id="tool-inline-read" icon="→" complete={true} pending="">
-        Read src/cli/cmd/tui/routes/session/index.tsx
+      <InlineToolRow id="tool-inline-read" icon="" complete={true} pending="">
+        read src/cli/cmd/tui/routes/session/index.tsx
       </InlineToolRow>
       <box id="tool-inline-loaded-read-child" paddingLeft={3}>
-        <text paddingLeft={3}>↳ Loaded src/cli/cmd/tui/routes/session/tools.tsx</text>
+        <text paddingLeft={3}>↳ loaded src/cli/cmd/tui/routes/session/tools.tsx</text>
       </box>
       <InlineToolRow id="tool-inline-subagent-after-read" icon="✓" complete={true} pending="" subagent={true}>
         {"Explore · Inspect active task spacing\n↳ 1 step · 501ms"}

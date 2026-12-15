@@ -57,7 +57,7 @@ import {
 } from "../../util/scroll-follow"
 import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
 import { runReceipt, visibleReceipt } from "../../util/receipt"
-import { toolDenied, toolFailureLine, webSearchProviderLabel } from "../../util/tool-display"
+import { fetchedHost, shellRow, toolDenied, toolFailureLine } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
 import { useEditorContext } from "../../context/editor"
@@ -2386,18 +2386,9 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
   )
 }
 
-// One glyph per meaning, the same as on the rows a line folds: → read or asked, ± changed, $ ran.
-const ACTIVITY_ICON: Record<ActivityGroup["kind"], string> = {
-  explore: "→",
-  edit: "±",
-  run: "$",
-  fetch: "→",
-  websearch: "→",
-}
-
-// "→ Explored 2 files (calc.py, test_calc.py)": a group of finished calls on one line. A click
-// opens this group's rows, the key opens every group. A failed call is named in the line and
-// its "Failed: …" line stays under it while the group is folded.
+// "read calc.py, test_calc.py": a group of finished calls on one line, in plain words with no
+// glyph (15 Dec design). A click opens this group's rows, the key opens every group. A failed call
+// is named in the line and its "Failed: …" line stays under it while the group is folded.
 function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
   const ctx = use()
   const { theme } = useTheme()
@@ -2405,8 +2396,8 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
   const shortcut = useCommandShortcut("session.toggle.activity")
   const open = createMemo(() => ctx.groupOpen(props.group.id))
 
-  // Compact inline diff preview directly beneath a finished single-file edit/apply_patch row
-  // while folded, so edits stay verifiable in the transcript after approval.
+  // The added/removed counts of a finished single-file edit, shown after its name ("edited calc.py  +3").
+  // 15 Dec design: the lines themselves are one ctrl+o away, not printed under the row.
   const diffPreview = createMemo(() => {
     if (open()) return undefined
     if (props.group.kind !== "edit") return undefined
@@ -2439,20 +2430,17 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
     return compactDiffPreview(diffs, 8)
   })
 
-  // The key is named once, on the last line (unless the truncated diff preview already names it).
+  // The key is named once, on the last line.
   const hint = createMemo(() => {
     if (!shortcut() || ctx.activity().last !== props.group.id) return ""
-    if (diffPreview()?.truncated) return ""
     return ` · ${shortcut()} to ${open() ? "fold" : "expand"}`
   })
-  const separator = createMemo(() => (props.group.kind === "run" || props.group.kind === "websearch" ? " · " : ", "))
-  const maxPreviewChars = createMemo(() => Math.max(24, ctx.width - 10))
 
   return (
     <>
       <InlineToolRow
         id={`tool-inline-group-${props.group.id}`}
-        icon={open() ? "▾" : ACTIVITY_ICON[props.group.kind]}
+        icon=""
         color={theme.textMuted}
         complete={true}
         pending=""
@@ -2462,22 +2450,29 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
           ctx.toggleGroup(props.group.id)
         }}
       >
-        {props.group.title} (
-        <Index each={props.group.items}>
-          {(item, index) => (
+        <Index each={props.group.phrases}>
+          {(phrase, at) => (
             <>
-              {index > 0 ? separator() : ""}
-              <span style={{ fg: item().failed ? theme.error : theme.textMuted }}>
-                {item().failed ? `${item().label}: failed` : item().label}
-              </span>
+              {at > 0 ? " · " : ""}
+              {phrase().verb}{" "}
+              <Index each={phrase().items}>
+                {(item, index) => (
+                  <>
+                    {index > 0 ? phrase().separator : ""}
+                    <span style={{ fg: item().failed ? theme.error : theme.textMuted }}>
+                      {item().failed ? `${item().label}: failed` : item().label}
+                    </span>
+                  </>
+                )}
+              </Index>
+              {phrase().more ? ` and ${phrase().more} more` : ""}
             </>
           )}
         </Index>
-        {props.group.more ? ` and ${props.group.more} more` : ""})
         <Show when={diffPreview()}>
           {(preview) => (
             <>
-              {" "}
+              {"  "}
               <Show when={preview().added > 0}>
                 <span style={{ fg: theme.diffAdded }}>+{preview().added}</span>
               </Show>
@@ -2490,40 +2485,8 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
         </Show>
         {hint()}
       </InlineToolRow>
-      <Show when={diffPreview()}>
-        {(preview) => (
-          <box
-            id={`tool-inline-group-diff-${props.group.id}`}
-            marginLeft={3}
-            border={["left"]}
-            customBorderChars={HairlineGutter}
-            borderColor={theme.borderSubtle}
-            paddingLeft={1}
-            flexDirection="column"
-            onMouseUp={() => {
-              if (renderer.getSelection()?.getSelectedText()) return
-              ctx.toggleGroup(props.group.id)
-            }}
-          >
-            <For each={preview().lines}>
-              {(line) => (
-                <text fg={line.kind === "add" ? theme.diffAdded : theme.diffRemoved} wrapMode="none">
-                  {line.kind === "add" ? "+ " : "- "}
-                  {Locale.truncate(line.text, maxPreviewChars())}
-                </text>
-              )}
-            </For>
-            <Show when={preview().truncated > 0}>
-              <text fg={theme.textMuted} wrapMode="none">
-                ... {preview().truncated} more {preview().truncated === 1 ? "line" : "lines"} · {shortcut() || "ctrl+o"}{" "}
-                for full diff
-              </text>
-            </Show>
-          </box>
-        )}
-      </Show>
       <Show when={!open() && props.group.failures.length > 0}>
-        <box id={`tool-inline-group-failures-${props.group.id}`} paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
+        <box id={`tool-inline-group-failures-${props.group.id}`} paddingLeft={3}>
           <Index each={props.group.failures}>{(line) => <text fg={theme.error}>{line()}</text>}</Index>
         </box>
       </Show>
@@ -2549,14 +2512,13 @@ function MemoryToolRow(props: ToolProps) {
     const name = titleText() || slug()
     if (a === "remember") {
       const updated = props.metadata.overwritten === true
-      return name ? `${updated ? "Updated" : "Remembered"} "${name}"` : "Saved memory"
+      return name ? `${updated ? "updated" : "remembered"} "${name}"` : "saved a memory"
     }
-    if (a === "forget") return name ? `Forgot memory "${name}"` : "Forgot memory"
-    return name ? `Recalled memory "${name}"` : "Checked saved memories"
+    if (a === "forget") return name ? `forgot memory "${name}"` : "forgot a memory"
+    return name ? `recalled memory "${name}"` : "checked saved memories"
   })
-  const icon = createMemo(() => (action() === "remember" ? "◆" : action() === "forget" ? "×" : "→"))
   return (
-    <InlineTool icon={icon()} pending="Updating memory" complete={true} part={props.part}>
+    <InlineTool icon="" pending="Updating memory" complete={true} part={props.part}>
       {label()}
     </InlineTool>
   )
@@ -2566,13 +2528,13 @@ function Invalid(props: ToolProps) {
   const name = createMemo(() => stringValue(props.input.tool) || "a tool")
   return (
     <InlineTool
-      icon="✕"
+      icon=""
       pending="Calling a tool"
       complete={true}
       part={props.part}
       error={stringValue(props.input.error) || "The call could not be read."}
     >
-      Call to {name()} could not be run
+      call to {name()} could not be run
     </InlineTool>
   )
 }
@@ -2604,13 +2566,13 @@ function GenericTool(props: ToolProps) {
     <Show
       when={props.output && ctx.showGenericToolOutput()}
       fallback={
-        <InlineTool icon="→" pending="Writing a command" complete={true} part={props.part}>
+        <InlineTool icon="" pending="Writing a command" complete={true} part={props.part}>
           {props.tool} {input(props.input)}
         </InlineTool>
       }
     >
       <BlockTool
-        title={`→ ${props.tool} ${input(props.input)}`}
+        title={`${props.tool} ${input(props.input)}`}
         part={props.part}
         onClick={foldable() ? () => setExpanded((prev) => !prev) : undefined}
       >
@@ -2768,13 +2730,16 @@ export function InlineToolRow(props: {
             when={props.complete || props.failed}
           >
             <box flexDirection="row">
-              <text
-                width={INLINE_TOOL_ICON_WIDTH}
-                fg={props.failed ? props.errorColor : (props.iconColor ?? props.color)}
-                attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
-              >
-                {props.icon}
-              </text>
+              {/* 15 Dec design: plain-word rows carry no glyph and start on the reply's column. */}
+              <Show when={props.icon}>
+                <text
+                  width={INLINE_TOOL_ICON_WIDTH}
+                  fg={props.failed ? props.errorColor : (props.iconColor ?? props.color)}
+                  attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
+                >
+                  {props.icon}
+                </text>
+              </Show>
               <text
                 flexGrow={1}
                 fg={props.failed ? props.errorColor : props.color}
@@ -2788,7 +2753,7 @@ export function InlineToolRow(props: {
       </Switch>
       {/* A failed call always says so under its row; a click opens the full error. */}
       <Show when={props.failed && (props.errorExpanded || props.errorBrief)}>
-        <box paddingLeft={INLINE_TOOL_ICON_WIDTH}>
+        <box paddingLeft={props.icon ? INLINE_TOOL_ICON_WIDTH : 0}>
           <text fg={props.errorColor}>{props.errorExpanded ? props.error : props.errorBrief}</text>
         </box>
       </Show>
@@ -2823,7 +2788,7 @@ function BlockTool(props: {
     >
       <box paddingLeft={3}>
         <Show when={props.spinner} fallback={<text fg={hover() ? theme.text : theme.textMuted}>{props.title}</text>}>
-          <Spinner color={theme.text}>{props.title.replace(/^[→±$] /, "")}</Spinner>
+          <Spinner color={theme.text}>{props.title}</Spinner>
         </Show>
       </box>
       <box
@@ -2878,26 +2843,22 @@ function Shell(props: ToolProps) {
     return pathFormatter.format(workdir)
   })
 
-  const title = createMemo(() => {
-    const desc = stringValue(props.input.description) ?? "Shell"
-    const wd = workdirDisplay()
-    // One glyph per meaning across tool rows: → read or asked, ± changed, $ ran.
-    if (!wd) return `$ ${desc}`
-    if (desc.includes(wd)) return `$ ${desc}`
-    return `$ ${desc} in ${wd}`
-  })
+  // "ran pytest -q" (15 Dec design); a command too long for the title is shown whole in the body.
+  const row = createMemo(() => shellRow(stringValue(props.input.command), workdirDisplay()))
 
   return (
     <Switch>
       <Match when={stringValue(props.metadata.output) !== undefined}>
         <BlockTool
-          title={title()}
+          title={row().title}
           part={props.part}
           spinner={isRunning()}
           onClick={foldable() ? () => setExpanded((prev) => !prev) : undefined}
         >
           <box>
-            <text fg={theme.text}>{stringValue(props.input.command)}</text>
+            <Show when={row().repeat}>
+              <text fg={theme.text}>{stringValue(props.input.command)}</text>
+            </Show>
             <Show when={output() && (trivial() || expanded())}>
               <text fg={theme.textMuted}>{limited()}</text>
             </Show>
@@ -2908,8 +2869,8 @@ function Shell(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool icon="$" pending="Writing a command" complete={stringValue(props.input.command)} part={props.part}>
-          {stringValue(props.input.command)}
+        <InlineTool icon="" pending="Writing a command" complete={stringValue(props.input.command)} part={props.part}>
+          ran {stringValue(props.input.command)}
         </InlineTool>
       </Match>
     </Switch>
@@ -2926,7 +2887,7 @@ function Write(props: ToolProps) {
   return (
     <Switch>
       <Match when={props.metadata.diagnostics !== undefined}>
-        <BlockTool title={"± Wrote " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
+        <BlockTool title={"wrote " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
           <line_number fg={theme.textMuted} minWidth={3} paddingRight={1}>
             <code
               conceal={false}
@@ -2940,8 +2901,8 @@ function Write(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool icon="±" pending="Preparing a file" complete={stringValue(props.input.filePath)} part={props.part}>
-          Write {pathFormatter.format(stringValue(props.input.filePath))}
+        <InlineTool icon="" pending="Preparing a file" complete={stringValue(props.input.filePath)} part={props.part}>
+          wrote {pathFormatter.format(stringValue(props.input.filePath))}
         </InlineTool>
       </Match>
     </Switch>
@@ -2951,8 +2912,8 @@ function Write(props: ToolProps) {
 function Glob(props: ToolProps) {
   const pathFormatter = usePathFormatter()
   return (
-    <InlineTool icon="→" pending="Finding files" complete={stringValue(props.input.pattern)} part={props.part}>
-      Glob "{stringValue(props.input.pattern)}"{" "}
+    <InlineTool icon="" pending="Finding files" complete={stringValue(props.input.pattern)} part={props.part}>
+      searched "{stringValue(props.input.pattern)}"{" "}
       <Show when={stringValue(props.input.path)}>in {pathFormatter.format(stringValue(props.input.path))} </Show>
       <Show when={numberValue(props.metadata.count)}>
         ({numberValue(props.metadata.count)} {numberValue(props.metadata.count) === 1 ? "match" : "matches"})
@@ -2975,19 +2936,19 @@ function Read(props: ToolProps) {
   return (
     <>
       <InlineTool
-        icon="→"
+        icon=""
         pending="Reading a file"
         complete={stringValue(props.input.filePath)}
         spinner={isRunning()}
         part={props.part}
       >
-        Read {pathFormatter.format(stringValue(props.input.filePath))} {input(props.input, ["filePath"])}
+        read {pathFormatter.format(stringValue(props.input.filePath))} {input(props.input, ["filePath"])}
       </InlineTool>
       <For each={loaded()}>
         {(filepath, index) => (
           <box id={`tool-inline-loaded-${props.part.messageID}-${props.part.id}-${index()}`} paddingLeft={3}>
             <text paddingLeft={3} fg={theme.textMuted}>
-              ↳ Loaded {pathFormatter.format(filepath)}
+              ↳ loaded {pathFormatter.format(filepath)}
             </text>
           </box>
         )}
@@ -2999,8 +2960,8 @@ function Read(props: ToolProps) {
 function Grep(props: ToolProps) {
   const pathFormatter = usePathFormatter()
   return (
-    <InlineTool icon="→" pending="Searching the code" complete={stringValue(props.input.pattern)} part={props.part}>
-      Grep "{stringValue(props.input.pattern)}"{" "}
+    <InlineTool icon="" pending="Searching the code" complete={stringValue(props.input.pattern)} part={props.part}>
+      searched "{stringValue(props.input.pattern)}"{" "}
       <Show when={stringValue(props.input.path)}>in {pathFormatter.format(stringValue(props.input.path))} </Show>
       <Show when={numberValue(props.metadata.matches)}>
         ({numberValue(props.metadata.matches)} {numberValue(props.metadata.matches) === 1 ? "match" : "matches"})
@@ -3011,16 +2972,16 @@ function Grep(props: ToolProps) {
 
 function WebFetch(props: ToolProps) {
   return (
-    <InlineTool icon="→" pending="Fetching a page" complete={stringValue(props.input.url)} part={props.part}>
-      WebFetch {stringValue(props.input.url)}
+    <InlineTool icon="" pending="Fetching a page" complete={stringValue(props.input.url)} part={props.part}>
+      fetched {fetchedHost(stringValue(props.input.url))}
     </InlineTool>
   )
 }
 
 function WebSearch(props: ToolProps) {
   return (
-    <InlineTool icon="→" pending="Searching the web" complete={stringValue(props.input.query)} part={props.part}>
-      {webSearchProviderLabel(props.metadata.provider)} "{stringValue(props.input.query)}"{" "}
+    <InlineTool icon="" pending="Searching the web" complete={stringValue(props.input.query)} part={props.part}>
+      searched the web for "{stringValue(props.input.query)}"{" "}
       <Show when={numberValue(props.metadata.numResults)}>({numberValue(props.metadata.numResults)} results)</Show>
     </InlineTool>
   )
@@ -3160,7 +3121,7 @@ function Edit(props: ToolProps) {
   return (
     <Switch>
       <Match when={stringValue(props.metadata.diff) !== undefined}>
-        <BlockTool title={"± Edit " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
+        <BlockTool title={"edited " + pathFormatter.format(stringValue(props.input.filePath))} part={props.part}>
           <box paddingLeft={1}>
             <diff
               diff={diffContent()}
@@ -3186,8 +3147,9 @@ function Edit(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool icon="±" pending="Preparing an edit" complete={stringValue(props.input.filePath)} part={props.part}>
-          Edit {pathFormatter.format(stringValue(props.input.filePath))} {input({ replaceAll: props.input.replaceAll })}
+        <InlineTool icon="" pending="Preparing an edit" complete={stringValue(props.input.filePath)} part={props.part}>
+          edited {pathFormatter.format(stringValue(props.input.filePath))}{" "}
+          {input({ replaceAll: props.input.replaceAll })}
         </InlineTool>
       </Match>
     </Switch>
@@ -3234,10 +3196,10 @@ function ApplyPatch(props: ToolProps) {
   }
 
   function title(file: { type: string; relativePath: string; filePath: string; deletions: number }) {
-    if (file.type === "delete") return "± Deleted " + file.relativePath
-    if (file.type === "add") return "± Created " + file.relativePath
-    if (file.type === "move") return "± Moved " + pathFormatter.format(file.filePath) + " → " + file.relativePath
-    return "± Patched " + file.relativePath
+    if (file.type === "delete") return "deleted " + file.relativePath
+    if (file.type === "add") return "created " + file.relativePath
+    if (file.type === "move") return "moved " + pathFormatter.format(file.filePath) + " → " + file.relativePath
+    return "patched " + file.relativePath
   }
 
   return (
@@ -3262,8 +3224,8 @@ function ApplyPatch(props: ToolProps) {
         </For>
       </Match>
       <Match when={true}>
-        <InlineTool icon="±" pending="Preparing a patch" failure="Patch failed" complete={false} part={props.part}>
-          Patch
+        <InlineTool icon="" pending="Preparing a patch" failure="Patch failed" complete={false} part={props.part}>
+          patch
         </InlineTool>
       </Match>
     </Switch>
@@ -3275,21 +3237,15 @@ function TodoWrite(props: ToolProps) {
   return (
     <Switch>
       <Match when={parseTodos(props.metadata.todos).length}>
-        <BlockTool title="± Todos" part={props.part}>
+        <BlockTool title="updated the plan" part={props.part}>
           <box>
             <For each={todos()}>{(todo) => <TodoItem status={todo.status} content={todo.content} />}</For>
           </box>
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool
-          icon="±"
-          pending="Updating the plan"
-          failure="Todo update failed"
-          complete={false}
-          part={props.part}
-        >
-          Updating todos...
+        <InlineTool icon="" pending="Updating the plan" failure="Todo update failed" complete={false} part={props.part}>
+          updating the plan
         </InlineTool>
       </Match>
     </Switch>
@@ -3310,7 +3266,7 @@ function Question(props: ToolProps) {
   return (
     <Switch>
       <Match when={answers()}>
-        <BlockTool title="→ Questions" part={props.part}>
+        <BlockTool title="asked you" part={props.part}>
           <box gap={1}>
             <For each={questions()}>
               {(q, i) => (
@@ -3324,8 +3280,8 @@ function Question(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
-        <InlineTool icon="→" pending="Asking a question" complete={count()} part={props.part}>
-          Asked {count()} question{count() !== 1 ? "s" : ""}
+        <InlineTool icon="" pending="Asking a question" complete={count()} part={props.part}>
+          asked {count()} question{count() !== 1 ? "s" : ""}
         </InlineTool>
       </Match>
     </Switch>
@@ -3334,8 +3290,8 @@ function Question(props: ToolProps) {
 
 function Skill(props: ToolProps) {
   return (
-    <InlineTool icon="→" pending="Loading a skill" complete={stringValue(props.input.name)} part={props.part}>
-      Skill "{stringValue(props.input.name)}"
+    <InlineTool icon="" pending="Loading a skill" complete={stringValue(props.input.name)} part={props.part}>
+      loaded skill "{stringValue(props.input.name)}"
     </InlineTool>
   )
 }
