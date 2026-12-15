@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { agentsForFolder, chatRedirect, isHomeDirectory, newSessionFolder } from "./session-folder"
+import {
+  agentsForFolder,
+  chatRedirect,
+  chipOptions,
+  folderTag,
+  isHomeDirectory,
+  newSessionFolder,
+  projectFolders,
+} from "./session-folder"
 
 const home = "/home/ana"
 const chat = "/home/ana/.local/state/praex/chat"
@@ -91,5 +99,73 @@ describe("agentsForFolder", () => {
   test("the user's default agent stays first, as the server orders it", () => {
     const custom = [{ name: "mine", mode: "primary" }, ...agents]
     expect(names(agentsForFolder(home, chat, custom))).toEqual(["mine", "build", "plan"])
+  })
+})
+
+describe("projectFolders", () => {
+  test("the filesystem root, the old chat folder and home are never projects", () => {
+    const list = [{ worktree: "/" }, { worktree: chat }, { worktree: home }, { worktree: "/home/ana/dev/app" }]
+    expect(projectFolders(list, { home, chat }).map((item) => item.worktree)).toEqual(["/home/ana/dev/app"])
+  })
+})
+
+describe("folderTag", () => {
+  const projects = [
+    { worktree: "/home/ana/dev/app", name: "App", sandboxes: ["/home/ana/dev/app-wt"] },
+    { worktree: "/home/ana/dev/site" },
+  ]
+
+  test("home reads ~", () => {
+    expect(folderTag({ directory: home, home, chat, projects })).toEqual({ kind: "home", name: "~" })
+  })
+
+  test("an old chat reads as a chat", () => {
+    expect(folderTag({ directory: chat, home, chat, projects })).toEqual({ kind: "chat", name: "" })
+  })
+
+  test("a project reads its name, a worktree its project's name", () => {
+    expect(folderTag({ directory: "/home/ana/dev/app", home, chat, projects })).toEqual({
+      kind: "project",
+      name: "App",
+    })
+    expect(folderTag({ directory: "/home/ana/dev/app-wt", home, chat, projects })).toEqual({
+      kind: "project",
+      name: "App",
+    })
+  })
+
+  test("a project without a name and a folder not opened as a project read the folder name", () => {
+    expect(folderTag({ directory: "/home/ana/dev/site", home, chat, projects }).name).toBe("site")
+    expect(folderTag({ directory: "/srv/data", home, chat, projects })).toEqual({ kind: "project", name: "data" })
+  })
+})
+
+describe("chipOptions (the composer's folder chip)", () => {
+  const projects = [{ worktree: "/home/ana/dev/app", name: "App" }, { worktree: "/home/ana/dev/site" }]
+
+  test("no messages yet: pick any folder to move the new session there, the current one checked", () => {
+    const result = chipOptions({ directory: home, home, projects, hasMessages: false })
+    expect(result.mode).toBe("move")
+    expect(result.items).toEqual([
+      { kind: "home", worktree: home, name: "~", current: true },
+      { kind: "project", worktree: "/home/ana/dev/app", name: "App", current: false },
+      { kind: "project", worktree: "/home/ana/dev/site", name: "site", current: false },
+    ])
+  })
+
+  test("with messages: a new session in another folder, so the current folder is not offered", () => {
+    const result = chipOptions({ directory: "/home/ana/dev/app", home, projects, hasMessages: true })
+    expect(result.mode).toBe("new")
+    expect(result.items.map((item) => item.worktree)).toEqual([home, "/home/ana/dev/site"])
+  })
+
+  test("in an old chat every folder is another folder", () => {
+    const result = chipOptions({ directory: chat, home, projects, hasMessages: true })
+    expect(result.items.map((item) => item.worktree)).toEqual([home, "/home/ana/dev/app", "/home/ana/dev/site"])
+  })
+
+  test("before home is known, only projects are offered", () => {
+    const result = chipOptions({ directory: "/home/ana/dev/app", home: undefined, projects, hasMessages: false })
+    expect(result.items.map((item) => item.kind)).toEqual(["project", "project"])
   })
 })

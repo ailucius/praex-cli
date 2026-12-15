@@ -1,5 +1,8 @@
+import { getFilename } from "@opencode-ai/core/util/path"
 import { CHAT_AGENT, isChatDirectory } from "./chat-workspace"
 import { pathKey } from "./path-key"
+
+type Folder = { worktree: string; name?: string; sandboxes?: string[] }
 
 // 15 Dec: one kind of session. New sessions start in the user's home folder (the server's path.home) or in a
 // project, with the normal agent. The old private chat folder only keeps its existing chats; nothing new is
@@ -41,4 +44,58 @@ export function agentsForFolder<T extends { name: string; mode?: string; hidden?
 ) {
   if (isChatDirectory(directory, chat)) return agents.filter((item) => item.name === CHAT_AGENT)
   return agents.filter((item) => item.mode !== "subagent" && !item.hidden)
+}
+
+/** The open projects to list and pick: never the filesystem root, the old chat folder or home. */
+export function projectFolders<T extends Folder>(projects: readonly T[], input: { home?: string; chat?: string }) {
+  return projects.filter(
+    (project) =>
+      project.worktree !== "/" &&
+      !isChatDirectory(project.worktree, input.chat) &&
+      !isHomeDirectory(project.worktree, input.home),
+  )
+}
+
+const nameOf = (folder: Folder) => folder.name || getFilename(folder.worktree) || folder.worktree
+
+function projectOf<T extends Folder>(directory: string, projects: readonly T[]) {
+  const key = pathKey(directory)
+  return projects.find(
+    (project) => pathKey(project.worktree) === key || project.sandboxes?.some((dir) => pathKey(dir) === key),
+  )
+}
+
+/**
+ * The small tag that says where a session runs: "~" for home, the project's name for a project or one of its
+ * worktrees, the folder's name for any other folder, and kind "chat" for an old chat (the caller names it).
+ */
+export function folderTag(input: { directory: string; home?: string; chat?: string; projects: readonly Folder[] }) {
+  if (isHomeDirectory(input.directory, input.home)) return { kind: "home" as const, name: "~" }
+  if (isChatDirectory(input.directory, input.chat)) return { kind: "chat" as const, name: "" }
+  const project = projectOf(input.directory, input.projects)
+  return { kind: "project" as const, name: project ? nameOf(project) : nameOf({ worktree: input.directory }) }
+}
+
+/**
+ * What the composer's folder chip offers. With no messages yet ("move") it lists home and the open projects,
+ * the current one checked, and picking one opens that folder's new-session page. Once the session has
+ * messages ("new") it offers a new session in another folder, so the current folder is left out.
+ */
+export function chipOptions(input: {
+  directory: string
+  home?: string
+  projects: readonly Folder[]
+  hasMessages: boolean
+}) {
+  const current = projectOf(input.directory, input.projects)?.worktree ?? input.directory
+  const items = [
+    ...(input.home ? [{ kind: "home" as const, worktree: input.home, name: "~" }] : []),
+    ...input.projects.map((project) => ({
+      kind: "project" as const,
+      worktree: project.worktree,
+      name: nameOf(project),
+    })),
+  ].map((item) => ({ ...item, current: pathKey(item.worktree) === pathKey(current) }))
+  if (!input.hasMessages) return { mode: "move" as const, items }
+  return { mode: "new" as const, items: items.filter((item) => !item.current) }
 }

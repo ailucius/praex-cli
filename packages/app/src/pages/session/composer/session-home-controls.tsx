@@ -12,6 +12,8 @@ import { useSDK } from "@/context/sdk"
 import { ServerConnection, serverName, useServer } from "@/context/server"
 import { useSync } from "@/context/sync"
 import { isFreePlan, splitModelName } from "@/utils/model-name"
+import { useChatDirectory } from "@/utils/chat-workspace"
+import { chipOptions, folderTag } from "@/utils/session-folder"
 import { useParams } from "@solidjs/router"
 
 // 5 Dec: the project home's composer row (design Main.dc.html): where it runs, project and branch on the
@@ -92,20 +94,7 @@ export function HomeComposerStart() {
           <Chevron />
         </button>
       </Show>
-      <ProjectPickerMenu
-        projects={home.projects()}
-        current={home.current()?.worktree}
-        onSelect={home.select}
-        onOpenFolder={home.openFolder}
-        action="composer-home-project"
-        placement="top-start"
-        triggerLabel={`${language.t("composer.home.project")}: ${home.name()}`}
-        triggerClass={HOME_CONTROL}
-      >
-        <Icon name="folder" size="small" class="shrink-0" />
-        <span class="truncate max-w-[160px]">{home.name()}</span>
-        <Chevron />
-      </ProjectPickerMenu>
+      <ComposerFolderChip />
       {/* the branch is shown, not switched: the app has no branch picker */}
       <Show when={branch()}>
         {(name) => (
@@ -123,6 +112,51 @@ export function HomeComposerStart() {
         )}
       </Show>
     </>
+  )
+}
+
+/**
+ * 15 Dec: the folder chip, where the session runs: "~" for home, the project's name for a project, "Chat" for
+ * an old chat. With no messages yet it is the folder/project picker and moves the new session (opens the
+ * picked folder's new-session page); once there are messages it offers a new session in another folder.
+ */
+export function ComposerFolderChip(props: { compact?: boolean }) {
+  const sdk = useSDK()
+  const sync = useSync()
+  const params = useParams()
+  const language = useLanguage()
+  const chatDir = useChatDirectory()
+  const home = useHomeProjects()
+  const tag = createMemo(() =>
+    folderTag({ directory: sdk().directory, home: home.home(), chat: chatDir(), projects: home.projects() }),
+  )
+  const label = () => (tag().kind === "chat" ? language.t("sidebar.mode.chat") : tag().name)
+  const hasMessages = createMemo(() => !!params.id && (sync().data.message[params.id]?.length ?? 0) > 0)
+  const options = createMemo(() =>
+    chipOptions({
+      directory: sdk().directory,
+      home: home.home(),
+      projects: home.projects(),
+      hasMessages: hasMessages(),
+    }),
+  )
+  return (
+    <ProjectPickerMenu
+      items={options().items}
+      heading={options().mode === "new" ? language.t("composer.folder.newElsewhere") : undefined}
+      onSelect={home.select}
+      onOpenFolder={home.openFolder}
+      action={props.compact ? "composer-folder" : "composer-home-project"}
+      placement="top-start"
+      triggerLabel={`${language.t("composer.folder.label")}: ${label()}`}
+      triggerClass={props.compact ? COMPACT_CONTROL : HOME_CONTROL}
+    >
+      <Icon name="folder" size="small" class="shrink-0" />
+      <span class="truncate max-w-[160px]" title={sdk().directory}>
+        {label()}
+      </span>
+      <Chevron />
+    </ProjectPickerMenu>
   )
 }
 

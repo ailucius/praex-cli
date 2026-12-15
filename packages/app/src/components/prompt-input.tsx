@@ -188,6 +188,8 @@ export interface PromptInputProps {
   home?: { start: () => JSX.Element; end: () => JSX.Element; hint: () => JSX.Element }
   // Item 15: the approval mode control on an open session's composer, after the agent picker.
   approval?: () => JSX.Element
+  // 15 Dec: the folder chip (where the session runs), after the approval control.
+  folder?: () => JSX.Element
 }
 
 const EXAMPLES = [
@@ -2061,6 +2063,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                       </Show>
                       <Show when={!props.home && props.approval}>
                         {(approval) => <div data-component="prompt-approval-control">{approval()()}</div>}
+                      </Show>
+                      <Show when={!props.home && props.folder}>
+                        {(folder) => <div data-component="prompt-folder-control">{folder()()}</div>}
                       </Show>
                       {props.home?.start()}
                     </div>

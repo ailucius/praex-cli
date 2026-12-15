@@ -32,6 +32,7 @@ import { useTabs } from "@/context/tabs"
 import { useDirectoryPicker } from "@/components/directory-picker"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import {
+  ComposerFolderChip,
   HomeComposerApproval,
   HomeComposerHint,
   HomeComposerStart,
@@ -399,6 +400,7 @@ export function SessionComposerRegion(props: {
                         variant={props.placement === "inline" ? "new-session" : undefined}
                         home={home() ? homeSlots : undefined}
                         approval={home() || controls().chat ? undefined : () => <HomeComposerApproval compact />}
+                        folder={home() ? undefined : () => <ComposerFolderChip compact />}
                         ref={props.inputRef}
                         newSessionWorktree={props.newSessionWorktree}
                         onNewSessionWorktreeReset={props.onNewSessionWorktreeReset}

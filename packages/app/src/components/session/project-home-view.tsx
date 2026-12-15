@@ -1,5 +1,5 @@
 import { createMemo, For, type JSX, Match, onMount, Show, Switch } from "solid-js"
-import { A, useNavigate } from "@solidjs/router"
+import { A, useNavigate, useParams } from "@solidjs/router"
 import { DateTime } from "luxon"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { getFilename } from "@opencode-ai/core/util/path"
@@ -7,7 +7,7 @@ import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { Icon } from "@opencode-ai/ui/icon"
 import { WorkingMark } from "@opencode-ai/ui/working-mark"
 import { useDirectoryPicker } from "@/components/directory-picker"
-import { type LocalProject, useLayout } from "@/context/layout"
+import { useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
@@ -15,7 +15,8 @@ import { useServer } from "@/context/server"
 import { useServerSync } from "@/context/server-sync"
 import { useAttentionDirectories, useMinuteClock, useUnreviewed, useUnseen } from "@/hooks/use-session-attention"
 import { displayName } from "@/pages/layout/helpers"
-import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
+import { useChatDirectory } from "@/utils/chat-workspace"
+import { chipOptions, isHomeDirectory, projectFolders } from "@/utils/session-folder"
 import { pathKey } from "@/utils/path-key"
 import { type AttentionItem, pickUpSessions } from "@/utils/session-attention"
 import { sessionTitle } from "@/utils/session-title"
@@ -29,15 +30,14 @@ export function useHomeProjects() {
   const sdk = useSDK()
   const chatDir = useChatDirectory()
   const server = useServer()
+  const serverSync = useServerSync()
+  const params = useParams()
   const navigate = useNavigate()
   const language = useLanguage()
   const pickDirectory = useDirectoryPicker()
 
-  const projects = createMemo(() =>
-    layout.projects
-      .list()
-      .filter((project) => project.worktree !== "/" && !isChatDirectory(project.worktree, chatDir())),
-  )
+  const home = createMemo(() => serverSync().data.path.home || undefined)
+  const projects = createMemo(() => projectFolders(layout.projects.list(), { home: home(), chat: chatDir() }))
   const current = createMemo(() => {
     const key = pathKey(sdk().directory)
     return projects().find(
@@ -48,11 +48,18 @@ export function useHomeProjects() {
     const project = current()
     return project ? displayName(project) : getFilename(sdk().directory)
   })
-  // the same steps as the composer's project picker (session-composer-region.tsx selectProject)
+  // the same steps as the composer's project picker (session-composer-region.tsx selectProject). Home is a
+  // folder, not a project: it opens home's new-session page without adding home to the project list.
   const select = (worktree: string) => {
-    if (pathKey(worktree) === pathKey(current()?.worktree ?? "")) return
-    layout.projects.open(worktree)
-    server.projects.touch(worktree)
+    const atHome = isHomeDirectory(worktree, home())
+    const here = atHome
+      ? isHomeDirectory(sdk().directory, home())
+      : pathKey(worktree) === pathKey(current()?.worktree ?? "")
+    if (here && !params.id) return
+    if (!atHome) {
+      layout.projects.open(worktree)
+      server.projects.touch(worktree)
+    }
     navigate(`/${base64Encode(worktree)}/session`)
   }
   const openFolder = () => {
@@ -66,13 +73,16 @@ export function useHomeProjects() {
       },
     })
   }
-  return { projects, current, name, select, openFolder }
+  return { home, projects, current, name, select, openFolder }
 }
 
-/** A menu of the open projects plus "Open folder"; picking one opens its home. */
+export type PickerItem = { kind: "home" | "project"; worktree: string; name: string; current: boolean }
+
+/** A menu of home and the open projects plus "Open folder"; picking one opens its new-session page. */
 export function ProjectPickerMenu(props: {
-  projects: LocalProject[]
-  current?: string
+  items: PickerItem[]
+  /** A label over the list, when picking does something other than opening the folder's new-session page. */
+  heading?: string
   onSelect: (worktree: string) => void
   onOpenFolder: () => void
   triggerClass: string
@@ -96,18 +106,30 @@ export function ProjectPickerMenu(props: {
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content class="min-w-[220px] max-h-[320px] overflow-y-auto">
-          <For each={props.projects}>
-            {(project) => (
-              <DropdownMenu.Item onSelect={() => props.onSelect(project.worktree)} data-action="home-project-option">
-                <Icon name="folder" size="small" class="shrink-0 text-icon-base" />
-                <DropdownMenu.ItemLabel>{displayName(project)}</DropdownMenu.ItemLabel>
-                <Show when={pathKey(project.worktree) === pathKey(props.current ?? "")}>
-                  <Icon name="check-small" size="small" class="ml-auto shrink-0 text-icon-base" />
-                </Show>
-              </DropdownMenu.Item>
-            )}
-          </For>
-          <Show when={props.projects.length > 0}>
+          <DropdownMenu.Group>
+            <Show when={props.heading}>
+              <DropdownMenu.GroupLabel>{props.heading}</DropdownMenu.GroupLabel>
+            </Show>
+            <For each={props.items}>
+              {(item) => (
+                <DropdownMenu.Item
+                  onSelect={() => props.onSelect(item.worktree)}
+                  data-action="home-project-option"
+                  data-kind={item.kind}
+                >
+                  <Icon name="folder" size="small" class="shrink-0 text-icon-base" />
+                  <DropdownMenu.ItemLabel>{item.name}</DropdownMenu.ItemLabel>
+                  <Show when={item.kind === "home"}>
+                    <span class="text-12-regular text-text-weak">{language.t("composer.folder.home")}</span>
+                  </Show>
+                  <Show when={item.current}>
+                    <Icon name="check-small" size="small" class="ml-auto shrink-0 text-icon-base" />
+                  </Show>
+                </DropdownMenu.Item>
+              )}
+            </For>
+          </DropdownMenu.Group>
+          <Show when={props.items.length > 0}>
             <DropdownMenu.Separator />
           </Show>
           <DropdownMenu.Item onSelect={props.onOpenFolder} data-action="home-project-open-folder">
@@ -185,8 +207,14 @@ export function ProjectHomeView() {
           >
             {headline().before}
             <ProjectPickerMenu
-              projects={home.projects()}
-              current={home.current()?.worktree}
+              items={
+                chipOptions({
+                  directory: sdk().directory,
+                  home: home.home(),
+                  projects: home.projects(),
+                  hasMessages: false,
+                }).items
+              }
               onSelect={home.select}
               onOpenFolder={home.openFolder}
               action="home-project-picker"
