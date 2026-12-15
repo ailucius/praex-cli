@@ -321,27 +321,27 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                             <SyncProvider>
                                               <DataProvider>
                                                 <PraexAccountProvider>
-                                                <ThemeProvider mode={mode}>
-                                                  <LocalProvider>
-                                                    <PromptStashProvider>
-                                                      <DialogProvider>
-                                                        <FrecencyProvider>
-                                                          <PromptHistoryProvider>
-                                                            <PromptRefProvider>
-                                                              <EditorContextProvider>
-                                                                <App
-                                                                  onSnapshot={input.onSnapshot}
-                                                                  remote={input.remote}
-                                                                  pluginHost={input.pluginHost}
-                                                                />
-                                                              </EditorContextProvider>
-                                                            </PromptRefProvider>
-                                                          </PromptHistoryProvider>
-                                                        </FrecencyProvider>
-                                                      </DialogProvider>
-                                                    </PromptStashProvider>
-                                                  </LocalProvider>
-                                                </ThemeProvider>
+                                                  <ThemeProvider mode={mode}>
+                                                    <LocalProvider>
+                                                      <PromptStashProvider>
+                                                        <DialogProvider>
+                                                          <FrecencyProvider>
+                                                            <PromptHistoryProvider>
+                                                              <PromptRefProvider>
+                                                                <EditorContextProvider>
+                                                                  <App
+                                                                    onSnapshot={input.onSnapshot}
+                                                                    remote={input.remote}
+                                                                    pluginHost={input.pluginHost}
+                                                                  />
+                                                                </EditorContextProvider>
+                                                              </PromptRefProvider>
+                                                            </PromptHistoryProvider>
+                                                          </FrecencyProvider>
+                                                        </DialogProvider>
+                                                      </PromptStashProvider>
+                                                    </LocalProvider>
+                                                  </ThemeProvider>
                                                 </PraexAccountProvider>
                                               </DataProvider>
                                             </SyncProvider>
@@ -376,11 +376,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
   })
 })
 
-function App(props: {
-  onSnapshot?: () => Promise<string[]>
-  remote?: RemoteControl
-  pluginHost: TuiPluginHost
-}) {
+function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteControl; pluginHost: TuiPluginHost }) {
   const startup = useTuiStartup()
   const tuiConfig = useTuiConfig()
   const route = useRoute()
@@ -851,7 +847,8 @@ function App(props: {
       {
         // 10-22: the TUI had no /login; the signed-out copy pointed at `praex login`, a shell command.
         name: "praex.login",
-        title: praex.signedIn() ? "Sign in to Praex again" : `Sign in to use ${praex.freeName()} for free`,
+        // 15 Dec: a guest already uses the free model; signing in raises the daily limit (the home hint says 7.5x)
+        title: praex.signedIn() ? "Sign in to Praex again" : `Sign in for 7.5x the free daily limit`,
         suggested: !praex.signedIn(),
         slashName: "login",
         slashAliases: ["signin"],
@@ -975,7 +972,9 @@ function App(props: {
             dialog.clear()
             return
           }
-          const result = await rc.start().catch(() => ({ ok: false as const, message: "Couldn't start Remote Control." }))
+          const result = await rc
+            .start()
+            .catch(() => ({ ok: false as const, message: "Couldn't start Remote Control." }))
           if (!result.ok) {
             toast.show({ variant: "error", message: result.message, duration: 6000 })
             dialog.clear()
@@ -997,7 +996,9 @@ function App(props: {
           kv.set("remote_control_auto", next)
           toast.show({
             variant: "info",
-            message: next ? "New sessions start with Remote Control on." : "Remote Control starts only when you run /rc.",
+            message: next
+              ? "New sessions start with Remote Control on."
+              : "Remote Control starts only when you run /rc.",
             duration: 3000,
           })
           dialog.clear()
@@ -1224,7 +1225,9 @@ function App(props: {
     if (error && typeof error === "object" && error.name === "MessageAbortedError") return
     const raw = errorMessage(error)
     // 10-22: the server's signed-out text leaves the how to the client
-    const message = raw.startsWith(SIGNED_OUT_PREFIX) ? `Not signed in to Praex. Type /login to use ${praex.freeName()} for free.` : raw
+    const message = raw.startsWith(SIGNED_OUT_PREFIX)
+      ? `Not signed in to Praex. Type /login to use ${praex.freeName()} for free.`
+      : raw
 
     toast.show({
       variant: "error",

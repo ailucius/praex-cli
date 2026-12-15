@@ -211,7 +211,9 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                   title={
                     props.request.permission === "edit"
                       ? "This will allow edits until Praex is restarted."
-                      : "This will allow " + props.request.permission + " in this project from now on. /permissions removes it."
+                      : "This will allow " +
+                        props.request.permission +
+                        " in this project from now on. /permissions removes it."
                   }
                 />
               </Match>
@@ -286,9 +288,11 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             if (permission === "edit") {
               const raw = props.request.metadata?.filepath
               const filepath = typeof raw === "string" ? raw : ""
+              // 15 Dec: a file that does not exist yet is created, not edited ("Do you want to create hello.py?")
+              const verb = props.request.metadata?.created === true ? "Create" : "Edit"
               return {
                 icon: "±",
-                title: `Edit ${pathFormatter.format(filepath)}`,
+                title: `${verb} ${pathFormatter.format(filepath)}`,
                 body: <EditBody request={props.request} />,
               }
             }
@@ -499,7 +503,8 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
           const current = info()
 
           const questionTitle = (() => {
-            if (props.request.permission === "edit") return `Do you want to ${current.title.charAt(0).toLowerCase()}${current.title.slice(1)}?`
+            if (props.request.permission === "edit")
+              return `Do you want to ${current.title.charAt(0).toLowerCase()}${current.title.slice(1)}?`
             if (props.request.permission === "bash") return "Do you want to run this command?"
             if (props.request.permission === "memory") return current.title
             return "Permission required"
@@ -671,7 +676,9 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const dimensions = useTerminalDimensions()
-  const keys = createMemo(() => (Object.keys(props.options) as (keyof T)[]).filter((k) => props.options[k] !== undefined))
+  const keys = createMemo(() =>
+    (Object.keys(props.options) as (keyof T)[]).filter((k) => props.options[k] !== undefined),
+  )
   const [store, setStore] = createStore({
     selected: keys()[0],
     expanded: false,

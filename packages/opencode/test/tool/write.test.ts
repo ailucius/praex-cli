@@ -55,6 +55,38 @@ const run = Effect.fn("WriteToolTest.run")(function* (
   return yield* tool.execute(args, next)
 })
 
+describe("tool.write approval request", () => {
+  // 15 Dec: creating hello.py asked "Do you want to edit hello.py?". The request now says whether the file is new.
+  const asking = () => {
+    const asked: Array<Record<string, unknown>> = []
+    const next = {
+      ...ctx,
+      ask: (req: { metadata?: Record<string, unknown> }) => Effect.sync(() => void asked.push(req.metadata ?? {})),
+    }
+    return { asked, next: next as unknown as Tool.Context }
+  }
+
+  it.instance("a new file is asked as created", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { asked, next } = asking()
+      yield* run({ filePath: path.join(test.directory, "brand-new.txt"), content: "hi" }, next)
+      expect(asked[0]?.created).toBe(true)
+    }),
+  )
+
+  it.instance("an existing file is not", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "already.txt")
+      yield* Effect.promise(() => fs.writeFile(filepath, "old"))
+      const { asked, next } = asking()
+      yield* run({ filePath: filepath, content: "new" }, next)
+      expect(asked[0]?.created).toBe(false)
+    }),
+  )
+})
+
 describe("tool.write", () => {
   describe("new file creation", () => {
     it.instance("writes content to new file", () =>

@@ -61,6 +61,8 @@ export const WriteTool = Tool.define(
             metadata: {
               filepath,
               diff,
+              // 15 Dec: the approval asked "edit" for a file that did not exist yet
+              created: !exists,
               ...(guard ? { guard } : {}),
             },
           })

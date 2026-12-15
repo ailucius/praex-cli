@@ -215,6 +215,8 @@ describe("TUI inline tool wrapping", () => {
     expect(toolDisplay("bash")).toBe("bash")
     expect(toolDisplay("plugin_tool")).toBe("generic")
     expect(toolDisplay("invalid")).toBe("invalid")
+    // 15 Dec: memory calls were printed raw ("→ memory [action=remember, ...]") although MemoryToolRow exists
+    expect(toolDisplay("memory")).toBe("memory")
   })
 
   test("replaces pending copy when a tool fails before completion", async () => {

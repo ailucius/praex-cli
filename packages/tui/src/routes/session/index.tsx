@@ -202,7 +202,8 @@ function use() {
 // The server sends the reason as { message } (not signed in, too large, offline…).
 function shareErrorMessage(error: unknown, fallback: string) {
   const e = error as { message?: unknown; data?: { message?: unknown } } | undefined
-  const message = typeof e?.message === "string" ? e.message : typeof e?.data?.message === "string" ? e.data.message : ""
+  const message =
+    typeof e?.message === "string" ? e.message : typeof e?.data?.message === "string" ? e.data.message : ""
   return message || fallback
 }
 
@@ -366,9 +367,7 @@ export function Session() {
   })
 
   const [scrollFollow, setScrollFollow] = createSignal(INITIAL_SCROLL_FOLLOW_STATE)
-  const isStreaming = createMemo(
-    () => Boolean(pending()) || sync.data.session_status[route.sessionID]?.type === "busy",
-  )
+  const isStreaming = createMemo(() => Boolean(pending()) || sync.data.session_status[route.sessionID]?.type === "busy")
   const showNewOutputPill = createMemo(() => shouldShowNewOutputPill(scrollFollow(), isStreaming()))
 
   function dispatchScrollFollow(next: ScrollFollowEvent) {
@@ -602,16 +601,29 @@ export function Session() {
         }
         dialog.clear()
         const updating = !!session()?.share?.url
-        toast.show({ message: updating ? "Updating the share link…" : "Creating a share link…", variant: "info", duration: 2000 })
+        toast.show({
+          message: updating ? "Updating the share link…" : "Creating a share link…",
+          variant: "info",
+          duration: 2000,
+        })
         const res = await sdk.client.session
           .share({ sessionID: route.sessionID })
           .catch((error: unknown) => ({ data: undefined, error }))
         const url = res.data?.share?.url
         if (!url) {
-          toast.show({ message: shareErrorMessage(res.error, "Couldn't share this session."), variant: "error", duration: 6000 })
+          toast.show({
+            message: shareErrorMessage(res.error, "Couldn't share this session."),
+            variant: "error",
+            duration: 6000,
+          })
           return
         }
-        const copied = clipboard.write ? await clipboard.write(url).then(() => true, () => false) : false
+        const copied = clipboard.write
+          ? await clipboard.write(url).then(
+              () => true,
+              () => false,
+            )
+          : false
         toast.show({
           message: `${updating ? "Share link updated" : "Shared"}${copied ? " and copied" : ""}: ${url}`,
           variant: "success",
@@ -724,7 +736,11 @@ export function Session() {
           .unshare({ sessionID: route.sessionID })
           .catch((error: unknown) => ({ data: undefined, error }))
         if (res.error) {
-          toast.show({ message: shareErrorMessage(res.error, "Couldn't remove the share link."), variant: "error", duration: 6000 })
+          toast.show({
+            message: shareErrorMessage(res.error, "Couldn't remove the share link."),
+            variant: "error",
+            duration: 6000,
+          })
           return
         }
         toast.show({ message: "Share link deleted. The page is gone.", variant: "success" })
@@ -2192,11 +2208,9 @@ function ReplyMark(props: { live: boolean }) {
 function TextPart(props: { last: boolean; part: TextPart; message: AssistantMessage }) {
   const ctx = use()
   const { theme, syntax } = useTheme()
-  const segments = createMemo<TextSegment[]>(
-    (prev) => reuseSegments(prev, splitFences(props.part.text.trim())),
-    [],
-    { equals: (a, b) => a === b },
-  )
+  const segments = createMemo<TextSegment[]>((prev) => reuseSegments(prev, splitFences(props.part.text.trim())), [], {
+    equals: (a, b) => a === b,
+  })
   // 10-22: lines are wrapped at spaces before the renderer, whose word wrap also breaks after "(" ("sum(" | "xs)")
   const [room, setRoom] = createSignal(0)
   return (
@@ -2467,7 +2481,7 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
               <Show when={preview().added > 0}>
                 <span style={{ fg: theme.diffAdded }}>+{preview().added}</span>
               </Show>
-              <Show when={preview().added > 0 && preview().removed > 0}>{" "}</Show>
+              <Show when={preview().added > 0 && preview().removed > 0}> </Show>
               <Show when={preview().removed > 0}>
                 <span style={{ fg: theme.diffRemoved }}>-{preview().removed}</span>
               </Show>
@@ -2493,10 +2507,7 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
           >
             <For each={preview().lines}>
               {(line) => (
-                <text
-                  fg={line.kind === "add" ? theme.diffAdded : theme.diffRemoved}
-                  wrapMode="none"
-                >
+                <text fg={line.kind === "add" ? theme.diffAdded : theme.diffRemoved} wrapMode="none">
                   {line.kind === "add" ? "+ " : "- "}
                   {Locale.truncate(line.text, maxPreviewChars())}
                 </text>
@@ -2504,8 +2515,8 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
             </For>
             <Show when={preview().truncated > 0}>
               <text fg={theme.textMuted} wrapMode="none">
-                ... {preview().truncated} more {preview().truncated === 1 ? "line" : "lines"} ·{" "}
-                {shortcut() || "ctrl+o"} for full diff
+                ... {preview().truncated} more {preview().truncated === 1 ? "line" : "lines"} · {shortcut() || "ctrl+o"}{" "}
+                for full diff
               </text>
             </Show>
           </box>
@@ -2811,10 +2822,7 @@ function BlockTool(props: {
       }}
     >
       <box paddingLeft={3}>
-        <Show
-          when={props.spinner}
-          fallback={<text fg={hover() ? theme.text : theme.textMuted}>{props.title}</text>}
-        >
+        <Show when={props.spinner} fallback={<text fg={hover() ? theme.text : theme.textMuted}>{props.title}</text>}>
           <Spinner color={theme.text}>{props.title.replace(/^[→±$] /, "")}</Spinner>
         </Show>
       </box>
@@ -3389,6 +3397,8 @@ const toolDisplays = new Set([
   "todowrite",
   "question",
   "skill",
+  // 15 Dec: without this entry memory calls fell through to the raw generic row ("→ memory [action=remember, ...]")
+  "memory",
   "invalid",
 ])
 
