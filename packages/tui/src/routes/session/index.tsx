@@ -56,7 +56,7 @@ import {
   type ScrollMetrics,
 } from "../../util/scroll-follow"
 import { compactDiffPreview, extractToolDiff } from "../../util/compact-diff"
-import { runReceipt, visibleReceipt } from "../../util/receipt"
+import { receiptLine, runReceipt, visibleReceipt, workCounts } from "../../util/receipt"
 import { fetchedHost, shellRow, toolDenied, toolFailureLine } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
@@ -1913,16 +1913,33 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
   // The run receipt (util/receipt) under the closing reply of a finished turn: suppress redundant
   // Changed/Ran lines when inline tool rows already rendered above, keeping caveats (Could not run
   // / Installed) or the full receipt when inline tool details are hidden.
-  const receipt = createMemo(() => {
-    if (!final() || props.message.error) return []
+  const turnParts = createMemo(() => {
+    if (!final() || props.message.error) return
     const list = messages()
     const first = firstStep()?.id ?? props.message.id
     const from = list.findLast((x) => x.role === "user" && x.id < first)?.id ?? first
     const turn = list.filter((x) => x.id >= from && x.id <= props.message.id)
     const parts = (role: string) => turn.flatMap((x) => (x.role === role ? (sync.data.part[x.id] ?? []) : []))
-    const assistantParts = parts("assistant")
-    const asked = parts("user").flatMap((part) => (part.type === "text" && !part.synthetic ? part.text : []))
-    return visibleReceipt(runReceipt(assistantParts, asked.join("\n")), ctx.showDetails())
+    return { assistant: parts("assistant"), user: parts("user") }
+  })
+  const receipt = createMemo(() => {
+    const parts = turnParts()
+    if (!parts) return []
+    const asked = parts.user.flatMap((part) => (part.type === "text" && !part.synthetic ? part.text : []))
+    return visibleReceipt(runReceipt(parts.assistant, asked.join("\n")), ctx.showDetails())
+  })
+  // 15 Dec design: "∿ worked 12s · read 1 · edited 1 · ran 1" under a finished turn that used tools,
+  // the same counts as the desktop's "Worked for" line. It carries the time, so the "✓ 1m 12s" line
+  // is not repeated under it.
+  const work = createMemo(() => {
+    const parts = turnParts()
+    if (!parts) return
+    return receiptLine(duration(), workCounts(parts.assistant))
+  })
+  const closing = createMemo(() => {
+    const line = summary()
+    if (line?.glyph === "✓" && work() && !(props.last && backgroundAgents() > 0)) return
+    return line
   })
 
   return (
@@ -1972,8 +1989,15 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
           </text>
         </box>
       </Show>
-      <Show when={receipt().length > 0}>
+      <Show when={work() || receipt().length > 0}>
         <box id={`assistant-receipt-${props.message.id}`} paddingLeft={3} marginTop={1}>
+          <Show when={work()}>
+            {(line) => (
+              <text fg={theme.textMuted} wrapMode="none">
+                <span style={{ fg: theme.primary }}>{TIDE_GLYPH}</span> {line()}
+              </text>
+            )}
+          </Show>
           <For each={receipt()}>
             {(line) => (
               <text fg={theme.textMuted}>
@@ -2001,7 +2025,7 @@ function AssistantMessage(props: { message: AssistantMessage; parts: Part[]; las
           </text>
         </box>
       </Show>
-      <Show when={summary()}>
+      <Show when={closing()}>
         {(line) => (
           <box id={`assistant-summary-${props.message.id}`} paddingLeft={3}>
             <text marginTop={1} wrapMode="none">
@@ -2189,21 +2213,8 @@ export function splitFences(input: string): TextSegment[] {
   return out
 }
 
-// 10-27 (Tide design, founder's pick): Praex's replies open with the tide ∿ in the same column as the user's ▎, so the
-// conversation reads down one spine; thoughts and tool rows stay indented as detail. The tide breathes while the reply
-// streams and settles to a quieter purple when it is done.
+// A turn that ran at least this long says how long it took ("✓ 1m 12s") when it has no receipt line.
 export const DONE_LINE_MIN_MS = 20_000
-
-function ReplyMark(props: { live: boolean }) {
-  const { theme } = useTheme()
-  return (
-    <box width={2} flexShrink={0}>
-      <Show when={props.live} fallback={<text fg={tint(theme.textMuted, theme.primary, 0.6)}>{TIDE_GLYPH}</text>}>
-        <Spinner glyph={theme.primary} />
-      </Show>
-    </box>
-  )
-}
 
 function TextPart(props: { last: boolean; part: TextPart; message: AssistantMessage }) {
   const ctx = use()
@@ -2215,14 +2226,15 @@ function TextPart(props: { last: boolean; part: TextPart; message: AssistantMess
   const [room, setRoom] = createSignal(0)
   return (
     <Show when={props.part.text.trim()}>
+      {/* 15 Dec design: the reply starts on the same column as the user's text and the tool rows, with no
+          mark before it; the tide moves to the closing receipt, and the working line shows a reply streaming. */}
       <box
         id={`text-${props.part.messageID}-${props.part.id}`}
-        paddingLeft={1}
+        paddingLeft={3}
         marginTop={1}
         flexShrink={0}
         flexDirection="row"
       >
-        <ReplyMark live={!props.message.time.completed} />
         <box
           flexGrow={1}
           flexShrink={1}
@@ -2870,7 +2882,7 @@ function Shell(props: ToolProps) {
       </Match>
       <Match when={true}>
         <InlineTool icon="" pending="Writing a command" complete={stringValue(props.input.command)} part={props.part}>
-          ran {stringValue(props.input.command)}
+          run {stringValue(props.input.command)}
         </InlineTool>
       </Match>
     </Switch>
@@ -2902,7 +2914,7 @@ function Write(props: ToolProps) {
       </Match>
       <Match when={true}>
         <InlineTool icon="" pending="Preparing a file" complete={stringValue(props.input.filePath)} part={props.part}>
-          wrote {pathFormatter.format(stringValue(props.input.filePath))}
+          write {pathFormatter.format(stringValue(props.input.filePath))}
         </InlineTool>
       </Match>
     </Switch>
@@ -3147,9 +3159,9 @@ function Edit(props: ToolProps) {
         </BlockTool>
       </Match>
       <Match when={true}>
+        {/* An inline row stands for a change not made yet (being written, waiting on approval, or turned down). */}
         <InlineTool icon="" pending="Preparing an edit" complete={stringValue(props.input.filePath)} part={props.part}>
-          edited {pathFormatter.format(stringValue(props.input.filePath))}{" "}
-          {input({ replaceAll: props.input.replaceAll })}
+          edit {pathFormatter.format(stringValue(props.input.filePath))} {input({ replaceAll: props.input.replaceAll })}
         </InlineTool>
       </Match>
     </Switch>

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Part } from "@opencode-ai/sdk/v2"
-import { runReceipt, visibleReceipt } from "../../src/util/receipt"
+import { receiptLine, runReceipt, visibleReceipt } from "../../src/util/receipt"
 
 const call = (tool: string, input: Record<string, unknown>, state: Record<string, unknown> = {}) =>
   ({ id: "p", type: "tool", tool, state: { status: "completed", input, metadata: {}, ...state } }) as unknown as Part
@@ -86,7 +86,11 @@ describe("run receipt", () => {
   })
 
   test("an outer shell exit does not prove what packages changed", () => {
-    for (const command of ["true || npm install sample-package", "npm install --dry-run sample-package", "npm install bad | cat"]) {
+    for (const command of [
+      "true || npm install sample-package",
+      "npm install --dry-run sample-package",
+      "npm install bad | cat",
+    ]) {
       expect(text(runReceipt([bash(command)]))).toEqual(["Ran: " + command, "Installed: unconfirmed"])
     }
     expect(text(runReceipt([bash("npm install a && npm test", 1, "added 1 package\\n1 failed")]))).toEqual([
@@ -149,5 +153,20 @@ describe("run receipt", () => {
       "Could not run: python3 -m pytest -q (not found)",
     ])
     expect(visibleReceipt(runReceipt([edit("/w/a.ts", 1, 0), bash("bun test")]), true)).toEqual([])
+  })
+})
+
+describe("closing receipt line (15 Dec design)", () => {
+  const none = { read: 0, searched: 0, edited: 0, ran: 0, fetched: 0, webSearched: 0 }
+
+  test("time and the desktop's counts, in plain words", () => {
+    expect(receiptLine(12_000, { ...none, read: 1, edited: 1, ran: 1 })).toBe("worked 12s · read 1 · edited 1 · ran 1")
+    expect(receiptLine(125_000, { ...none, read: 3, searched: 2, fetched: 1, webSearched: 2 })).toBe(
+      "worked 2m 05s · read 3 · searched 2 · fetched 1 · searched the web 2",
+    )
+  })
+
+  test("a turn without tools gets no receipt", () => {
+    expect(receiptLine(40_000, none)).toBeUndefined()
   })
 })
