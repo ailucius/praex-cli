@@ -1,7 +1,6 @@
 import type { TuiPlugin, TuiPluginApi } from "@opencode-ai/plugin/tui"
 import type { BuiltinTuiPlugin } from "../builtins"
 import { createMemo, For, Show } from "solid-js"
-import { TextAttributes } from "@opentui/core"
 import { useCommandShortcut } from "../../keymap"
 import { freeModelName } from "../../component/use-praex"
 
@@ -10,7 +9,9 @@ const id = "internal:home-getting-started"
 // Shown on the home screen until the user has sent a message in any session; the
 // sign-in line stays as long as the hosted Praex account is not connected. Replaces the
 // empty space left when the upstream tips were removed (09-03).
-const TRY = ["Explain what this project does", "Find and fix a TODO in the codebase", "Write tests for my last change"]
+// 15 Dec design: three short suggestions on the page column, no heading; the @ / ! / commands hints
+// live on the hint line under the prompt.
+const TRY = ["Explain what this project does", "Find and fix a TODO", "Write tests for my last change"]
 
 function signedIn(api: TuiPluginApi) {
   const praex = api.state.provider.find((item) => item.id === "praex-cloud")
@@ -19,11 +20,12 @@ function signedIn(api: TuiPluginApi) {
 
 function View(props: { api: TuiPluginApi; first: boolean; signedIn: boolean }) {
   const theme = () => props.api.theme.current
-  const commands = useCommandShortcut("command.palette.show")
   const connect = useCommandShortcut("provider.connect")
   // 10-22: named Velox II (retired) and sent people through /connect; the free model's name now comes from
   // the live lineup and /login is the sign-in
-  const free = createMemo(() => freeModelName(props.api.state.provider.find((item) => item.id === "praex-cloud")?.models))
+  const free = createMemo(() =>
+    freeModelName(props.api.state.provider.find((item) => item.id === "praex-cloud")?.models),
+  )
 
   return (
     <box width="100%" maxWidth={90} flexDirection="column" gap={1} paddingBottom={1} flexShrink={1}>
@@ -37,32 +39,14 @@ function View(props: { api: TuiPluginApi; first: boolean; signedIn: boolean }) {
       </Show>
       <Show when={props.first}>
         <box flexDirection="column" gap={0}>
-          <text attributes={TextAttributes.BOLD} fg={theme().text}>
-            Getting started
-          </text>
-          <box flexDirection="column" paddingLeft={2}>
-            <For each={TRY}>
-              {(item) => (
-                <text fg={theme().textMuted}>
-                  {"› "}
-                  <span style={{ fg: theme().text }}>{item}</span>
-                </text>
-              )}
-            </For>
-            <text fg={theme().textMuted} marginTop={1}>
-              Praex reads and edits files and runs commands, and asks before each change. Type{" "}
-              <span style={{ fg: theme().text }}>@</span> to attach a file,{" "}
-              <span style={{ fg: theme().text }}>!</span> to run a shell command
-              {commands() ? (
-                <>
-                  , <span style={{ fg: theme().text }}>{commands()}</span> for every command
-                </>
-              ) : (
-                ""
-              )}
-              .
-            </text>
-          </box>
+          <For each={TRY}>
+            {(item) => (
+              <text fg={theme().textMuted}>
+                {"› "}
+                <span style={{ fg: theme().text }}>{item}</span>
+              </text>
+            )}
+          </For>
         </box>
       </Show>
     </box>

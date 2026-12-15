@@ -23,7 +23,7 @@ async function wait(fn: () => Promise<boolean> | boolean, timeout = 3000) {
 }
 
 describe("TUI start screen and help modal polish", () => {
-  test("start screen shows the active model name once instead of duplicating it in the header", async () => {
+  test("start screen shows the active model name once, in the status line under the wordmark", async () => {
     const setup = await createTestRenderer({ width: 120, height: 36, useThread: false })
     const core = await import("@opentui/core")
     mock.module("@opentui/core", () => ({ ...core, createCliRenderer: async () => setup.renderer }))
@@ -54,8 +54,7 @@ describe("TUI start screen and help modal polish", () => {
       },
     }
     const calls = createFetch((url) => {
-      if (url.pathname === "/agent")
-        return json([{ name: "build", mode: "primary", permission: [], options: {} }])
+      if (url.pathname === "/agent") return json([{ name: "build", mode: "primary", permission: [], options: {} }])
       if (url.pathname === "/config/providers")
         return json({ providers: [praexProvider], default: { "praex-cloud": "velox-iv" } })
       if (url.pathname === "/provider")
@@ -94,21 +93,25 @@ describe("TUI start screen and help modal polish", () => {
       await wait(async () => {
         await setup.renderOnce()
         frame = setup.captureCharFrame()
-        return frame.includes("PRAEX") && frame.includes("Velox IV")
+        return frame.includes("P R A E X") && frame.includes("Velox IV")
       })
 
       await setup.renderOnce()
       frame = setup.captureCharFrame()
 
-      expect(frame).toContain("PRAEX")
       expect(frame).toContain("∿")
       expect(frame).toContain("packages/tui")
       expect(frame.match(/Velox IV/g)?.length).toBe(1)
 
-      // Top header rows (above the prompt) must not repeat the model name.
-      const headerRows = frame.split("\n").slice(0, 6).join("\n")
-      expect(headerRows).toContain("PRAEX")
-      expect(headerRows).not.toContain("Velox IV")
+      // 15 Dec design: the wordmark row, then one status line with the model, folder and approval mode;
+      // the prompt below does not repeat the model.
+      const rows = frame.split("\n")
+      const wordmark = rows.findIndex((row) => row.includes("P R A E X"))
+      expect(wordmark).toBeGreaterThanOrEqual(0)
+      expect(rows[wordmark]).toContain("P R A E X  ∿")
+      expect(rows[wordmark + 1]).toContain("Velox IV")
+      expect(rows[wordmark + 1]).toContain("packages/tui")
+      expect(rows[wordmark + 1]).toContain("manual approvals")
 
       // Opening ? help from the start screen must completely occlude left-edge backdrop text.
       api?.keymap.dispatchCommand("help.show")
@@ -123,7 +126,7 @@ describe("TUI start screen and help modal polish", () => {
       expect(helpFrame).toContain("General")
       expect(helpFrame).toContain("Commands")
       expect(helpFrame).toContain("Config")
-      expect(helpFrame).not.toContain("PRAEX")
+      expect(helpFrame).not.toContain("P R A E X")
       expect(helpFrame).not.toContain("Velox IV")
       expect(helpFrame).not.toContain("packages/tui")
 
@@ -190,10 +193,7 @@ describe("TUI start screen and help modal polish", () => {
         onCleanup(off)
 
         return (
-          <TestTuiContexts
-            directory={tmp.path}
-            paths={{ home: tmp.path, state, worktree: tmp.path }}
-          >
+          <TestTuiContexts directory={tmp.path} paths={{ home: tmp.path, state, worktree: tmp.path }}>
             <OpencodeKeymapProvider keymap={keymap}>
               <TuiConfigProvider config={resolvedConfig}>
                 <KVProvider>

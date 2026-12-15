@@ -1,5 +1,5 @@
 import { Prompt, type PromptRef } from "../component/prompt"
-import { For, createEffect, createMemo, createSignal, onMount } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, onMount } from "solid-js"
 import { RGBA } from "@opentui/core"
 import { useSync } from "../context/sync"
 import { Toast } from "../ui/toast"
@@ -16,7 +16,11 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { abbreviateHome } from "../runtime"
 import { useTuiPaths } from "../context/runtime"
-import { truncatePath } from "../util/status-line"
+import { modelLabel, spacedCaps, statusLine, STATUS_GAP, versionLabel } from "../util/start-screen"
+import { modeLabel } from "../util/mode-cycle"
+import { useCommandShortcut } from "../keymap"
+import { usePraex } from "../component/use-praex"
+import { TIDE_GLYPH } from "../component/spinner"
 
 let once = false
 const placeholder = {
@@ -24,27 +28,30 @@ const placeholder = {
   shell: ["ls -la", "git status", "pwd"],
 }
 
-// The name is set like the wordmark (capitals) in the brand purple, also under the terminal-adaptive "system" theme.
-// The mark itself is black and white (the theme's text colour), so only the name carries the colour.
+// The tide mark is the brand purple, also under the terminal-adaptive "system" theme.
 const BRAND = RGBA.fromHex("#cf4a93")
-// The mark: a sine wave in a rounded square, drawn with box rules so it stays crisp in any
-// terminal font. 7 cells by 3 rows reads close to square at the usual 1:2 cell ratio.
-const MARK = ["╭─────╮", "│  ∿  │", "╰─────╯"]
-const MARK_WIDTH = 7
+const WORDMARK = spacedCaps("Praex")
 
-// Compact header: mark on the left; product + version and the session's directory on the
-// right. The active model stays in the prompt meta line so the start screen shows it once.
-// The directory is ~-abbreviated and cut to one line, and it is the only place the start
-// screen shows it.
+// Footer and status copy uses the short spelling people type: "esc", not "escape".
+function shortKey(value: string) {
+  return value.replace(/\bescape\b/g, "esc")
+}
+
+// 15 Dec design: the wordmark in spaced capitals with the tide mark, the version on the right, and
+// one status line under it (model, folder, approval mode). No box around the mark. The folder is
+// ~-abbreviated and cut to fit, and it is the only place the start screen shows it.
 function HomeHeader() {
   const pluginRuntime = usePluginRuntime()
   const sync = useSync()
   const paths = useTuiPaths()
+  const local = useLocal()
+  const praex = usePraex()
   const { theme } = useTheme()
   const dimensions = useTerminalDimensions()
   const destination = useHomeSessionDestination()
   const fallback = useDirectory()
-  const version = /^\d/.test(InstallationVersion) ? `v${InstallationVersion}` : InstallationVersion
+  const modeKey = useCommandShortcut("permission.mode.cycle")
+  const version = versionLabel(InstallationVersion)
   const directory = createMemo(() => {
     const selected = destination?.destination()
     if (!selected || selected.type === "new") return fallback()
@@ -52,39 +59,62 @@ function HomeHeader() {
     const branch = selected.directory === (sync.path.directory || paths.cwd) ? sync.data.vcs?.branch : undefined
     return branch ? `${out}:${branch}` : out
   })
-  // 2+2 page padding, the mark, a 2-cell gap.
-  const room = createMemo(() => Math.max(12, dimensions().width - 4 - MARK_WIDTH - 2))
+  const model = createMemo(() => {
+    const current = local.model.current()
+    const parsed = local.model.parsed()
+    const hosted = current?.providerID === "praex-cloud"
+    return modelLabel({
+      model: parsed.model,
+      provider: hosted ? undefined : parsed.provider,
+      agent: local.agent.current()?.name,
+      effort: local.model.variant.current(),
+      // The free model works without an account; the start screen's sign-in line already says so.
+      signedOut: hosted && !praex.signedIn() && !/·\s*free$/i.test(parsed.model),
+    })
+  })
+  const approval = createMemo(() => local.permission.current())
+  const mode = createMemo(() => local.mode.current())
+  // Amber only while tools run without asking (a real warning); plan mode reads in the text colour.
+  const modeColor = createMemo(() =>
+    approval() === "auto" ? theme.warning : mode() === "plan" ? theme.text : theme.textMuted,
+  )
+  // 2+2 page padding.
+  const line = createMemo(() =>
+    statusLine({
+      model: model(),
+      directory: directory(),
+      mode: modeLabel(mode(), approval()),
+      modeKey: shortKey(modeKey()),
+      width: Math.max(12, dimensions().width - 4),
+    }),
+  )
 
   return (
-    <box flexDirection="row" gap={2} paddingTop={1} flexShrink={0}>
-      <pluginRuntime.Slot name="home_logo" mode="replace">
-        <box flexDirection="column" flexShrink={0}>
-          <For each={MARK}>
-            {(row, index) => (
-              <text fg={theme.textMuted} wrapMode="none">
-                {index() === 1 ? (
-                  <>
-                    {"│  "}
-                    <span style={{ fg: theme.text, bold: true }}>∿</span>
-                    {"  │"}
-                  </>
-                ) : (
-                  row
-                )}
-              </text>
-            )}
-          </For>
-        </box>
-      </pluginRuntime.Slot>
-      <box flexDirection="column" justifyContent="center" minWidth={0} flexShrink={1}>
-        <text wrapMode="none">
-          <span style={{ fg: BRAND, bold: true }}>PRAEX</span>
-          <span style={{ fg: theme.textMuted }}> {version}</span>
-        </text>
-        <text fg={theme.textMuted} wrapMode="none">
-          {truncatePath(directory(), room())}
+    <box flexDirection="column" paddingTop={1} flexShrink={0}>
+      <box flexDirection="row" justifyContent="space-between" gap={2}>
+        <pluginRuntime.Slot name="home_logo" mode="replace">
+          <text wrapMode="none" flexShrink={0}>
+            <span style={{ fg: theme.markdownHeading, bold: true }}>{WORDMARK}</span>
+            <span style={{ fg: BRAND }}>{"  " + TIDE_GLYPH}</span>
+          </text>
+        </pluginRuntime.Slot>
+        <text fg={theme.textMuted} wrapMode="none" flexShrink={0}>
+          {version}
         </text>
       </box>
+      <text wrapMode="none">
+        <span style={{ fg: theme.text }}>{line().model}</span>
+        <Show when={line().directory}>
+          <span style={{ fg: theme.textMuted }}>
+            {STATUS_GAP}
+            {line().directory}
+          </span>
+        </Show>
+        <span style={{ fg: modeColor() }}>
+          {STATUS_GAP}
+          {line().mode}
+        </span>
+      </text>
     </box>
   )
 }
@@ -142,7 +172,12 @@ export function Home() {
         <pluginRuntime.Slot name="home_bottom" />
         <box width="100%" zIndex={1000} flexShrink={0}>
           <pluginRuntime.Slot name="home_prompt" mode="replace" ref={bind}>
-            <Prompt ref={bind} right={<pluginRuntime.Slot name="home_prompt_right" />} placeholders={placeholder} />
+            <Prompt
+              ref={bind}
+              right={<pluginRuntime.Slot name="home_prompt_right" />}
+              placeholders={placeholder}
+              statusInHeader
+            />
           </pluginRuntime.Slot>
         </box>
         <Toast />

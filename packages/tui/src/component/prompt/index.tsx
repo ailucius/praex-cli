@@ -81,6 +81,8 @@ export type PromptProps = {
   hint?: JSX.Element
   right?: JSX.Element
   showPlaceholder?: boolean
+  /** the screen's header already shows the status line (model, folder, approval mode) */
+  statusInHeader?: boolean
   placeholders?: {
     normal?: string[]
     shell?: string[]
@@ -348,11 +350,12 @@ export function Prompt(props: PromptProps) {
     const mode = local.mode.current()
     const approval = local.permission.current()
     const key = shortKey(modeShortcut())
-    items.push({
-      id: "mode",
-      label: `${modeLabel(mode, approval)}${wide && key ? ` (${key})` : ""}`,
-      color: approval === "auto" ? theme.warning : mode === "plan" ? theme.text : undefined,
-    })
+    if (!props.statusInHeader)
+      items.push({
+        id: "mode",
+        label: `${modeLabel(mode, approval)}${wide && key ? ` (${key})` : ""}`,
+        color: approval === "auto" ? theme.warning : mode === "plan" ? theme.text : undefined,
+      })
     const sessionID = props.sessionID
     if (sessionID) {
       const statuses = sync.data.session_status ?? {}
@@ -1728,7 +1731,7 @@ export function Prompt(props: PromptProps) {
             </box>
             <box flexDirection="row" flexShrink={0} gap={1} justifyContent="space-between" paddingLeft={2}>
               <box flexDirection="row" gap={1}>
-                <Show when={local.agent.current()} fallback={<box height={1} />}>
+                <Show when={props.statusInHeader ? undefined : local.agent.current()} fallback={<box height={1} />}>
                   {(agent) => (
                     <>
                       <text fg={fadeColor(highlight(), agentMetaAlpha())}>
