@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { planCommandTemplate, REMOTE_SHELL_ARGUMENTS_REFUSED } from "../../src/session/command-template"
+import { joinCommandArguments, planCommandTemplate, REMOTE_SHELL_ARGUMENTS_REFUSED } from "../../src/session/command-template"
 
 // 22 Nov (audit 13): the template work of SessionPrompt.command. A plan lists the shell commands to run and builds
 // the final text from their output; `run` plays the shell here, so no model and no process is needed.
@@ -183,5 +183,41 @@ describe("planCommandTemplate over Remote Control", () => {
     expect(plan.text(["$1 $ARGUMENTS !`rm -rf ~`"])).toBe("Out: $1 $ARGUMENTS !`rm -rf ~` for x and x")
     // "$&" and the like are replacement patterns in String.replaceAll; over Remote Control they are plain text
     expect(build({ template: "Say $ARGUMENTS.", arguments: "$& $$ $` $'", remote: true })).toEqual({ shell: [], text: "Say $& $$ $` $'." })
+  })
+})
+
+// 16 Dec: `praex run --command` joins the shell's arguments into the one string planCommandTemplate splits again.
+// It used to put a backslash before a double quote, which the splitter has never read as an escape: one argument
+// came back as several, with the backslashes left in.
+describe("joinCommandArguments: what is joined is what planCommandTemplate splits again", () => {
+  const positions = (list: string[]) => {
+    const template = list.map((_, i) => `<$${i + 1}>`).join("") + "<end>"
+    const plan = planCommandTemplate({ template, arguments: joinCommandArguments(list) })
+    if (!plan.ok) throw new Error(plan.message)
+    return plan.text([])
+  }
+
+  test("plain arguments are joined with spaces and nothing else", () => {
+    expect(joinCommandArguments(["fix", "the", "tests"])).toBe("fix the tests")
+    expect(joinCommandArguments([])).toBe("")
+  })
+
+  test("an argument with a space stays one argument", () => {
+    expect(joinCommandArguments(["review", "the login page"])).toBe('review "the login page"')
+    expect(positions(["review", "the login page", "now"])).toBe("<review><the login page><now><end>")
+  })
+
+  test("an argument holding a double quote stays one argument, with no backslash added", () => {
+    expect(joinCommandArguments(['say "hi" now'])).toBe(`'say "hi" now'`)
+    expect(positions(['say "hi" now', "after"])).toBe('<say "hi" now><after><end>')
+  })
+
+  test("an apostrophe is kept, with or without a space in the argument", () => {
+    expect(positions(["don't break it", "it's", "after"])).toBe("<don't break it><it's><after><end>")
+  })
+
+  test("backslashes are passed through as typed", () => {
+    expect(joinCommandArguments(["C:\\my dir\\file.txt"])).toBe('"C:\\my dir\\file.txt"')
+    expect(positions(["C:\\my dir\\", "after"])).toBe("<C:\\my dir\\><after><end>")
   })
 })

@@ -27,6 +27,7 @@ import { StartupWatch } from "./run/startup-watch"
 import { isSignedOutMessage } from "@/plugin/praex-cloud"
 import { headlessRules, isPermissionDenial, scheduleSource, scheduledSession } from "@/schedule/rules"
 import { sessionFamily } from "./run/family"
+import { joinCommandArguments } from "@/session/command-template"
 
 // What the model is told when a call needs approval in a run nobody is watching.
 const HEADLESS_REFUSAL =
@@ -371,9 +372,8 @@ export const RunCommand = effectCmd({
       // 10-22: arguments are quoted only for --command, where a command template splits its arguments
       // ($1, $2). A plain prompt (`praex run "fix the tests"`) used to reach the model wrapped in literal
       // quotes, as if the user had quoted someone else's text.
-      let message = [...args.message, ...(args["--"] || [])]
-        .map((arg) => (args.command && arg.includes(" ") ? `"${arg.replace(/"/g, '\\"')}"` : arg))
-        .join(" ")
+      const words = [...args.message, ...(args["--"] || [])]
+      let message = args.command ? joinCommandArguments(words) : words.join(" ")
 
       if (args["branch-backtrack"]) {
         process.env.PRAEX_BRANCH_BACKTRACK = "1"

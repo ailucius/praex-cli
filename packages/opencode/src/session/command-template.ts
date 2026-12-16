@@ -97,3 +97,18 @@ export function planCommandTemplate(input: { template: string; arguments: string
     },
   }
 }
+
+// The other direction, for `praex run --command`: the shell hands over a list of arguments, and they travel as one
+// string that planCommandTemplate splits again. An argument holding white space or a quote is wrapped in the quote
+// character it does not hold. The splitter reads no escapes, so no backslash is added and none is changed. An
+// argument holding both quote characters has no spelling the splitter keeps whole; it is wrapped in double quotes
+// as typed.
+const needsQuotes = /[\s"']/
+export function joinCommandArguments(list: readonly string[]): string {
+  return list
+    .map((arg) => {
+      if (!needsQuotes.test(arg)) return arg
+      return arg.includes('"') && !arg.includes("'") ? `'${arg}'` : `"${arg}"`
+    })
+    .join(" ")
+}
