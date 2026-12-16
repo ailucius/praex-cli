@@ -26,3 +26,7 @@ f7a2f5eca9e9d547901660ac8e4b6befaf9fa8b5:packages/opencode/test/share/snapshot.t
 
 # The guard tests use a fake 'curl -u me:pw' command line (not a credential).
 c31a3d6952e61522e756e0ec06f1db888213fa68:packages/opencode/test/permission/guard.test.ts:curl-auth-user:1309
+
+# 16 Dec 2026: the nightly full-history scan. A fake GitHub-style token (wrong length, never a real key) in the
+# Pulse memory test that checks a run summary carrying a credential is never kept as a memory.
+3944c1a2f719dd3f0f42e8ed305976424687e4c7:packages/desktop/src/main/pilot-pulse.test.ts:generic-api-key:561
