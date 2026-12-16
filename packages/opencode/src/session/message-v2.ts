@@ -140,13 +140,92 @@ function providerMeta(metadata: Record<string, any> | undefined) {
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
+export const DEFAULT_MAX_MEDIA_ATTACHMENTS = 8
+export const DEFAULT_MAX_MEDIA_BYTES = 32 * 1024 * 1024
+
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
   input: WithParts[],
   model: Provider.Model,
-  options?: { stripMedia?: boolean; toolOutputMaxChars?: number; checkpointLists?: boolean },
+  options?: {
+    stripMedia?: boolean
+    toolOutputMaxChars?: number
+    checkpointLists?: boolean
+    maxMediaAttachments?: number
+    maxMediaBytes?: number
+  },
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
+  // 12-16: Cap cumulative media payloads sent in a single request so long multimodal sessions
+  // (e.g. reading dozens of screenshots across 100+ turns) never hit upstream 715 MB HTTP 400 caps.
+  // Priority: latest real user message attachments first, then newest historical/tool media first.
+  const maxMediaAttachments = options?.maxMediaAttachments ?? DEFAULT_MAX_MEDIA_ATTACHMENTS
+  const maxMediaBytes = options?.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES
+  const keptMediaKeys = new Set<string>()
+  if (!options?.stripMedia && maxMediaAttachments > 0 && maxMediaBytes > 0) {
+    type MediaSlot = { key: string; bytes: number; priority: number }
+    const slots: MediaSlot[] = []
+    let latestRealUserIdx = -1
+    for (let mi = input.length - 1; mi >= 0; mi--) {
+      const m = input[mi]!
+      if (m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)) {
+        latestRealUserIdx = mi
+        break
+      }
+    }
+    for (let mi = input.length - 1; mi >= 0; mi--) {
+      const msg = input[mi]!
+      if (msg.parts.length === 0) continue
+      if (msg.info.role === "user") {
+        for (let pi = msg.parts.length - 1; pi >= 0; pi--) {
+          const part = msg.parts[pi]!
+          if (part.type === "file" && isMedia(part.mime)) {
+            slots.push({
+              key: `u:${mi}:${pi}`,
+              bytes: part.url.length,
+              priority: mi === latestRealUserIdx ? 2 : 1,
+            })
+          }
+        }
+      } else if (msg.info.role === "assistant") {
+        if (
+          msg.info.error &&
+          !(
+            AbortedError.isInstance(msg.info.error) &&
+            msg.parts.some((part) => part.type !== "step-start" && part.type !== "reasoning")
+          )
+        ) {
+          continue
+        }
+        for (let pi = msg.parts.length - 1; pi >= 0; pi--) {
+          const part = msg.parts[pi]!
+          if (part.type !== "tool" || part.state.status !== "completed" || part.state.time.compacted) continue
+          const atts = part.state.attachments ?? []
+          for (let ai = atts.length - 1; ai >= 0; ai--) {
+            const att = atts[ai]!
+            if (isMedia(att.mime)) {
+              slots.push({
+                key: `t:${mi}:${pi}:${ai}`,
+                bytes: att.url.length,
+                priority: 1,
+              })
+            }
+          }
+        }
+      }
+    }
+    // Stable priority pass: priority 2 (latest user prompt) first, then priority 1 (newest first).
+    let usedBytes = 0
+    for (const prio of [2, 1]) {
+      for (const slot of slots) {
+        if (slot.priority !== prio) continue
+        if (keptMediaKeys.size >= maxMediaAttachments) break
+        if (usedBytes + slot.bytes > maxMediaBytes) continue
+        keptMediaKeys.add(slot.key)
+        usedBytes += slot.bytes
+      }
+    }
+  }
   // Track media from tool results that need to be injected as user messages
   // for providers that don't support that media type in tool results.
   //
@@ -221,7 +300,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             msg.info.role === "assistant" && msg.info.summary && (!latest || msg.info.id > latest) ? msg.info.id : latest,
           undefined,
         )
-  for (const msg of input) {
+  for (let mi = 0; mi < input.length; mi++) {
+    const msg = input[mi]!
     // before the skips below: an interrupt before any output leaves the prompt unanswered too
     if (msg.info.role === "assistant") interrupted = AbortedError.isInstance(msg.info.error)
     if (msg.parts.length === 0) continue
@@ -233,7 +313,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         parts: interrupted ? [{ type: "text", text: "[Request interrupted by user]" }] : [],
       }
       interrupted = false
-      for (const part of msg.parts) {
+      for (let pi = 0; pi < msg.parts.length; pi++) {
+        const part = msg.parts[pi]!
         // User message parts should never be empty
         if (part.type === "text" && !part.ignored && part.text !== "")
           userMessage.parts.push({
@@ -242,10 +323,12 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           })
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
-          if (options?.stripMedia && isMedia(part.mime)) {
+          if (isMedia(part.mime) && (options?.stripMedia || !keptMediaKeys.has(`u:${mi}:${pi}`))) {
             userMessage.parts.push({
               type: "text",
-              text: `[Attached ${part.mime}: ${part.filename ?? "file"}]`,
+              text: options?.stripMedia
+                ? `[Attached ${part.mime}: ${part.filename ?? "file"}]`
+                : `[Earlier ${part.mime} omitted to stay within media budget: ${part.filename ?? "file"}]`,
             })
           } else {
             userMessage.parts.push({
@@ -306,7 +389,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         if (part.type !== "reasoning") return false
         return part.metadata?.anthropic?.signature != null
       })
-      for (const part of msg.parts) {
+      for (let pi = 0; pi < msg.parts.length; pi++) {
+        const part = msg.parts[pi]!
         if (part.type === "text") {
           const text = part.text === "" && hasSignedReasoning ? " " : part.text
           // 6 Dec: a compaction summary carries the session's subagents and background commands (checkpoint-lists.ts)
@@ -325,10 +409,22 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         if (part.type === "tool") {
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
-            const outputText = part.state.time.compacted
+            const baseOutputText = part.state.time.compacted
               ? "[Old tool result content cleared]"
               : truncateToolOutput(part.state.output, options?.toolOutputMaxChars)
-            const attachments = part.state.time.compacted || options?.stripMedia ? [] : (part.state.attachments ?? [])
+            const rawAttachments =
+              part.state.time.compacted || options?.stripMedia ? [] : (part.state.attachments ?? [])
+            const omittedMediaLabels: string[] = []
+            const attachments = rawAttachments.filter((att, ai) => {
+              if (!isMedia(att.mime)) return true
+              if (keptMediaKeys.has(`t:${mi}:${pi}:${ai}`)) return true
+              omittedMediaLabels.push(`${att.filename ?? "file"} (${att.mime})`)
+              return false
+            })
+            const outputText =
+              omittedMediaLabels.length > 0
+                ? `${baseOutputText}${baseOutputText ? "\n" : ""}[Earlier media omitted to stay within media budget: ${omittedMediaLabels.join(", ")}; re-read if needed]`
+                : baseOutputText
 
             // For providers that don't support media in tool results, extract media files
             // (images, PDFs) to be sent as a separate user message
@@ -457,7 +553,13 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 export function toModelMessages(
   input: WithParts[],
   model: Provider.Model,
-  options?: { stripMedia?: boolean; toolOutputMaxChars?: number; checkpointLists?: boolean },
+  options?: {
+    stripMedia?: boolean
+    toolOutputMaxChars?: number
+    checkpointLists?: boolean
+    maxMediaAttachments?: number
+    maxMediaBytes?: number
+  },
 ): Promise<ModelMessage[]> {
   return Effect.runPromise(toModelMessagesEffect(input, model, options))
 }

@@ -17,7 +17,8 @@ describe("shortcut sheet", () => {
   test("keys come from the default bindings", () => {
     const groups = sheet()
     expect(row(groups, "New line")?.key).toBe("shift+enter")
-    expect(row(groups, "New session")?.key).toBe("ctrl+x n")
+    expect(row(groups, "New session")?.key).toBe("alt+n")
+    expect(row(groups, "Switch session")?.key).toBe("alt+l")
     expect(row(groups, "Stop the response")?.key).toBe("esc")
     expect(row(groups, "Scroll up")?.key).toBe("pgup")
     expect(row(groups, "Next agent")?.key).toBe("tab")
@@ -28,7 +29,7 @@ describe("shortcut sheet", () => {
   test("the user's overrides change the sheet", () => {
     const groups = sheet({ model_list: "ctrl+o", leader: "ctrl+g", agent_cycle: ["f6", "tab"] })
     expect(row(groups, "Models")?.key).toBe("ctrl+o")
-    expect(row(groups, "New session")?.key).toBe("ctrl+g n")
+    expect(row(groups, "Compact session")?.key).toBe("ctrl+g c")
     expect(row(groups, "Next agent")?.key).toBe("f6")
   })
 

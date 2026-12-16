@@ -96,6 +96,35 @@ describe("session.doom-loop detector", () => {
     ]
     expect(detectDoomLoop(calls)).toBeUndefined()
   })
+
+  test("catches todowrite bookkeeping churn even when wording changes on every call", () => {
+    const consecutive = [
+      entry("todowrite", { todos: [{ id: "1", content: "Attempt 1", status: "in_progress" }] }),
+      entry("todowrite", { todos: [{ id: "1", content: "Attempt 2", status: "in_progress" }] }),
+      entry("todowrite", { todos: [{ id: "1", content: "Attempt 3", status: "in_progress" }] }),
+      entry("todowrite", { todos: [{ id: "1", content: "Attempt 4", status: "in_progress" }] }),
+    ]
+    expect(detectDoomLoop(consecutive.slice(0, 3))).toBeUndefined()
+    expect(detectDoomLoop(consecutive)).toEqual({ kind: "churn", period: 0, repeats: 4, window: 4 })
+
+    // Interleaved todowrite + read-only probes with zero edits across 16 calls triggers churn at 6 todowrites
+    const interleaved: DoomLoopEntry[] = []
+    for (let i = 0; i < 15; i++) {
+      if (i % 3 === 0) {
+        interleaved.push(entry("todowrite", { todos: [{ id: "1", content: `Step ${i}`, status: "in_progress" }] }))
+      } else {
+        interleaved.push(entry("read", { filePath: `file_${i}.py` }))
+      }
+    }
+    interleaved.push(entry("todowrite", { todos: [{ id: "1", content: "Step 15", status: "in_progress" }] }))
+    expect(interleaved).toHaveLength(16)
+    expect(detectDoomLoop(interleaved)).toEqual({ kind: "churn", period: 0, repeats: 6, window: 16 })
+
+    // Making an actual file edit in the window clears bookkeeping churn
+    const withEdit = [...interleaved]
+    withEdit[4] = entry("edit", { filePath: "proof.lean", oldString: "sorry", newString: "rfl" })
+    expect(detectDoomLoop(withEdit)).toBeUndefined()
+  })
 })
 
 const ref = {

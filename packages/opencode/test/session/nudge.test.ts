@@ -3,7 +3,6 @@ import {
   detectReasoningRepetition,
   nudgeReason,
   shouldVerifyBeforeFinish,
-  verifyBeforeFinishMode,
 } from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
@@ -168,7 +167,6 @@ describe("nudgeReason", () => {
 
 describe("shouldVerifyBeforeFinish", () => {
   const base = {
-    enabled: true,
     alreadyRan: false,
     headless: true,
     parentID: undefined,
@@ -181,24 +179,13 @@ describe("shouldVerifyBeforeFinish", () => {
     toolCallCount: 6,
   }
 
-  test("verifyBeforeFinishMode distinguishes off, self, and blind cleanly", () => {
-    expect(verifyBeforeFinishMode(undefined)).toBe("off")
-    expect(verifyBeforeFinishMode("")).toBe("off")
-    expect(verifyBeforeFinishMode("0")).toBe("off")
-    expect(verifyBeforeFinishMode("self")).toBe("self")
-    expect(verifyBeforeFinishMode("SELF")).toBe("self")
-    expect(verifyBeforeFinishMode("blind")).toBe("blind")
-    expect(verifyBeforeFinishMode("1")).toBe("blind")
-  })
-
-  test("fires on multi-step headless engineering turns up to maxRounds when explicitly enabled", () => {
+  test("fires by default on multi-step headless engineering turns up to maxRounds", () => {
     expect(shouldVerifyBeforeFinish(base)).toBe(true)
     expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 0, maxRounds: 2 })).toBe(true)
     expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 1, maxRounds: 2 })).toBe(true)
     expect(shouldVerifyBeforeFinish({ ...base, roundsRun: 2, maxRounds: 2 })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 5 })).toBe(true)
     expect(shouldVerifyBeforeFinish({ ...base, editedFiles: false, toolCallCount: 4 })).toBe(false)
-    expect(shouldVerifyBeforeFinish({ ...base, enabled: false })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, alreadyRan: true })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, headless: false })).toBe(false)
     expect(shouldVerifyBeforeFinish({ ...base, parentID: "ses_parent" })).toBe(false)

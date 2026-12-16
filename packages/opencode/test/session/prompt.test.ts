@@ -781,9 +781,8 @@ it.instance("10-23: nudges stop after three in one turn", () =>
   }),
 )
 
-// 12-08: the headless completion check is gone. An empty reply after tool use, and a question at the end of a
-// headless top-level run, get a nudge instead (nudge.ts).
-it.instance("12-08: a headless run that changed files ends on its answer, with no completion check", () =>
+// 12-08/12-16: a headless run that edited files runs automatic fresh-context blind verification before exit.
+it.instance("12-08: a headless run that changed files runs automatic blind verification and ends cleanly on PASS", () =>
   Effect.gen(function* () {
     const { llm } = yield* useServerConfig(providerCfg)
     const prompt = yield* SessionPrompt.Service
@@ -800,11 +799,12 @@ it.instance("12-08: a headless run that changed files ends on its answer, with n
     })
     yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
     yield* llm.text("Done.")
+    yield* llm.text("Verified out.txt.\n\nVERDICT: PASS")
     process.env.PRAEX_HEADLESS = "1"
     const result = yield* prompt
       .loop({ sessionID: session.id })
       .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
-    expect(yield* llm.calls).toBe(2)
+    expect(yield* llm.calls).toBe(3)
     expect((yield* llm.hits).some((hit) => JSON.stringify(hit.body).includes("check your work"))).toBe(false)
     expect(result.parts.some((part) => part.type === "text" && part.text === "Done.")).toBe(true)
   }),
@@ -828,11 +828,12 @@ it.instance("12-08: a headless run that ends on a question gets a nudge and fini
     yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
     yield* llm.text("Want me to continue?")
     yield* llm.text("Done: wrote out.txt.")
+    yield* llm.text("Verified out.txt.\n\nVERDICT: PASS")
     process.env.PRAEX_HEADLESS = "1"
     const result = yield* prompt
       .loop({ sessionID: session.id })
       .pipe(Effect.ensuring(Effect.sync(() => delete process.env.PRAEX_HEADLESS)))
-    expect(yield* llm.calls).toBe(3)
+    expect(yield* llm.calls).toBe(4)
     const body = JSON.stringify((yield* llm.hits)[2].body)
     expect(body).toContain("Nobody can answer questions in this run")
     expect(body).toContain("give your final reply again, with any open point stated rather than asked")
@@ -853,11 +854,11 @@ it.instance("12-08: the question nudge fires once per turn", () =>
       sessionID: session.id,
       agent: "build",
       noReply: true,
-      parts: [{ type: "text", text: "write out.txt" }],
+      parts: [{ type: "text", text: "list the markdown files" }],
     })
-    yield* llm.tool("write", { filePath: "out.txt", content: "hello" })
+    yield* llm.tool("glob", { pattern: "*.md" })
     yield* llm.text("Want me to continue?")
-    yield* llm.text("Wrote out.txt. Want me to add a second file?")
+    yield* llm.text("Listed files. Want me to inspect a second file?")
     yield* llm.text("Done.")
     process.env.PRAEX_HEADLESS = "1"
     const result = yield* prompt
@@ -866,7 +867,7 @@ it.instance("12-08: the question nudge fires once per turn", () =>
     expect(yield* llm.calls).toBe(3)
     expect(yield* llm.pending).toBe(1)
     expect(JSON.stringify((yield* llm.hits)[2].body)).toContain("Nobody can answer questions in this run")
-    expect(result.parts.some((part) => part.type === "text" && part.text.endsWith("add a second file?"))).toBe(true)
+    expect(result.parts.some((part) => part.type === "text" && part.text.endsWith("second file?"))).toBe(true)
   }),
 )
 
@@ -3985,12 +3986,10 @@ it.instance(
       yield* llm.text("Checked answer.txt on disk.\n\nVERDICT: PASS")
 
       process.env.PRAEX_HEADLESS = "1"
-      process.env.PRAEX_VERIFY_BEFORE_FINISH = "1"
       const result = yield* prompt.loop({ sessionID: session.id }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             delete process.env.PRAEX_HEADLESS
-            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
           }),
         ),
       )
@@ -4047,12 +4046,10 @@ it.instance(
       yield* llm.text("Confirmed answer.txt now contains fixed.\n\nVERDICT: PASS")
 
       process.env.PRAEX_HEADLESS = "1"
-      process.env.PRAEX_VERIFY_BEFORE_FINISH = "1"
       const result = yield* prompt.loop({ sessionID: session.id }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             delete process.env.PRAEX_HEADLESS
-            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
           }),
         ),
       )
@@ -4075,53 +4072,27 @@ it.instance(
 )
 
 it.instance(
-  "12-16: self verification mode runs one same-context pass and blind mode cleans leftover workspace files",
+  "12-16: blind verifier forwards user image attachments and removes cache/probe files created by verifier bash commands",
   () =>
     Effect.gen(function* () {
       const { dir, llm } = yield* useServerConfig(providerCfg)
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
 
-      // Part A: PRAEX_VERIFY_BEFORE_FINISH=self runs single-pass same-context self-check
-      const selfSession = yield* sessions.create({
-        title: "Self verify mode",
-        permission: [{ permission: "*", pattern: "*", action: "allow" }],
-      })
-      yield* prompt.prompt({
-        sessionID: selfSession.id,
-        agent: "build",
-        noReply: true,
-        parts: [{ type: "text", text: "Create self.txt" }],
-      })
-      yield* llm.tool("write", { filePath: "self.txt", content: "v1\n" })
-      yield* llm.text("Initial self done.")
-      yield* llm.text("Re-verified self.txt.")
-
-      process.env.PRAEX_HEADLESS = "1"
-      process.env.PRAEX_VERIFY_BEFORE_FINISH = "self"
-      const selfRes = yield* prompt.loop({ sessionID: selfSession.id }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            delete process.env.PRAEX_HEADLESS
-            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
-          }),
-        ),
-      )
-      expect(yield* llm.calls).toBe(3)
-      const selfHit = JSON.stringify(((yield* llm.hits)[2]!.body as Record<string, any>).messages ?? [])
-      expect(selfHit).toContain("Before finalizing, run one brief end-to-end verification pass")
-      expect(selfRes.parts.some((p) => p.type === "text" && p.text === "Re-verified self.txt.")).toBe(true)
-
-      // Part B: PRAEX_VERIFY_BEFORE_FINISH=blind removes cache/probe files created by verifier bash commands
+      const tinyPng =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
       const blindSession = yield* sessions.create({
-        title: "Blind verify cleanup",
+        title: "Blind verify media and cleanup",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
       yield* prompt.prompt({
         sessionID: blindSession.id,
         agent: "build",
         noReply: true,
-        parts: [{ type: "text", text: "Create clean.txt" }],
+        parts: [
+          { type: "text", text: "Create clean.txt matching the attached spec drawing" },
+          { type: "file", mime: "image/png", url: tinyPng, filename: "spec_drawing.png" },
+        ],
       })
       yield* llm.tool("write", { filePath: "clean.txt", content: "ok\n" })
       yield* llm.text("Clean deliverable ready.")
@@ -4129,18 +4100,20 @@ it.instance(
         command: "mkdir -p .pytest_cache && echo junk > .pytest_cache/data && echo tmp > probe_leftover.txt",
         description: "simulate verifier test run creating cache files",
       })
-      yield* llm.text("Verified clean.txt.\n\nVERDICT: PASS")
+      yield* llm.text("Verified clean.txt against spec_drawing.png.\n\nVERDICT: PASS")
 
       process.env.PRAEX_HEADLESS = "1"
-      process.env.PRAEX_VERIFY_BEFORE_FINISH = "blind"
       yield* prompt.loop({ sessionID: blindSession.id }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             delete process.env.PRAEX_HEADLESS
-            delete process.env.PRAEX_VERIFY_BEFORE_FINISH
           }),
         ),
       )
+      const hits = yield* llm.hits
+      const verifyPayload = JSON.stringify((hits[2]!.body as Record<string, any>).messages ?? [])
+      expect(verifyPayload).toContain("image/png")
+      expect(verifyPayload).toContain("spec_drawing.png")
       expect(existsSync(path.join(dir, "clean.txt"))).toBe(true)
       expect(existsSync(path.join(dir, ".pytest_cache"))).toBe(false)
       expect(existsSync(path.join(dir, "probe_leftover.txt"))).toBe(false)

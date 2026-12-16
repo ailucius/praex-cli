@@ -44,13 +44,26 @@ export function rankSlashMatches<T extends SlashOption>(query: string, fuzzy: T[
   const name = (o: T) => (o.value ?? o.display).trim().replace(/^\//, "").toLowerCase()
   const starts = (o: T) =>
     name(o).startsWith(q) || !!o.aliases?.some((a) => a.replace(/^\//, "").toLowerCase().startsWith(q))
+  // An exact name beats an exact alias, which beats a longer prefix.
+  const rank = (o: T) => {
+    if (name(o) === q) return 0
+    if (o.aliases?.some((a) => a.replace(/^\//, "").toLowerCase() === q)) return 1
+    return 2
+  }
   const first = fuzzy
     .filter(starts)
     .sort(
       (a, b) =>
+        rank(a) - rank(b) ||
         slashPriority(a.display) - slashPriority(b.display) ||
         name(a).length - name(b).length ||
         name(a).localeCompare(name(b)),
     )
   return [...first, ...fuzzy.filter((o) => !starts(o))]
+}
+
+/** Respect the highlighted command unless another keystroke changed the query before render. */
+export function selectSlash<T>(live: string, shown: string, rows: T[], index: number, filter: (q: string) => T[]) {
+  if (live === shown) return rows[index]
+  return filter(live)[0]
 }

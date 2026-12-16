@@ -18,6 +18,15 @@ const MAX_TOP_LEVEL_ENTRIES = 40
 const MAX_TOUCHED_FILES = 40
 const MAX_INVENTORY_ENTRIES = 50_000
 const MAX_INVENTORY_DEPTH = 10
+const MAX_VERIFY_MEDIA_ATTACHMENTS = 8
+const MAX_VERIFY_MEDIA_BYTES = 24 * 1024 * 1024
+
+export type VerifyMediaAttachment = {
+  type: "file"
+  mime: string
+  url: string
+  filename?: string
+}
 
 export type WorkspaceInventory = {
   complete: boolean
@@ -62,6 +71,37 @@ export function extractOriginalRequest(messages: readonly SessionV1.WithParts[],
     }
   }
   return truncateText(chunks.join("\n\n").trim(), MAX_REQUEST_CHARS)
+}
+
+/**
+ * Extract visual and PDF file attachments from the user's original message so
+ * the fresh-context blind verifier can inspect diagrams, drawings, and specs
+ * directly instead of guessing from filenames alone.
+ */
+export function extractOriginalAttachments(
+  messages: readonly SessionV1.WithParts[],
+  realUserID: MessageID,
+): VerifyMediaAttachment[] {
+  const userMsg = messages.find((m) => m.info.id === realUserID && m.info.role === "user")
+  if (!userMsg) return []
+  const attachments: VerifyMediaAttachment[] = []
+  let totalBytes = 0
+  for (const part of userMsg.parts) {
+    if (part.type !== "file") continue
+    if (!part.mime.startsWith("image/") && part.mime !== "application/pdf") continue
+    if (!part.url) continue
+    const size = part.url.length
+    if (attachments.length >= MAX_VERIFY_MEDIA_ATTACHMENTS) break
+    if (totalBytes + size > MAX_VERIFY_MEDIA_BYTES) continue
+    totalBytes += size
+    attachments.push({
+      type: "file",
+      mime: part.mime,
+      url: part.url,
+      ...(part.filename ? { filename: part.filename } : {}),
+    })
+  }
+  return attachments
 }
 
 /**

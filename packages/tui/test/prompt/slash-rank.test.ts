@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { rankSlashMatches } from "../../src/component/prompt/slash-rank"
+import { rankSlashMatches, selectSlash } from "../../src/component/prompt/slash-rank"
 
 // 15 Dec: typing "/mod" put /mode first and Enter ran it; fuzzy scoring favours the shorter name.
 const opt = (name: string, aliases?: string[]) => ({ display: "/" + name + "   ", aliases })
@@ -33,5 +33,26 @@ describe("slash command ranking", () => {
   test("nothing typed leaves the list as it was", () => {
     const list = [opt("mode"), opt("models")]
     expect(rankSlashMatches("", list)).toEqual(list)
+  })
+})
+
+describe("filtered slash selection", () => {
+  const rows = [opt("models", ["model"]), opt("mode"), opt("help", ["m"])]
+  const filter = (q: string) => rankSlashMatches(q, rows)
+  test("an exact /mode is highlighted before /models while /mod keeps everyday order", () => {
+    expect(names(filter("/MODE"))[0]).toBe("/mode")
+    expect(names(filter("mod"))[0]).toBe("/models")
+  })
+  test("exact names take priority over exact aliases and aliases beat longer names", () => {
+    expect(names(filter("m"))[0]).toBe("/help")
+    expect(names(rankSlashMatches("m", [...rows, opt("m")]))[0]).toBe("/m")
+  })
+  test("arrow and pointer selection survive Enter even when another row is an exact match", () => {
+    expect(selectSlash("mod", "mod", filter("mod"), 1, filter)).toBe(rows[1])
+    expect(selectSlash("mode", "mode", filter("mode"), 1, filter)).toBe(rows[0])
+  })
+  test("a live keystroke discards a stale highlight", () => {
+    expect(selectSlash("help", "mod", filter("mod"), 1, filter)).toBe(rows[2])
+    expect(selectSlash("unknown", "mod", rows, 1, () => [])).toBeUndefined()
   })
 })

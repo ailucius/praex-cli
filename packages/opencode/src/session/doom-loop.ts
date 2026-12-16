@@ -3,8 +3,11 @@ export const DOOM_LOOP_MAX_PERIOD = 10
 export const DOOM_LOOP_CHURN_WINDOW = 16
 export const DOOM_LOOP_CHURN_REPEATS = 4
 export const DOOM_LOOP_HISTORY_LIMIT = 32
+export const DOOM_LOOP_BOOKKEEPING_CONSECUTIVE = 4
+export const DOOM_LOOP_BOOKKEEPING_WINDOW_REPEATS = 6
 
 const MUTATING_TOOLS = new Set(["edit", "write", "apply_patch"])
+const BOOKKEEPING_TOOLS = new Set(["todowrite"])
 
 export type DoomLoopEntry = {
   tool: string
@@ -74,16 +77,34 @@ export function detectDoomLoop(entries: readonly DoomLoopEntry[]): DoomLoopMatch
     if (matched) return { kind: "cycle", period, repeats, window }
   }
 
+  // 3. Bookkeeping-only churn (e.g. spamming todowrite with slight rewordings and zero edits).
+  const latestEntry = entries[n - 1]
+  if (latestEntry && BOOKKEEPING_TOOLS.has(latestEntry.tool)) {
+    let consecutive = 0
+    for (let i = n - 1; i >= 0; i--) {
+      if (entries[i]?.tool === latestEntry.tool) consecutive++
+      else break
+    }
+    if (consecutive >= DOOM_LOOP_BOOKKEEPING_CONSECUTIVE) {
+      return { kind: "churn", period: 0, repeats: consecutive, window: consecutive }
+    }
+  }
+
   if (n >= DOOM_LOOP_CHURN_WINDOW) {
     const win = entries.slice(-DOOM_LOOP_CHURN_WINDOW)
     const latest = win[win.length - 1]
     if (latest && win.every((e) => !MUTATING_TOOLS.has(e.tool))) {
       let count = 0
+      let bookkeepingCount = 0
       for (const e of win) {
         if (e.signature === latest.signature) count++
+        if (BOOKKEEPING_TOOLS.has(latest.tool) && e.tool === latest.tool) bookkeepingCount++
       }
       if (count >= DOOM_LOOP_CHURN_REPEATS) {
         return { kind: "churn", period: 0, repeats: count, window: DOOM_LOOP_CHURN_WINDOW }
+      }
+      if (bookkeepingCount >= DOOM_LOOP_BOOKKEEPING_WINDOW_REPEATS) {
+        return { kind: "churn", period: 0, repeats: bookkeepingCount, window: DOOM_LOOP_CHURN_WINDOW }
       }
     }
   }

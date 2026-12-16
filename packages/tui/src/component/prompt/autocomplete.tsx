@@ -18,7 +18,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "../../util/locale"
 import type { PromptInfo } from "../../prompt/history"
 import { useFrecency } from "../../prompt/frecency"
-import { rankSlashMatches, slashPriority } from "./slash-rank"
+import { rankSlashMatches, selectSlash, slashPriority } from "./slash-rank"
 import { useBindings, useCommandSlashes, useOpencodeModeStack } from "../../keymap"
 import { displayCharAt, mentionTriggerIndex } from "../../prompt/display"
 
@@ -552,28 +552,17 @@ export function Autocomplete(props: {
 
   function select() {
     const mode = store.visible
-    let selected: AutocompleteOption | undefined
-    if (mode === "/") {
-      // Read live text directly so fast bursts like `/help<Enter>` never select a stale unfiltered item
-      // before Solid's async search effect flushes.
-      const input = props.input()
-      const liveQuery = input.getTextRange(store.index + 1, input.cursorOffset).trim()
-      if (liveQuery) {
-        const lower = liveQuery.toLowerCase()
-        const exact = commands().find((opt) => {
-          const name = (opt.value ?? opt.display).trim().toLowerCase()
-          if (name === "/" + lower) return true
-          return Boolean(opt.aliases?.some((a) => a.replace(/^\//, "").toLowerCase() === lower))
-        })
-        if (exact) {
-          selected = exact
-        } else {
-          const liveList = filterOptions(liveQuery, "/")
-          selected = liveList[0]
-        }
-      }
-    }
-    selected ??= options()[store.selected]
+    const input = props.input()
+    const selected =
+      mode === "/"
+        ? selectSlash(
+            input.getTextRange(store.index + 1, input.cursorOffset),
+            search(),
+            options(),
+            store.selected,
+            (query) => filterOptions(query, "/"),
+          )
+        : options()[store.selected]
     if (!selected) return
     hide()
     selected.onSelect?.()

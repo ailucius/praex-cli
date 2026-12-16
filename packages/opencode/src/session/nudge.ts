@@ -124,29 +124,10 @@ export function nudgeReason(
   if (/[:…]$|\.\.\.$/.test(last) || sentence.length <= 160) return "announce"
 }
 
-// 12-08: set by `praex run` (cli/cmd/run.ts) when nobody is watching the run. It gates the "question" nudge.
+// 12-08: set by `praex run` (cli/cmd/run.ts) when nobody is watching the run. It gates the "question" nudge
+// and automatic pre-exit fresh-context verification.
 // The loop passes it as ctx.headless only for a top-level session (a subagent's question goes to its parent).
 export const isHeadless = () => process.env.PRAEX_HEADLESS === "1"
-
-// 12-14/12-16: opt-in pre-exit verification for headless runs (default off until paired A/B picks the winner).
-// "self" = original single-pass same-context self-check; "blind" (or "1") = fresh-context blind verifier.
-export type VerifyBeforeFinishMode = "off" | "self" | "blind"
-
-export function verifyBeforeFinishMode(raw = process.env.PRAEX_VERIFY_BEFORE_FINISH): VerifyBeforeFinishMode {
-  const value = raw?.trim().toLowerCase()
-  if (value === "self") return "self"
-  if (value === "blind" || value === "1") return "blind"
-  return "off"
-}
-
-export const isVerifyBeforeFinishEnabled = () => verifyBeforeFinishMode() !== "off"
-
-export const VERIFY_BEFORE_FINISH_PROMPT = [
-  "Before finalizing, run one brief end-to-end verification pass against the original request:",
-  "1. Re-read every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case in the prompt.",
-  "2. Run a concrete check or test confirming your final outputs on disk satisfy every constraint (including clean read-back, no unfinished stubs/placeholders/axioms, and no leftover temporary files).",
-  "3. If everything passes, give your concise final summary. If anything fails, is missing, or is borderline, do not stop to report failure: fix the root cause with your tools and re-verify until every check passes.",
-].join("\n")
 
 // 12-15: catch degenerate periodic repetition loops inside reasoning streams (e.g. `= **IV = **IV...`
 // running 65,536 tokens / ~19 min to finish="length") so the processor can abort after ~250 tokens,
@@ -170,8 +151,9 @@ export function detectReasoningRepetition(text: string): boolean {
   return false
 }
 
+// 12-16: fresh-context blind verification won the paired ab20 A/B (+3 net tasks, +4 net trials,
+// 0 guard collapses) and is now the single default pre-exit verifier for headless `praex run`.
 export function shouldVerifyBeforeFinish(input: {
-  enabled: boolean
   alreadyRan?: boolean
   roundsRun?: number
   maxRounds?: number
@@ -185,7 +167,6 @@ export function shouldVerifyBeforeFinish(input: {
   editedFiles: boolean
   toolCallCount: number
 }): boolean {
-  if (!input.enabled) return false
   if (input.roundsRun !== undefined) {
     if (input.roundsRun >= (input.maxRounds ?? 2)) return false
   } else if (input.alreadyRan) {

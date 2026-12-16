@@ -12,6 +12,7 @@ import {
   cleanupNewWorkspaceEntries,
   collectTouchedFiles,
   collectWorkspaceSnapshot,
+  extractOriginalAttachments,
   extractOriginalRequest,
   formatVerifyFeedback,
   parseVerifyVerdict,
@@ -103,6 +104,16 @@ describe("blind-verify", () => {
     expect(req).not.toContain("Synthetic system reminder")
     expect(req).not.toContain("SECRET_SOLVER_REASONING")
     expect(req).not.toContain("SECRET_SOLVER_SUMMARY")
+
+    const atts = extractOriginalAttachments([u1, a1], MessageID.make("msg_001"))
+    expect(atts).toEqual([
+      {
+        type: "file",
+        mime: "image/png",
+        url: "file:///app/spec.png",
+        filename: "spec.png",
+      },
+    ])
   })
 
   test("collectTouchedFiles gathers completed edit, write, and apply_patch paths only after realUserID", () => {

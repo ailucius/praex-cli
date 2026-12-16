@@ -1758,3 +1758,132 @@ describe("session.message-v2 compaction checkpoint lists", () => {
     expect(text).not.toContain("<subagents>")
   })
 })
+
+describe("session.message-v2 media budget", () => {
+  const mkImage = (tag: string, padLen = 64) => ({
+    ...basePart("m", tag),
+    type: "file" as const,
+    mime: "image/png",
+    filename: `${tag}.png`,
+    url: `data:image/png;base64,${"A".repeat(padLen)}`,
+  })
+
+  test("caps historical tool-result media count while preserving latest user prompt media and newest tool images", async () => {
+    const input: SessionV1.WithParts[] = [
+      {
+        info: userInfo("msg_001"),
+        parts: [
+          { ...basePart("msg_001", "u_txt"), type: "text", text: "Inspect the drawing" },
+          mkImage("user_spec", 80),
+        ] as SessionV1.Part[],
+      },
+      {
+        info: assistantInfo("msg_002", "msg_001"),
+        parts: [
+          {
+            ...basePart("msg_002", "t1"),
+            type: "tool",
+            tool: "read",
+            callID: "c1",
+            state: {
+              status: "completed",
+              input: { filePath: "old1.png" },
+              output: "loaded old1",
+              title: "read",
+              metadata: {},
+              time: { start: 1, end: 2 },
+              attachments: [mkImage("old1", 80)],
+            },
+          },
+          {
+            ...basePart("msg_002", "t2"),
+            type: "tool",
+            tool: "read",
+            callID: "c2",
+            state: {
+              status: "completed",
+              input: { filePath: "old2.png" },
+              output: "loaded old2",
+              title: "read",
+              metadata: {},
+              time: { start: 2, end: 3 },
+              attachments: [mkImage("old2", 80)],
+            },
+          },
+          {
+            ...basePart("msg_002", "t3"),
+            type: "tool",
+            tool: "read",
+            callID: "c3",
+            state: {
+              status: "completed",
+              input: { filePath: "newest.png" },
+              output: "loaded newest",
+              title: "read",
+              metadata: {},
+              time: { start: 3, end: 4 },
+              attachments: [mkImage("newest", 80)],
+            },
+          },
+        ] as SessionV1.Part[],
+      },
+    ]
+
+    const out = await MessageV2.toModelMessages(input, model, { maxMediaAttachments: 2 })
+    const serialized = JSON.stringify(out)
+    // Budget of 2 keeps the active user prompt image (user_spec.png) + the newest tool image (newest.png)
+    expect(serialized).toContain("user_spec.png")
+    expect(serialized).toContain("Earlier media omitted to stay within media budget: old1.png (image/png)")
+    expect(serialized).toContain("Earlier media omitted to stay within media budget: old2.png (image/png)")
+    expect(serialized).not.toContain("Earlier media omitted to stay within media budget: newest.png")
+  })
+
+  test("enforces cumulative media byte cap to avoid upstream 400 decode-limit crashes", async () => {
+    const input: SessionV1.WithParts[] = [
+      {
+        info: userInfo("msg_001"),
+        parts: [{ ...basePart("msg_001", "u_txt"), type: "text", text: "Check screenshots" }] as SessionV1.Part[],
+      },
+      {
+        info: assistantInfo("msg_002", "msg_001"),
+        parts: [
+          {
+            ...basePart("msg_002", "t1"),
+            type: "tool",
+            tool: "read",
+            callID: "c1",
+            state: {
+              status: "completed",
+              input: { filePath: "big_old.png" },
+              output: "old",
+              title: "read",
+              metadata: {},
+              time: { start: 1, end: 2 },
+              attachments: [mkImage("big_old", 400)],
+            },
+          },
+          {
+            ...basePart("msg_002", "t2"),
+            type: "tool",
+            tool: "read",
+            callID: "c2",
+            state: {
+              status: "completed",
+              input: { filePath: "big_new.png" },
+              output: "new",
+              title: "read",
+              metadata: {},
+              time: { start: 2, end: 3 },
+              attachments: [mkImage("big_new", 400)],
+            },
+          },
+        ] as SessionV1.Part[],
+      },
+    ]
+
+    const out = await MessageV2.toModelMessages(input, model, { maxMediaAttachments: 8, maxMediaBytes: 500 })
+    const serialized = JSON.stringify(out)
+    expect(serialized).toContain("Earlier media omitted to stay within media budget: big_old.png (image/png)")
+    expect(serialized).not.toContain("Earlier media omitted to stay within media budget: big_new.png")
+  })
+})
