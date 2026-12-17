@@ -11,7 +11,7 @@
   "devDependencies": {
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
-    "@types/chrome": "0.3.9",
+    "@types/chrome": "0.3.10",
     "@typescript/native-preview": "catalog:"
   }
 }
