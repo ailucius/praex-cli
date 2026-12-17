@@ -593,6 +593,8 @@ export function formatProveFeedback(input: {
     USER_WORK_GUARD,
     // A run that posts, sends or deploys must not do it a second time to prove that it did.
     "Do not repeat an action that has effects outside the workspace (sending, posting, deploying, paying) to check it. If a requirement can only be confirmed that way, say so in your final reply instead.",
+    // The reply after this message is the turn's last one: what a caller, a schedule log and a harness read.
+    "When you are done, give your final reply again in full, including anything you reported before.",
   ].join("\n")
 }
 

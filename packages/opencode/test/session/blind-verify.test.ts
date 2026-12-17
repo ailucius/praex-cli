@@ -410,6 +410,8 @@ describe("blind-verify", () => {
     expect(text).toContain("Leave code that already passes its check unchanged")
     // A scheduled run that posts or sends must not post or send a second time just to prove it did.
     expect(text).toContain("Do not repeat an action that has effects outside the workspace")
+    // The reply after this message is the turn's last one, and that is what a caller reads.
+    expect(text).toContain("give your final reply again in full")
   })
 
   test("the verify prompt asks for the requirement ledger and the verifier gets room to fill it", () => {
