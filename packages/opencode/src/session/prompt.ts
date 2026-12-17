@@ -1232,6 +1232,12 @@ export const layer = Layer.effect(
         let overflowMicrocompacted = false
         let compactedMessageID: MessageID | undefined
         let session = yield* sessions.get(sessionID).pipe(Effect.orDie)
+        // 12-17: what was already uncommitted when the turn began (blind-verify.ts). Taken before the first
+        // step and only where the verifier can run: a headless top-level session.
+        const preTurnChanges =
+          isHeadless() && !session.parentID
+            ? BlindVerify.capturePreTurnChanges(ctx.worktree && ctx.worktree !== "/" ? ctx.worktree : ctx.directory)
+            : undefined
 
         while (true) {
           yield* status.set(sessionID, { type: "busy" })
@@ -1477,6 +1483,7 @@ export const layer = Layer.effect(
                   snapshot: BlindVerify.collectWorkspaceSnapshot(workdir),
                   round: verifyRounds,
                   maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                  preTurnChanges,
                 })
                 const originalAttachments = BlindVerify.extractOriginalAttachments(msgs, realUserID)
                 const childSession = yield* sessions

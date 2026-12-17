@@ -9,6 +9,7 @@ import {
   MAX_VERIFY_ROUNDS,
   VERIFY_MAX_STEPS,
   buildBlindVerifyPrompt,
+  capturePreTurnChanges,
   captureWorkspaceInventory,
   cleanupNewWorkspaceEntries,
   collectTouchedFiles,
@@ -452,5 +453,72 @@ describe("blind-verify", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  })
+  // 12-17: in the release eval a verifier called the user's own uncommitted notes.md a "workspace not clean"
+  // defect, and the solver reverted it with `git checkout`. The request ("The last commit broke a test. Fix
+  // it.") never asked for a clean tree. The verifier is blind to what the workspace looked like before the turn.
+  test("capturePreTurnChanges lists what was already uncommitted when the turn began", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "praex-preturn-"))
+    const git = (...args: string[]) => {
+      const res = spawnSync("git", args, { cwd: dir, encoding: "utf-8" })
+      expect(res.status).toBe(0)
+    }
+    try {
+      // Not a git checkout: nothing to tell user work from the turn's own files.
+      expect(capturePreTurnChanges(dir)).toBeUndefined()
+      git("init", "-q")
+      git("config", "user.email", "t@example.com")
+      git("config", "user.name", "T")
+      fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n")
+      fs.writeFileSync(path.join(dir, "old name.txt"), "x\n")
+      fs.writeFileSync(path.join(dir, "kept.txt"), "kept\n")
+      git("add", "-A")
+      git("commit", "-q", "-m", "init")
+      expect(capturePreTurnChanges(dir)).toEqual([])
+      fs.writeFileSync(path.join(dir, "notes.md"), "# Notes\n\n- my own edit\n")
+      fs.writeFileSync(path.join(dir, "draft.py"), "print('wip')\n")
+      git("mv", "old name.txt", "new name.txt")
+      expect(capturePreTurnChanges(dir)).toEqual(["draft.py", "new name.txt", "notes.md"])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("the verify prompt names the user's earlier changes and does not make a clean tree a requirement", () => {
+    const base = {
+      originalRequest: "The last commit broke a test. Fix it.",
+      workdir: "/repo",
+      touchedFiles: ["/repo/timesheet/durations.py"],
+      snapshot: {
+        isGitRepo: true,
+        gitStatus: "M notes.md\n M timesheet/durations.py\n?? draft.py",
+        gitDiffStat: "",
+        topLevelEntries: [],
+      },
+      round: 1,
+      maxRounds: 2,
+      tmpDir: "/tmp",
+    }
+    const prompt = buildBlindVerifyPrompt({ ...base, preTurnChanges: ["draft.py", "notes.md"] })
+    expect(prompt).toContain("Already changed before this turn began")
+    expect(prompt).toContain("- notes.md")
+    expect(prompt).toContain("- draft.py")
+    expect(prompt).toContain("never report them as a defect")
+    expect(prompt).toContain("only when the original request asks for a clean tree")
+    // A clean tree used to be listed as something to verify on every run.
+    expect(prompt).not.toContain("and clean-workspace constraint against")
+    const without = buildBlindVerifyPrompt(base)
+    expect(without).not.toContain("Already changed before this turn began")
+    expect(buildBlindVerifyPrompt({ ...base, preTurnChanges: [] })).not.toContain(
+      "Already changed before this turn began",
+    )
+  })
+
+  test("feedback to the solver never licenses reverting the user's earlier work", () => {
+    const guard = "never revert, discard or overwrite them"
+    expect(formatVerifyFeedback({ findings: "1. notes.md is modified", round: 1, maxRounds: 2 })).toContain(guard)
+    expect(formatVerifyFeedback({ findings: "1. notes.md is modified", round: 2, maxRounds: 2 })).toContain(guard)
+    const ledger = parseVerifyLedger("R1 | tree is clean | notes.md modified | UNVERIFIED")
+    expect(formatProveFeedback({ rows: ledger.rows, round: 1, maxRounds: 2 })).toContain(guard)
   })
 })

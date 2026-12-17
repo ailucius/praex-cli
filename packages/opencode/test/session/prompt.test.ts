@@ -4401,3 +4401,46 @@ unix(
     }),
   90_000,
 )
+
+it.instance(
+  "12-17: the verifier is told which changes were the user's before the turn, and the solver is told to keep them",
+  () =>
+    Effect.gen(function* () {
+      const { dir, llm } = yield* useServerConfig(providerCfg)
+      // The user's own uncommitted work, in the checkout before the run starts.
+      yield* writeText(path.join(dir, "notes.md"), "# Notes\n\n- my own edit\n")
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify keeps user work",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with exact content fixed" }],
+      })
+      yield* llm.tool("write", { filePath: "answer.txt", content: "broken\n" })
+      yield* llm.text("First attempt done.")
+      yield* llm.text("R1 | workspace is clean | notes.md is modified | DEFECT\n\nVERDICT: FAIL\n1. notes.md is modified.")
+      yield* llm.text("notes.md was the user's own change before this turn; left as it is.")
+      yield* llm.text("R1 | answer.txt holds fixed | read it | VERIFIED\n\nVERDICT: PASS")
+
+      yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(5)
+      const hits = yield* llm.hits
+      const verifyBody = requestText(hits[2]!)
+      expect(verifyBody).toContain("Already changed before this turn began")
+      expect(verifyBody).toContain("- notes.md")
+      // answer.txt was written by this turn: it is not on the user's list.
+      expect(verifyBody).not.toContain("- answer.txt\\n- notes.md")
+      expect(verifyBody).not.toMatch(/Already changed before this turn began[^#]*- answer\.txt/)
+      expect(requestText(hits[3]!)).toContain("never revert, discard or overwrite them")
+      const fs = yield* FSUtil.Service
+      expect(yield* fs.readFileString(path.join(dir, "notes.md"))).toBe("# Notes\n\n- my own edit\n")
+    }),
+  { git: true },
+  30_000,
+)

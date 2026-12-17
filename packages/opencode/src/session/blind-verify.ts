@@ -23,6 +23,7 @@ const MAX_INVENTORY_DEPTH = 10
 const MAX_VERIFY_MEDIA_ATTACHMENTS = 8
 const MAX_VERIFY_MEDIA_BYTES = 24 * 1024 * 1024
 const MAX_LEDGER_ROWS = 60
+const MAX_PRE_TURN_CHANGES = 40
 const MAX_LEDGER_CELL_CHARS = 300
 const MAX_MODIFIED_WALK_ENTRIES = 20_000
 const MAX_MODIFIED_WALK_DEPTH = 8
@@ -220,6 +221,35 @@ function listGitUntrackedAndIgnored(cwd: string): Set<string> | undefined {
   return out
 }
 
+/**
+ * 12-17: the paths that were already modified, staged or untracked when the turn began: the user's own work.
+ * The verifier is blind to what the workspace looked like before the turn, so in the release eval it called
+ * the user's uncommitted notes a "workspace not clean" defect and the solver reverted them. The loop takes
+ * this list before the first step and hands it to the verifier. Undefined outside a git checkout.
+ */
+export function capturePreTurnChanges(workdir: string): string[] | undefined {
+  const probe = runGit(workdir, ["rev-parse", "--is-inside-work-tree"])
+  if (!probe.ok || probe.stdout !== "true") return undefined
+  const res = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=normal"], {
+    cwd: workdir,
+    encoding: "utf-8",
+    timeout: SNAPSHOT_TIMEOUT_MS,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  if (res.error || res.status !== 0) return undefined
+  const paths = new Set<string>()
+  const records = (res.stdout ?? "").split("\0")
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!
+    if (record.length < 4) continue
+    const rel = record.slice(3).replace(/\/+$/, "")
+    if (rel) paths.add(rel)
+    // A rename or copy is followed by one more record holding the path it came from.
+    if (record[0] === "R" || record[0] === "C") i++
+  }
+  return Array.from(paths).sort()
+}
+
 function walkWorkspace(workdir: string): { complete: boolean; entries: Set<string> } {
   const entries = new Set<string>()
   let complete = true
@@ -381,6 +411,7 @@ export function buildBlindVerifyPrompt(input: {
   round: number
   maxRounds: number
   tmpDir?: string
+  preTurnChanges?: readonly string[]
 }): string {
   const tmpDir = input.tmpDir ?? os.tmpdir()
   const lines: string[] = [
@@ -413,18 +444,30 @@ export function buildBlindVerifyPrompt(input: {
     lines.push(input.snapshot.topLevelEntries.join(", "))
   }
 
+  const preTurn = input.preTurnChanges ?? []
+  if (preTurn.length > 0) {
+    lines.push("Already changed before this turn began (the user's own uncommitted work, not part of the deliverable):")
+    for (const file of preTurn.slice(0, MAX_PRE_TURN_CHANGES)) {
+      lines.push(`- ${file}`)
+    }
+    if (preTurn.length > MAX_PRE_TURN_CHANGES) {
+      lines.push(`- ... and ${preTurn.length - MAX_PRE_TURN_CHANGES} more`)
+    }
+  }
+
   lines.push(
     "",
     "## Audit Instructions",
-    "1. Verify every explicit requirement, quantitative threshold, budget, tolerance, schema, edge case, and clean-workspace constraint against the actual files on disk.",
+    "1. Verify every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case of the original request against the actual files on disk. The request defines the requirements: do not add one it does not state.",
     "2. Run concrete tests and independent adversarial or boundary checks via bash without modifying workspace files.",
     "3. Clean up any temporary files you created under the temp directory before giving your final reply.",
-    "4. Report one ledger line per requirement, in exactly this shape:",
+    "4. Uncommitted changes, untracked files, caches and build outputs are a defect only when the original request asks for a clean tree. Files listed above as changed before this turn are the user's own work: never report them as a defect.",
+    "5. Report one ledger line per requirement, in exactly this shape:",
     "REQUIREMENTS:",
     "R1 | <requirement> | <command you ran or file:line you read, and what you observed> | VERIFIED",
     "R2 | <requirement> | <what you observed> | DEFECT",
     "R3 | <requirement> | <why you could not check it> | UNVERIFIED",
-    "5. End your reply with `VERDICT: PASS` (no DEFECT line) or `VERDICT: FAIL` on its own line.",
+    "6. End your reply with `VERDICT: PASS` (no DEFECT line) or `VERDICT: FAIL` on its own line.",
   )
 
   return lines.join("\n")
@@ -527,6 +570,11 @@ export function verifyFailureFindings(parsed: ParsedVerifyResult): string {
   ].join("\n")
 }
 
+// 12-17: the verifier can be wrong about whose changes it is looking at. Whatever it reports, the solver must
+// not "fix" a finding by throwing away work that was there before the turn.
+const USER_WORK_GUARD =
+  "Changes that were in the workspace before this turn (uncommitted edits, untracked files) are the user's work: never revert, discard or overwrite them, even if a finding above mentions them."
+
 export function formatProveFeedback(input: {
   rows: readonly VerifyLedgerRow[]
   round: number
@@ -542,6 +590,7 @@ export function formatProveFeedback(input: {
     "## Next Action",
     "For each one, run a concrete check now that would fail if the requirement were not met. Fix what fails and re-run the check.",
     "Leave code that already passes its check unchanged, and leave no temporary files behind.",
+    USER_WORK_GUARD,
     // A run that posts, sends or deploys must not do it a second time to prove that it did.
     "Do not repeat an action that has effects outside the workspace (sending, posting, deploying, paying) to check it. If a requirement can only be confirmed that way, say so in your final reply instead.",
   ].join("\n")
@@ -613,6 +662,7 @@ export function formatVerifyFeedback(input: { findings: string; round: number; m
     "",
     "## Next Action",
     note,
+    USER_WORK_GUARD,
     "Do not stop to report failure if the root cause can be fixed. Verify every requirement directly before giving your final summary.",
   ].join("\n")
 }
