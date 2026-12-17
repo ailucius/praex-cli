@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import {
+  MAX_STALL_PUSHES,
+  STALL_TOOL_CALLS,
   detectReasoningRepetition,
+  dryToolCalls,
   nudgeReason,
+  shouldPushStall,
   shouldVerifyBeforeFinish,
+  stallText,
 } from "../../src/session/nudge"
 import { SystemPrompt } from "../../src/session/system"
 
@@ -225,5 +230,57 @@ describe("isPraexModel", () => {
       expect(SystemPrompt.isPraexModel(id)).toBe(true)
     for (const id of ["qwen3.8-27b", "glm-5.3", "claude-sonnet-5-5", "veloxity", "gpt-5"])
       expect(SystemPrompt.isPraexModel(id)).toBe(false)
+  })
+})
+
+// 12-17: one ab20 trial ran 495 steps and 2 h 35 min without writing a single file, while the other sample of
+// the same task passed in 31 min. The exact-repeat detector never fired: every probe was a little different.
+describe("stall push", () => {
+  const user = (id: string) => ({ info: { id, role: "user", time: { created: 1_000 } }, parts: [] }) as any
+  const tool = (name: string, status = "completed", end = 5_000) => ({
+    type: "tool",
+    tool: name,
+    state: status === "completed" ? { status, input: {}, time: { start: end - 1, end } } : { status, input: {} },
+  })
+  const assistant = (id: string, parts: unknown[]) => ({ info: { id, role: "assistant" }, parts }) as any
+
+  test("dryToolCalls counts tool calls since the last file-writing tool of the turn", () => {
+    const msgs = [
+      user("msg_1"),
+      assistant("msg_2", [tool("bash"), tool("read"), { type: "text", text: "thinking" }]),
+      assistant("msg_3", [tool("grep"), tool("bash", "error")]),
+    ]
+    expect(dryToolCalls(msgs, "msg_1" as any)).toEqual({ calls: 4, lastWriteAt: undefined })
+    // Calls from an earlier turn do not count.
+    expect(dryToolCalls(msgs, "msg_2" as any)).toEqual({ calls: 2, lastWriteAt: undefined })
+    // A completed write resets the streak; a failed or still-running one does not.
+    const withWrite = [...msgs, assistant("msg_4", [tool("write", "completed", 9_000), tool("bash")])]
+    expect(dryToolCalls(withWrite, "msg_1" as any)).toEqual({ calls: 1, lastWriteAt: 9_000 })
+    const failedEdit = [...msgs, assistant("msg_4", [tool("edit", "error"), tool("apply_patch", "running")])]
+    expect(dryToolCalls(failedEdit, "msg_1" as any)).toEqual({ calls: 5, lastWriteAt: undefined })
+    expect(dryToolCalls([user("msg_1")], "msg_1" as any)).toEqual({ calls: 0, lastWriteAt: undefined })
+  })
+
+  test("shouldPushStall fires once per window, only in a headless top-level run, at most three times", () => {
+    const base = { calls: STALL_TOOL_CALLS, mark: 0, pushes: 0, headless: true, agent: "build" }
+    expect(STALL_TOOL_CALLS).toBe(40)
+    expect(MAX_STALL_PUSHES).toBe(3)
+    expect(shouldPushStall(base)).toBe(true)
+    expect(shouldPushStall({ ...base, calls: STALL_TOOL_CALLS - 1 })).toBe(false)
+    // After a push at 40 the next one needs another full window.
+    expect(shouldPushStall({ ...base, calls: 79, mark: 40, pushes: 1 })).toBe(false)
+    expect(shouldPushStall({ ...base, calls: 80, mark: 40, pushes: 1 })).toBe(true)
+    expect(shouldPushStall({ ...base, calls: 400, mark: 120, pushes: MAX_STALL_PUSHES })).toBe(false)
+    // Someone is watching, a subagent reports to its parent, and plan mode is meant to write nothing.
+    expect(shouldPushStall({ ...base, headless: false })).toBe(false)
+    expect(shouldPushStall({ ...base, parentID: "ses_parent" })).toBe(false)
+    expect(shouldPushStall({ ...base, agent: "plan" })).toBe(false)
+  })
+
+  test("stallText names the count and leaves an answer-only request alone", () => {
+    const text = stallText(40)
+    expect(text).toContain("40 tool calls")
+    expect(text).toContain("simplest version that could work")
+    expect(text).toContain("only asks for an answer")
   })
 })

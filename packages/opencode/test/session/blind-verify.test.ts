@@ -7,6 +7,7 @@ import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import {
   MAX_VERIFY_ROUNDS,
+  VERIFY_MAX_STEPS,
   buildBlindVerifyPrompt,
   captureWorkspaceInventory,
   cleanupNewWorkspaceEntries,
@@ -14,8 +15,13 @@ import {
   collectWorkspaceSnapshot,
   extractOriginalAttachments,
   extractOriginalRequest,
+  decideVerifyOutcome,
+  formatProveFeedback,
   formatVerifyFeedback,
+  parseVerifyLedger,
   parseVerifyVerdict,
+  resolveVerifyModel,
+  workspaceModifiedSince,
 } from "../../src/session/blind-verify"
 
 function makeUserMsg(id: string, parts: SessionV1.Part[]): SessionV1.WithParts {
@@ -310,6 +316,139 @@ describe("blind-verify", () => {
       expect(fs.existsSync(path.join(workdir, "keep.txt"))).toBe(true)
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+  // 12-17: the verifier said FAIL on 6 of 39 finished ab20 trials while about 23 were wrong at first finish.
+  test("resolveVerifyModel uses the verify agent's own model when one is configured, else the solver's", () => {
+    const solver = { providerID: "praex", modelID: "faber", variant: "high" }
+    expect(resolveVerifyModel({ solverModel: solver })).toEqual({
+      providerID: "praex",
+      modelID: "faber",
+      variant: "high",
+      override: false,
+    })
+    // A different model judges the work: the solver's variant belongs to the solver's model and is dropped.
+    expect(
+      resolveVerifyModel({ agentModel: { providerID: "praex", modelID: "lucia" }, solverModel: solver }),
+    ).toEqual({ providerID: "praex", modelID: "lucia", variant: undefined, override: true })
+    expect(
+      resolveVerifyModel({
+        agentModel: { providerID: "praex", modelID: "lucia" },
+        agentVariant: "max",
+        solverModel: solver,
+      }),
+    ).toEqual({ providerID: "praex", modelID: "lucia", variant: "max", override: true })
+    // The same model named again is no override: nothing to fall back to.
+    expect(
+      resolveVerifyModel({ agentModel: { providerID: "praex", modelID: "faber" }, solverModel: solver }),
+    ).toEqual({ providerID: "praex", modelID: "faber", variant: "high", override: false })
+  })
+
+  test("parseVerifyLedger reads requirement rows in plain, table, bold and fenced form", () => {
+    const raw = [
+      "Checked the deliverables.",
+      "",
+      "REQUIREMENTS:",
+      "R1 | writes /app/out.json | `cat /app/out.json` printed valid JSON | VERIFIED",
+      "| R2 | p95 latency under 100 ms | measured 97 ms once, no margin | UNVERIFIED |",
+      "- **R3** | handles empty input | python probe.py '' raised IndexError | **DEFECT**",
+      "```",
+      "R4 | exits 0 | ran ./run.sh; echo $? -> 0 | verified",
+      "```",
+      "R5 | a row with no status at all | nothing",
+      "",
+      "VERDICT: FAIL",
+      "1. R3: empty input crashes.",
+    ].join("\n")
+    const ledger = parseVerifyLedger(raw)
+    expect(ledger.rows.map((r) => [r.id, r.status])).toEqual([
+      ["R1", "verified"],
+      ["R2", "unverified"],
+      ["R3", "defect"],
+      ["R4", "verified"],
+    ])
+    expect(ledger.rows[1]!.requirement).toBe("p95 latency under 100 ms")
+    expect(ledger.rows[1]!.evidence).toBe("measured 97 ms once, no margin")
+    expect(ledger.verified).toBe(2)
+    expect(ledger.unverified).toBe(1)
+    expect(ledger.defects).toBe(1)
+    // A row written twice keeps its last status.
+    expect(parseVerifyLedger("R1 | a | b | UNVERIFIED\nR1 | a | ran it | VERIFIED").rows).toEqual([
+      { id: "R1", requirement: "a", evidence: "ran it", status: "verified" },
+    ])
+    expect(parseVerifyLedger("No ledger here.\n\nVERDICT: PASS").rows).toEqual([])
+  })
+
+  test("decideVerifyOutcome never lets a listed defect or an unconfirmed requirement pass as verified", () => {
+    const outcome = (raw: string) => decideVerifyOutcome(parseVerifyVerdict(raw))
+    expect(outcome("R1 | a | ran it | VERIFIED\n\nVERDICT: PASS")).toBe("pass")
+    // No ledger at all: the verdict stands (an older or less obedient verifier model).
+    expect(outcome("All good.\n\nVERDICT: PASS")).toBe("pass")
+    expect(outcome("1. broken\n\nVERDICT: FAIL")).toBe("fail")
+    // A PASS over a row marked DEFECT contradicts itself: the defect wins.
+    expect(outcome("R1 | a | ran it | VERIFIED\nR2 | b | crashed | DEFECT\n\nVERDICT: PASS")).toBe("fail")
+    // A PASS with something it could not check goes back to the solver to prove.
+    expect(outcome("R1 | a | ran it | VERIFIED\nR2 | b | no GPU here | UNVERIFIED\n\nVERDICT: PASS")).toBe("prove")
+    // Out of steps before the verdict line: what the ledger already shows still counts.
+    expect(outcome("R1 | a | crashed | DEFECT")).toBe("fail")
+    expect(outcome("R1 | a | could not run | UNVERIFIED")).toBe("prove")
+    expect(outcome("R1 | a | ran it | VERIFIED")).toBe("inconclusive")
+    expect(outcome("")).toBe("inconclusive")
+  })
+
+  test("formatProveFeedback lists only the unconfirmed requirements and asks for proof, not rewrites", () => {
+    const ledger = parseVerifyLedger(
+      "R1 | writes out.json | cat ok | VERIFIED\nR2 | p95 under 100 ms | measured 97 ms once | UNVERIFIED",
+    )
+    const text = formatProveFeedback({ rows: ledger.rows, round: 1, maxRounds: 2 })
+    expect(text).toContain("round 1/2")
+    expect(text).toContain("could not confirm")
+    expect(text).toContain("R2: p95 under 100 ms")
+    expect(text).toContain("measured 97 ms once")
+    expect(text).not.toContain("writes out.json")
+    expect(text).toContain("Leave code that already passes its check unchanged")
+  })
+
+  test("the verify prompt asks for the requirement ledger and the verifier gets room to fill it", () => {
+    expect(VERIFY_MAX_STEPS).toBe(40)
+    const prompt = buildBlindVerifyPrompt({
+      originalRequest: "Create out.txt",
+      workdir: "/app",
+      touchedFiles: [],
+      snapshot: { isGitRepo: false, gitStatus: "", gitDiffStat: "", topLevelEntries: ["out.txt"] },
+      round: 1,
+      maxRounds: 2,
+      tmpDir: "/tmp",
+    })
+    expect(prompt).toContain("REQUIREMENTS:")
+    expect(prompt).toContain("| VERIFIED")
+    expect(prompt).toContain("UNVERIFIED")
+    expect(prompt).toContain("VERDICT: PASS")
+  })
+
+  test("workspaceModifiedSince sees files written through the shell and ignores .git and node_modules", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "praex-stall-"))
+    try {
+      fs.mkdirSync(path.join(dir, "src"))
+      fs.mkdirSync(path.join(dir, ".git"))
+      fs.mkdirSync(path.join(dir, "node_modules"))
+      fs.writeFileSync(path.join(dir, "src", "old.txt"), "old")
+      const old = new Date(Date.now() - 60_000)
+      fs.utimesSync(path.join(dir, "src", "old.txt"), old, old)
+      fs.utimesSync(path.join(dir, "src"), old, old)
+      const mark = Date.now() - 30_000
+      expect(workspaceModifiedSince(dir, mark)).toBe(false)
+      // Writes inside .git or node_modules are not the agent's deliverable.
+      fs.writeFileSync(path.join(dir, ".git", "index"), "x")
+      fs.writeFileSync(path.join(dir, "node_modules", "pkg.js"), "x")
+      expect(workspaceModifiedSince(dir, mark)).toBe(false)
+      fs.writeFileSync(path.join(dir, "src", "new.txt"), "new")
+      expect(workspaceModifiedSince(dir, mark)).toBe(true)
+      // Too large to walk within the cap: unknown, not a claim either way.
+      expect(workspaceModifiedSince(dir, Date.now() + 60_000, { maxEntries: 1 })).toBeUndefined()
+      expect(workspaceModifiedSince(path.join(dir, "missing"), mark)).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

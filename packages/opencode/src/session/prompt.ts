@@ -24,9 +24,12 @@ import MAX_STEPS from "../session/prompt/max-steps.txt"
 import {
   MAX_NUDGES,
   NUDGE_TEXT,
+  dryToolCalls,
   isHeadless,
   nudgeReason,
+  shouldPushStall,
   shouldVerifyBeforeFinish,
+  stallText,
 } from "./nudge"
 import * as BlindVerify from "./blind-verify"
 import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
@@ -1211,6 +1214,11 @@ export const layer = Layer.effect(
         let nudges = 0
         let doneCheckRetries = 0
         let verifyRounds = 0
+        // 12-17: stall push (nudge.ts). stallMark is the dry streak at the last push or workspace check, and
+        // stallSince the time of that check, so each window of calls is looked at once.
+        let stallPushes = 0
+        let stallMark = 0
+        let stallSince: number | undefined
         // 12-08: the "question" nudge comes at most once per turn: each one has the model write its reply again.
         let questioned = false
         // 12-08: the step that just ran was the agent's forced last step (MAX_STEPS, tools off). It cannot act on
@@ -1501,16 +1509,47 @@ export const layer = Layer.effect(
                     maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
                     turnToolCalls,
                   })
-                  const childResult = yield* prompt({
-                    messageID: MessageID.ascending(),
-                    sessionID: childSession.id,
-                    model: {
-                      providerID: lastUser.model.providerID,
-                      modelID: lastUser.model.modelID,
-                    },
-                    variant: lastUser.model.variant,
-                    agent: verifyAgent.name,
-                    parts: [{ type: "text", text: verifyPrompt }, ...originalAttachments],
+                  // 12-17: `agent.verify.model` names the model that judges the work. If that model cannot be
+                  // used (unknown id, no access, provider error) the verifier runs once on the solver's model:
+                  // a wrong setting must not turn verification off without a word.
+                  const verifyModel = BlindVerify.resolveVerifyModel({
+                    agentModel: verifyAgent.model,
+                    agentVariant: verifyAgent.variant,
+                    solverModel: lastUser.model,
+                  })
+                  const runVerifier = (model: { providerID: ProviderV2.ID; modelID: ModelV2.ID; variant?: string }) =>
+                    prompt({
+                      messageID: MessageID.ascending(),
+                      sessionID: childSession.id,
+                      model: { providerID: model.providerID, modelID: model.modelID },
+                      variant: model.variant,
+                      agent: verifyAgent.name,
+                      parts: [{ type: "text", text: verifyPrompt }, ...originalAttachments],
+                    }).pipe(
+                      Effect.catchCause((cause) =>
+                        Cause.hasInterruptsOnly(cause)
+                          ? Effect.failCause(cause as Cause.Cause<never>)
+                          : Effect.logWarning("fresh-context blind verification failed; exiting cleanly", {
+                              "session.id": sessionID,
+                              "verify.session.id": childSession.id,
+                              "verify.model": `${model.providerID}/${model.modelID}`,
+                              round: verifyRounds,
+                              error: Cause.squash(cause),
+                            }).pipe(Effect.as(undefined)),
+                      ),
+                    )
+                  const verifierFailed = (result: SessionV1.WithParts | undefined) =>
+                    !result || Boolean(result.info.role === "assistant" && result.info.error)
+                  const childResult = yield* Effect.gen(function* () {
+                    const first = yield* runVerifier(verifyModel)
+                    if (!verifyModel.override || !verifierFailed(first)) return first
+                    yield* Effect.logWarning("the configured verify model failed; verifying on the solver's model", {
+                      "session.id": sessionID,
+                      "verify.session.id": childSession.id,
+                      "verify.model": `${verifyModel.providerID}/${verifyModel.modelID}`,
+                      round: verifyRounds,
+                    })
+                    return yield* runVerifier(lastUser.model)
                   }).pipe(
                     Effect.ensuring(
                       Effect.gen(function* () {
@@ -1525,16 +1564,6 @@ export const layer = Layer.effect(
                         }
                       }),
                     ),
-                    Effect.catchCause((cause) =>
-                      Cause.hasInterruptsOnly(cause)
-                        ? Effect.failCause(cause as Cause.Cause<never>)
-                        : Effect.logWarning("fresh-context blind verification failed; exiting cleanly", {
-                            "session.id": sessionID,
-                            "verify.session.id": childSession.id,
-                            round: verifyRounds,
-                            error: Cause.squash(cause),
-                          }).pipe(Effect.as(undefined)),
-                    ),
                   )
                   const childHasError = Boolean(childResult?.info.role === "assistant" && childResult.info.error)
                   const lastChildText =
@@ -1544,14 +1573,22 @@ export const layer = Layer.effect(
                         )
                       : undefined
                   const parsed = BlindVerify.parseVerifyVerdict(lastChildText?.text ?? "")
+                  // 12-17: the requirement ledger decides with the verdict (blind-verify.ts): a listed defect
+                  // fails even under PASS, and a requirement the verifier could not check goes back to the
+                  // solver to prove. Both use a verification round, so the turn still ends after MAX_VERIFY_ROUNDS.
+                  const outcome = BlindVerify.decideVerifyOutcome(parsed)
                   yield* Effect.logInfo("fresh-context blind verification verdict", {
                     "session.id": sessionID,
                     "verify.session.id": childSession.id,
                     round: verifyRounds,
                     verdict: parsed.verdict,
+                    outcome,
+                    "ledger.verified": parsed.ledger.verified,
+                    "ledger.defects": parsed.ledger.defects,
+                    "ledger.unverified": parsed.ledger.unverified,
                     childHasError,
                   })
-                  if (parsed.verdict === "fail") {
+                  if (outcome === "fail" || outcome === "prove") {
                     const verifyMsg: SessionV1.User = {
                       id: MessageID.ascending(),
                       sessionID,
@@ -1568,11 +1605,18 @@ export const layer = Layer.effect(
                       messageID: verifyMsg.id,
                       sessionID,
                       type: "text",
-                      text: BlindVerify.formatVerifyFeedback({
-                        findings: parsed.findings,
-                        round: verifyRounds,
-                        maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
-                      }),
+                      text:
+                        outcome === "fail"
+                          ? BlindVerify.formatVerifyFeedback({
+                              findings: BlindVerify.verifyFailureFindings(parsed),
+                              round: verifyRounds,
+                              maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                            })
+                          : BlindVerify.formatProveFeedback({
+                              rows: parsed.ledger.rows,
+                              round: verifyRounds,
+                              maxRounds: BlindVerify.MAX_VERIFY_ROUNDS,
+                            }),
                       synthetic: true,
                     } satisfies SessionV1.TextPart)
                     continue
@@ -1603,6 +1647,56 @@ export const layer = Layer.effect(
               emptySteps,
             })
             break
+          }
+
+          // 12-17: the stall push (nudge.ts). The model is still calling tools here; after a window of calls with
+          // no file-writing tool the workspace itself is checked, so files written through the shell count.
+          const dry = dryToolCalls(msgs, realUserID)
+          if (dry.calls < stallMark) stallMark = 0
+          if (
+            shouldPushStall({
+              calls: dry.calls,
+              mark: stallMark,
+              pushes: stallPushes,
+              headless: isHeadless(),
+              parentID: session.parentID,
+              agent: lastUser.agent,
+            })
+          ) {
+            const workdir = ctx.worktree && ctx.worktree !== "/" ? ctx.worktree : ctx.directory
+            const since = Math.max(stallSince ?? realUser?.time.created ?? 0, dry.lastWriteAt ?? 0)
+            const modified = BlindVerify.workspaceModifiedSince(workdir, since)
+            stallMark = dry.calls
+            stallSince = Date.now()
+            yield* Effect.logInfo("stall check", {
+              "session.id": sessionID,
+              dryToolCalls: dry.calls,
+              workspaceModified: modified,
+              stallPushes,
+            })
+            if (modified !== true) {
+              stallPushes++
+              const stallMsg: SessionV1.User = {
+                id: MessageID.ascending(),
+                sessionID,
+                role: "user",
+                time: { created: Date.now() },
+                agent: lastUser.agent,
+                model: lastUser.model,
+                ...(lastUser.format ? { format: lastUser.format } : {}),
+                ...(lastUser.system ? { system: lastUser.system } : {}),
+              }
+              yield* sessions.updateMessage(stallMsg)
+              yield* sessions.updatePart({
+                id: PartID.ascending(),
+                messageID: stallMsg.id,
+                sessionID,
+                type: "text",
+                text: stallText(dry.calls),
+                synthetic: true,
+              } satisfies SessionV1.TextPart)
+              continue
+            }
           }
 
           step++

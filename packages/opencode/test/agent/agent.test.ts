@@ -349,7 +349,7 @@ it.instance("verify agent is hidden, step-bounded, and strictly read-only for wo
     expect(verify?.hidden).toBe(true)
     expect(verify?.mode).toBe("subagent")
     expect(verify?.native).toBe(true)
-    expect(verify?.steps).toBe(25)
+    expect(verify?.steps).toBe(40)
     expect(evalPerm(verify, "read")).toBe("allow")
     expect(evalPerm(verify, "grep")).toBe("allow")
     expect(evalPerm(verify, "glob")).toBe("allow")

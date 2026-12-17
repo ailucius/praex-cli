@@ -18,6 +18,7 @@ import PROMPT_VERIFY from "./prompt/verify.txt"
 import PROMPT_CHAT from "./prompt/chat.txt"
 import PROMPT_COWORK from "./prompt/cowork.txt"
 import { Permission } from "@/permission"
+import * as BlindVerify from "@/session/blind-verify"
 import { mergeDeep, pipe, sortBy, values } from "remeda"
 import { Global } from "@opencode-ai/core/global"
 import path from "path"
@@ -357,7 +358,7 @@ export const layer = Layer.effect(
             mode: "subagent",
             native: true,
             hidden: true,
-            steps: 25,
+            steps: BlindVerify.VERIFY_MAX_STEPS,
             options: {},
             permission: Permission.merge(
               defaults,

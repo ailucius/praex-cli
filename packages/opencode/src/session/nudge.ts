@@ -1,3 +1,5 @@
+import type { SessionV1 } from "@opencode-ai/core/v1/session"
+
 // 10-23 (agent loop): a turn ends when a step makes no tool call. Open models sometimes end a step by only
 // announcing the next action ("Now I will run the tests:"), by writing a tool call as plain text that the
 // server's parser did not pick up, or by hitting the output limit mid-message. The turn then stops with the
@@ -177,3 +179,57 @@ export function shouldVerifyBeforeFinish(input: {
   if (input.atStepLimit || input.orphan || input.hasError || input.isSummary) return false
   return input.editedFiles || input.toolCallCount >= 5
 }
+
+// 12-17: the stall push. One ab20 trial made 495 steps in 2 h 35 min and never wrote a file, while the other
+// sample of the same task passed in 31 min. The loop detector (doom-loop.ts) only sees repeats, and every probe
+// was a little different. After STALL_TOOL_CALLS tool calls in a row with no file written, a headless top-level
+// run gets one hidden user message that asks for a first working version, at most MAX_STALL_PUSHES times a turn.
+// The loop (prompt.ts) first checks the workspace itself, so files written through the shell count as progress.
+export const STALL_TOOL_CALLS = 40
+export const MAX_STALL_PUSHES = 3
+
+const WRITE_TOOLS = new Set(["edit", "write", "apply_patch"])
+
+// Tool calls of the current turn since its last completed file-writing tool, and when that one finished.
+export function dryToolCalls(
+  messages: readonly SessionV1.WithParts[],
+  realUserID: string,
+): { calls: number; lastWriteAt: number | undefined } {
+  let calls = 0
+  let lastWriteAt: number | undefined
+  for (const msg of messages) {
+    if (msg.info.role !== "assistant" || msg.info.id <= realUserID) continue
+    for (const part of msg.parts) {
+      if (part.type !== "tool") continue
+      if (part.state.status !== "completed" && part.state.status !== "error") continue
+      if (part.state.status === "completed" && WRITE_TOOLS.has(part.tool)) {
+        calls = 0
+        lastWriteAt = part.state.time.end
+        continue
+      }
+      calls++
+    }
+  }
+  return { calls, lastWriteAt }
+}
+
+// `mark` is the streak length at the last push (or at the last workspace check that found new files).
+export function shouldPushStall(input: {
+  calls: number
+  mark: number
+  pushes: number
+  headless: boolean
+  parentID?: unknown
+  agent: string
+}): boolean {
+  if (!input.headless || input.parentID) return false
+  if (input.agent === "plan") return false
+  if (input.pushes >= MAX_STALL_PUSHES) return false
+  return input.calls - input.mark >= STALL_TOOL_CALLS
+}
+
+// A run that only has to answer a question also reads for a long time, so the text leaves that case alone.
+export const stallText = (calls: number) =>
+  `You have made ${calls} tool calls in a row without changing any file in the workspace. ` +
+  "If the request asks you to produce or change files, stop exploring: write the simplest version that could work now, run it, and improve it from what you observe. " +
+  "If the request only asks for an answer, give it as soon as you have enough."

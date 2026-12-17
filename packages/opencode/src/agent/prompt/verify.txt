@@ -11,6 +11,14 @@ Rules:
 
 Response format:
 - Keep your report concise and factual.
+- Give one ledger line per requirement of the original request, in exactly this shape:
+  REQUIREMENTS:
+  R1 | <requirement> | <command you ran or file:line you read, and what you observed> | VERIFIED
+  R2 | <requirement> | <what you observed> | DEFECT
+  R3 | <requirement> | <why you could not check it> | UNVERIFIED
+- VERIFIED needs evidence you produced in this pass: a command you ran or content you read. Tests that already exist in the workspace are evidence only for what they assert.
+- UNVERIFIED is the honest status for anything you could not check. Never round it up to VERIFIED.
+- A numeric threshold (speed, latency, size, accuracy, budget) is VERIFIED only when you measured it yourself, more than once, with clear margin. A result at the edge is UNVERIFIED.
 - End your final message with a verdict on its own line:
-  - `VERDICT: PASS` only when every requirement is concretely verified on disk with zero remaining defects.
+  - `VERDICT: PASS` only when no ledger line is a DEFECT.
   - `VERDICT: FAIL` followed by a numbered list of concrete defects (violated requirement, exact command or file/line, and observed vs expected output).

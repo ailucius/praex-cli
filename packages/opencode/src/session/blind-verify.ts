@@ -7,7 +7,9 @@ import type { MessageID } from "./schema"
 
 export const MAX_VERIFY_ROUNDS = 2
 export const VERIFY_AGENT_NAME = "verify"
-export const VERIFY_MAX_STEPS = 25
+// 12-17: 25 -> 40. The verifier now fills a requirement ledger with one executed check per requirement, and
+// the near misses it waved through on ab20 (95 of 97, 59 of 60 hidden checks) needed probes it had no room for.
+export const VERIFY_MAX_STEPS = 40
 
 const EDIT_TOOLS = new Set(["edit", "write", "apply_patch"])
 const SNAPSHOT_TIMEOUT_MS = 5_000
@@ -20,6 +22,11 @@ const MAX_INVENTORY_ENTRIES = 50_000
 const MAX_INVENTORY_DEPTH = 10
 const MAX_VERIFY_MEDIA_ATTACHMENTS = 8
 const MAX_VERIFY_MEDIA_BYTES = 24 * 1024 * 1024
+const MAX_LEDGER_ROWS = 60
+const MAX_LEDGER_CELL_CHARS = 300
+const MAX_MODIFIED_WALK_ENTRIES = 20_000
+const MAX_MODIFIED_WALK_DEPTH = 8
+const MODIFIED_WALK_SKIP = new Set([".git", "node_modules"])
 
 export type VerifyMediaAttachment = {
   type: "file"
@@ -36,10 +43,55 @@ export type WorkspaceInventory = {
 
 export type VerifyVerdict = "pass" | "fail" | "inconclusive"
 
+export type VerifyLedgerStatus = "verified" | "defect" | "unverified"
+
+export type VerifyLedgerRow = {
+  id: string
+  requirement: string
+  evidence: string
+  status: VerifyLedgerStatus
+}
+
+export type VerifyLedger = {
+  rows: VerifyLedgerRow[]
+  verified: number
+  defects: number
+  unverified: number
+}
+
 export type ParsedVerifyResult = {
   verdict: VerifyVerdict
   findings: string
   raw: string
+  ledger: VerifyLedger
+}
+
+// What the loop does with a verifier reply. "prove" sends the requirements the verifier could not confirm back
+// to the solver; "inconclusive" ends the turn as before (no verdict and nothing in the ledger to act on).
+export type VerifyOutcome = "pass" | "fail" | "prove" | "inconclusive"
+
+/**
+ * 12-17: the verifier ran on the solver's own model, so it shared the solver's blind spots: on ab20 it said
+ * FAIL on 6 of 39 finished trials while about 23 were wrong at first finish. `agent.verify.model` in the
+ * config now names the model that judges the work. Without it, or when it names the solver's own model,
+ * the solver's model is used as before. `override` tells the loop it has the solver's model to fall back to.
+ */
+export function resolveVerifyModel<P extends string, M extends string>(input: {
+  agentModel?: { providerID: P; modelID: M }
+  agentVariant?: string
+  solverModel: { providerID: P; modelID: M; variant?: string }
+}): { providerID: P; modelID: M; variant: string | undefined; override: boolean } {
+  const own = input.agentModel
+  if (own && (own.providerID !== input.solverModel.providerID || own.modelID !== input.solverModel.modelID)) {
+    // A variant belongs to a model: the solver's does not carry over to another one.
+    return { providerID: own.providerID, modelID: own.modelID, variant: input.agentVariant, override: true }
+  }
+  return {
+    providerID: input.solverModel.providerID,
+    modelID: input.solverModel.modelID,
+    variant: input.agentVariant ?? input.solverModel.variant,
+    override: false,
+  }
 }
 
 export type WorkspaceSnapshot = {
@@ -367,7 +419,12 @@ export function buildBlindVerifyPrompt(input: {
     "1. Verify every explicit requirement, quantitative threshold, budget, tolerance, schema, edge case, and clean-workspace constraint against the actual files on disk.",
     "2. Run concrete tests and independent adversarial or boundary checks via bash without modifying workspace files.",
     "3. Clean up any temporary files you created under the temp directory before giving your final reply.",
-    "4. End your reply with `VERDICT: PASS` or `VERDICT: FAIL` on its own line.",
+    "4. Report one ledger line per requirement, in exactly this shape:",
+    "REQUIREMENTS:",
+    "R1 | <requirement> | <command you ran or file:line you read, and what you observed> | VERIFIED",
+    "R2 | <requirement> | <what you observed> | DEFECT",
+    "R3 | <requirement> | <why you could not check it> | UNVERIFIED",
+    "5. End your reply with `VERDICT: PASS` (no DEFECT line) or `VERDICT: FAIL` on its own line.",
   )
 
   return lines.join("\n")
@@ -384,9 +441,10 @@ function stripFencedCode(text: string): string {
 export function parseVerifyVerdict(raw: string): ParsedVerifyResult {
   const trimmed = raw.trim()
   if (!trimmed) {
-    return { verdict: "inconclusive", findings: "", raw }
+    return { verdict: "inconclusive", findings: "", raw, ledger: parseVerifyLedger("") }
   }
 
+  const ledger = parseVerifyLedger(trimmed)
   const cleaned = stripFencedCode(trimmed)
   const regex = /^[ \t]*(?:[*_#>`-][ \t]*)*VERDICT(?:[*_`])*[ \t]*:[ \t]*(?:[*_`])*(PASS|FAIL)\b/i
   let verdict: VerifyVerdict | undefined
@@ -398,14 +456,144 @@ export function parseVerifyVerdict(raw: string): ParsedVerifyResult {
   }
 
   if (!verdict) {
-    return { verdict: "inconclusive", findings: truncateText(trimmed, MAX_FINDINGS_CHARS), raw }
+    return { verdict: "inconclusive", findings: truncateText(trimmed, MAX_FINDINGS_CHARS), raw, ledger }
   }
 
   return {
     verdict,
     findings: truncateText(trimmed, MAX_FINDINGS_CHARS),
     raw,
+    ledger,
   }
+}
+
+// "R3 | requirement | evidence | STATUS", with or without a list marker, table pipes, bold or backticks.
+const LEDGER_ROW =
+  /^\s*(?:[-*]\s+)?\|?\s*[*_`]*(R\d+)[*_`]*\s*\|(.+)\|\s*[*_`]*(VERIFIED|DEFECT|UNVERIFIED)[*_`]*\s*\|?\s*$/i
+
+/**
+ * Read the verifier's requirement ledger: one row per requirement of the original request, each with the
+ * evidence the verifier produced and a status. Rows are read inside code fences too (the shape is strict, and
+ * models often fence a table). A requirement written twice keeps its last row.
+ */
+export function parseVerifyLedger(raw: string): VerifyLedger {
+  const byID = new Map<string, VerifyLedgerRow>()
+  for (const line of raw.split(/\r?\n/)) {
+    const match = LEDGER_ROW.exec(line)
+    if (!match) continue
+    const id = match[1]!.toUpperCase()
+    if (!byID.has(id) && byID.size >= MAX_LEDGER_ROWS) continue
+    const cells = match[2]!.split("|").map((cell) => cell.trim())
+    byID.set(id, {
+      id,
+      requirement: truncateCell(cells[0] ?? ""),
+      evidence: truncateCell(cells.slice(1).join(" | ")),
+      status: match[3]!.toLowerCase() as VerifyLedgerStatus,
+    })
+  }
+  const rows = Array.from(byID.values())
+  return {
+    rows,
+    verified: rows.filter((row) => row.status === "verified").length,
+    defects: rows.filter((row) => row.status === "defect").length,
+    unverified: rows.filter((row) => row.status === "unverified").length,
+  }
+}
+
+function truncateCell(text: string): string {
+  return text.length <= MAX_LEDGER_CELL_CHARS ? text : `${text.slice(0, MAX_LEDGER_CELL_CHARS)}...`
+}
+
+/**
+ * 12-17: a verdict alone let the verifier round up. The ledger decides with it:
+ * - a row marked DEFECT is a failure even under `VERDICT: PASS` (the reply contradicts itself, the defect wins);
+ * - a PASS with a row it could not check is not a verified pass: the solver is asked to prove those rows;
+ * - a reply cut off before its verdict line still counts for what its ledger already shows.
+ * A PASS with no ledger at all stands as before, so a verifier model that ignores the format changes nothing.
+ */
+export function decideVerifyOutcome(parsed: ParsedVerifyResult): VerifyOutcome {
+  if (parsed.verdict === "fail" || parsed.ledger.defects > 0) return "fail"
+  if (parsed.ledger.unverified > 0) return "prove"
+  return parsed.verdict === "pass" ? "pass" : "inconclusive"
+}
+
+/** The findings sent to the solver on a failure: the verifier's report, or its DEFECT rows when it said PASS. */
+export function verifyFailureFindings(parsed: ParsedVerifyResult): string {
+  if (parsed.verdict === "fail") return parsed.findings
+  const defects = parsed.ledger.rows.filter((row) => row.status === "defect")
+  return [
+    "The verifier's requirement ledger lists these defects:",
+    ...defects.map((row) => `- ${row.id}: ${row.requirement}${row.evidence ? ` (${row.evidence})` : ""}`),
+  ].join("\n")
+}
+
+export function formatProveFeedback(input: {
+  rows: readonly VerifyLedgerRow[]
+  round: number
+  maxRounds: number
+}): string {
+  const open = input.rows.filter((row) => row.status === "unverified")
+  return [
+    `An independent verification pass (round ${input.round}/${input.maxRounds}) inspected your deliverables on disk and could not confirm the requirements below. It found no defect in them, but nothing proves they hold.`,
+    "",
+    "## Unconfirmed Requirements",
+    ...open.map((row) => `- ${row.id}: ${row.requirement}${row.evidence ? ` (verifier: ${row.evidence})` : ""}`),
+    "",
+    "## Next Action",
+    "For each one, run a concrete check now that would fail if the requirement were not met. Fix what fails and re-run the check.",
+    "Leave code that already passes its check unchanged, and leave no temporary files behind.",
+  ].join("\n")
+}
+
+/**
+ * 12-17: has anything under `workdir` been written since `sinceMs`? The stall push (nudge.ts) asks this before
+ * it tells an agent that it has changed no file, because a file written through the shell leaves no edit tool
+ * call behind. `.git` and `node_modules` are not the agent's deliverable. Returns undefined when the tree is
+ * too large or too deep to answer within the cap.
+ */
+export function workspaceModifiedSince(
+  workdir: string,
+  sinceMs: number,
+  opts?: { maxEntries?: number },
+): boolean | undefined {
+  const maxEntries = opts?.maxEntries ?? MAX_MODIFIED_WALK_ENTRIES
+  let seen = 0
+  let capped = false
+
+  const walk = (absDir: string, depth: number): boolean => {
+    let dirEntries: fs.Dirent[]
+    try {
+      dirEntries = fs.readdirSync(absDir, { withFileTypes: true })
+    } catch {
+      return false
+    }
+    for (const entry of dirEntries) {
+      if (MODIFIED_WALK_SKIP.has(entry.name)) continue
+      if (seen >= maxEntries) {
+        capped = true
+        return false
+      }
+      seen++
+      const abs = path.join(absDir, entry.name)
+      try {
+        if (fs.lstatSync(abs).mtimeMs > sinceMs) return true
+      } catch {
+        continue
+      }
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        if (depth >= MAX_MODIFIED_WALK_DEPTH) {
+          capped = true
+          continue
+        }
+        if (walk(abs, depth + 1)) return true
+        if (capped && seen >= maxEntries) return false
+      }
+    }
+    return false
+  }
+
+  if (walk(workdir, 0)) return true
+  return capped ? undefined : false
 }
 
 export function formatVerifyFeedback(input: { findings: string; round: number; maxRounds: number }): string {

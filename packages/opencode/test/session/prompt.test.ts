@@ -4120,3 +4120,284 @@ it.instance(
     }),
   30_000,
 )
+
+// 12-17: on ab20 the blind verifier said FAIL on 6 of 39 finished trials while about 23 were wrong at first
+// finish. Three changes: another model can judge the work (agent.verify.model), the verifier's requirement
+// ledger decides with its verdict, and a long run that writes nothing gets one push to write a first version.
+function judgeCfg(verifyModel: string) {
+  return (url: string) => {
+    const base = providerCfg(url)
+    return {
+      ...base,
+      provider: {
+        ...base.provider,
+        test: {
+          ...base.provider.test,
+          models: {
+            ...base.provider.test.models,
+            "judge-model": { ...base.provider.test.models["test-model"], id: "judge-model", name: "Judge Model" },
+          },
+        },
+      },
+      agent: { verify: { model: verifyModel } },
+    }
+  }
+}
+
+const headlessLoop = (prompt: SessionPrompt.Interface, sessionID: SessionID) => {
+  process.env.PRAEX_HEADLESS = "1"
+  return prompt.loop({ sessionID }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        delete process.env.PRAEX_HEADLESS
+      }),
+    ),
+  )
+}
+
+const requestText = (hit: { body: unknown }) => JSON.stringify((hit.body as Record<string, any>).messages ?? [])
+const requestModel = (hit: { body: unknown }) => (hit.body as Record<string, any>).model
+
+it.instance(
+  "12-17: agent.verify.model makes a different model judge the solver's work",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(judgeCfg("test/judge-model"))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Cross-model verify",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with the exact line ok" }],
+      })
+      yield* llm.tool("write", { filePath: "answer.txt", content: "ok\n" })
+      yield* llm.text("Done.")
+      yield* llm.text("R1 | answer.txt holds the line ok | read answer.txt -> ok | VERIFIED\n\nVERDICT: PASS")
+
+      yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(3)
+      const hits = yield* llm.hits
+      expect(requestModel(hits[0]!)).toBe("test-model")
+      expect(requestModel(hits[1]!)).toBe("test-model")
+      expect(requestModel(hits[2]!)).toBe("judge-model")
+      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 2)")
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-17: a verify model that cannot be used falls back to the solver's model instead of skipping verification",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(judgeCfg("test/model-that-does-not-exist"))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify model fallback",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with exact content fixed" }],
+      })
+      // The verifier still runs (on the solver's model) and its FAIL still reaches the solver.
+      yield* llm.tool("write", { filePath: "answer.txt", content: "broken\n" })
+      yield* llm.text("First attempt done.")
+      yield* llm.text("1. answer.txt contains 'broken', expected 'fixed'.\n\nVERDICT: FAIL")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "fixed\n" })
+      yield* llm.text("Fixed.")
+      yield* llm.text("Confirmed.\n\nVERDICT: PASS")
+
+      yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(6)
+      const hits = yield* llm.hits
+      expect(hits.map(requestModel)).toEqual(Array(6).fill("test-model"))
+      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 2)")
+      expect(requestText(hits[3]!)).toContain("answer.txt contains 'broken', expected 'fixed'")
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-17: a PASS with a requirement the verifier could not check goes back to the solver to prove",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify prove",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with the line ok; reading it must take under 1 s" }],
+      })
+      yield* llm.tool("write", { filePath: "answer.txt", content: "ok\n" })
+      yield* llm.text("Done.")
+      yield* llm.text(
+        [
+          "REQUIREMENTS:",
+          "R1 | answer.txt holds the line ok | read answer.txt -> ok | VERIFIED",
+          "R2 | reading takes under 1 s | no timer in this sandbox | UNVERIFIED",
+          "",
+          "VERDICT: PASS",
+        ].join("\n"),
+      )
+      yield* llm.text("Timed the read twice: 0.01 s both times.")
+      yield* llm.text(
+        "R1 | answer.txt holds the line ok | read it | VERIFIED\nR2 | reading takes under 1 s | timed 0.01 s twice | VERIFIED\n\nVERDICT: PASS",
+      )
+
+      const result = yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(5)
+      const hits = yield* llm.hits
+      const proveBody = requestText(hits[3]!)
+      expect(proveBody).toContain("could not confirm the requirements below")
+      expect(proveBody).toContain("R2: reading takes under 1 s")
+      expect(proveBody).toContain("no timer in this sandbox")
+      // Only the open requirement is sent back, and the verified one is left alone.
+      expect(proveBody).not.toContain("R1: answer.txt holds the line ok")
+      expect(requestText(hits[4]!)).toContain("round 2 of 2")
+      expect(
+        result.parts.some((part) => part.type === "text" && part.text === "Timed the read twice: 0.01 s both times."),
+      ).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-17: a PASS over a requirement the verifier itself marked DEFECT is treated as a failure",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify contradiction",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with exact content fixed" }],
+      })
+      yield* llm.tool("write", { filePath: "answer.txt", content: "broken\n" })
+      yield* llm.text("First attempt done.")
+      yield* llm.text("R1 | answer.txt holds fixed | read answer.txt -> broken | DEFECT\n\nMostly fine.\n\nVERDICT: PASS")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "fixed\n" })
+      yield* llm.text("Fixed.")
+      yield* llm.text("R1 | answer.txt holds fixed | read answer.txt -> fixed | VERIFIED\n\nVERDICT: PASS")
+
+      yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(6)
+      const hits = yield* llm.hits
+      const fixBody = requestText(hits[3]!)
+      expect(fixBody).toContain("requirement ledger lists these defects")
+      expect(fixBody).toContain("R1: answer.txt holds fixed")
+    }),
+  30_000,
+)
+
+const STALL_PUSH = "tool calls in a row without changing any file"
+
+it.instance(
+  "12-17: a headless run that makes 40 tool calls and writes nothing gets one push to write a first version",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Stall push",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Write cracker.py that recovers the key" }],
+      })
+      for (let i = 0; i < 40; i++) yield* llm.tool("glob", { pattern: `probe-${i}-*.txt` })
+      yield* llm.tool("write", { filePath: "cracker.py", content: "print('key')\n" })
+      yield* llm.text("Wrote cracker.py.")
+      yield* llm.text("R1 | cracker.py exists | read it | VERIFIED\n\nVERDICT: PASS")
+
+      yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(43)
+      const hits = yield* llm.hits
+      // Request 40 follows 39 calls: too early. Request 41 follows the 40th call and carries the push.
+      expect(requestText(hits[39]!)).not.toContain(STALL_PUSH)
+      expect(requestText(hits[40]!)).toContain(`You have made 40 ${STALL_PUSH}`)
+      // One push per window: the write right after it resets the streak and nothing more is added.
+      const all = yield* sessions.messages({ sessionID: session.id })
+      const pushes = all.flatMap((m) => m.parts).filter((p) => p.type === "text" && p.text.includes(STALL_PUSH))
+      expect(pushes.length).toBe(1)
+    }),
+  60_000,
+)
+
+unix(
+  "12-17: no stall push when the run wrote its files through the shell, or when someone is watching",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const shell = yield* sessions.create({
+        title: "Stall: shell writes",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: shell.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Write made.txt" }],
+      })
+      for (let i = 0; i < 20; i++) yield* llm.tool("glob", { pattern: `probe-${i}-*.txt` })
+      yield* llm.tool("bash", { command: "echo made > made.txt", description: "write made.txt" })
+      for (let i = 20; i < 41; i++) yield* llm.tool("glob", { pattern: `probe-${i}-*.txt` })
+      yield* llm.text("made.txt is written.")
+      yield* llm.text("R1 | made.txt exists | read it | VERIFIED\n\nVERDICT: PASS")
+      yield* headlessLoop(prompt, shell.id)
+      const shellMsgs = yield* sessions.messages({ sessionID: shell.id })
+      expect(shellMsgs.flatMap((m) => m.parts).some((p) => p.type === "text" && p.text.includes(STALL_PUSH))).toBe(
+        false,
+      )
+
+      // Not headless: a person is at the keyboard and can steer.
+      const watched = yield* sessions.create({
+        title: "Stall: watched",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: watched.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Where is the key derived?" }],
+      })
+      for (let i = 0; i < 41; i++) yield* llm.tool("glob", { pattern: `watch-${i}-*.txt` })
+      yield* llm.text("It is derived in kdf.py.")
+      yield* prompt.loop({ sessionID: watched.id })
+      const watchedMsgs = yield* sessions.messages({ sessionID: watched.id })
+      expect(watchedMsgs.flatMap((m) => m.parts).some((p) => p.type === "text" && p.text.includes(STALL_PUSH))).toBe(
+        false,
+      )
+    }),
+  90_000,
+)
