@@ -228,8 +228,9 @@ export function shouldPushStall(input: {
   return input.calls - input.mark >= STALL_TOOL_CALLS
 }
 
-// A run that only has to answer a question also reads for a long time, so the text leaves that case alone.
+// A run that only reads (an audit, a question) or that changes things outside the workspace (system
+// configuration, a database) also goes a long time without a file here, so the text tells it to carry on.
 export const stallText = (calls: number) =>
   `You have made ${calls} tool calls in a row without changing any file in the workspace. ` +
-  "If the request asks you to produce or change files, stop exploring: write the simplest version that could work now, run it, and improve it from what you observe. " +
-  "If the request only asks for an answer, give it as soon as you have enough."
+  "If the request asks you to produce or change files there and you have not started, stop exploring: write the simplest version that could work now, run it, and improve it from what you observe. " +
+  "If your changes are being made elsewhere, or the request does not ask for files, ignore this message and carry on."

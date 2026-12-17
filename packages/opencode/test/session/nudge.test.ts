@@ -277,10 +277,14 @@ describe("stall push", () => {
     expect(shouldPushStall({ ...base, agent: "plan" })).toBe(false)
   })
 
-  test("stallText names the count and leaves an answer-only request alone", () => {
+  test("stallText names the count and leaves answer-only work and work outside the workspace alone", () => {
     const text = stallText(40)
     expect(text).toContain("40 tool calls")
     expect(text).toContain("simplest version that could work")
-    expect(text).toContain("only asks for an answer")
+    // An audit that only reads, or a task that changes things outside the workspace, must not be rushed.
+    expect(text).toContain("the request does not ask for files")
+    expect(text).toContain("changes are being made elsewhere")
+    expect(text).toContain("ignore this message and carry on")
+    expect(text).not.toContain("as soon as")
   })
 })

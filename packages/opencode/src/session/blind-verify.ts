@@ -542,6 +542,8 @@ export function formatProveFeedback(input: {
     "## Next Action",
     "For each one, run a concrete check now that would fail if the requirement were not met. Fix what fails and re-run the check.",
     "Leave code that already passes its check unchanged, and leave no temporary files behind.",
+    // A run that posts, sends or deploys must not do it a second time to prove that it did.
+    "Do not repeat an action that has effects outside the workspace (sending, posting, deploying, paying) to check it. If a requirement can only be confirmed that way, say so in your final reply instead.",
   ].join("\n")
 }
 
