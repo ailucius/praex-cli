@@ -73,3 +73,36 @@ export function shellRow(command: string | undefined, workdir: string | undefine
     return { title: `ran ${first.slice(0, SHELL_TITLE_MAX - 1).trimEnd()}…${where}`, repeat: true }
   return { title: `ran ${first}${where}`, repeat: false }
 }
+
+// 18 Dec: a memory row says what has happened, not what is about to. It read "remembered ..." while the
+// prompt under it still asked "Save memory?".
+export function memoryRow(
+  action: string,
+  name: string | undefined,
+  state: { done: boolean; overwritten?: boolean },
+): string {
+  if (action === "remember") {
+    if (!name) return state.done ? "saved a memory" : "save a memory"
+    if (!state.done) return `remember "${name}"`
+    return `${state.overwritten ? "updated" : "remembered"} "${name}"`
+  }
+  if (action === "forget") {
+    if (!name) return state.done ? "forgot a memory" : "forget a memory"
+    return `${state.done ? "forgot" : "forget"} memory "${name}"`
+  }
+  if (!name) return state.done ? "checked saved memories" : "check saved memories"
+  return `${state.done ? "recalled" : "recall"} memory "${name}"`
+}
+
+// 18 Dec: every update of the plan printed the whole checklist again (three times in one short turn). Only
+// the newest plan shows its checklist; the earlier ones are the one line "updated the plan".
+export function latestPlanPart(
+  parts: readonly { id: string; type: string; tool?: string }[],
+): string | undefined {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i]!
+    if (part.type === "tool" && part.tool === "todowrite") return part.id
+  }
+  return undefined
+}
+

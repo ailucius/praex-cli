@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   fetchedHost,
+  latestPlanPart,
+  memoryRow,
   shellPending,
   shellRow,
   toolDisplayMetadata,
@@ -115,3 +117,36 @@ describe("a command that has not run yet is one line", () => {
     expect(shellPending("   ", 80)).toBe("run a command")
   })
 })
+
+// 18 Dec: the row read "remembered ..." while the prompt under it still asked "Save memory?".
+describe("a memory row says what has happened, not what is about to", () => {
+  test("done", () => {
+    expect(memoryRow("remember", "Prefers tabs", { done: true })).toBe('remembered "Prefers tabs"')
+    expect(memoryRow("remember", "Prefers tabs", { done: true, overwritten: true })).toBe('updated "Prefers tabs"')
+    expect(memoryRow("forget", "Prefers tabs", { done: true })).toBe('forgot memory "Prefers tabs"')
+    expect(memoryRow("recall", "Prefers tabs", { done: true })).toBe('recalled memory "Prefers tabs"')
+    expect(memoryRow("recall", undefined, { done: true })).toBe("checked saved memories")
+    expect(memoryRow("remember", undefined, { done: true })).toBe("saved a memory")
+  })
+  test("not done yet (still running, or waiting for approval)", () => {
+    expect(memoryRow("remember", "Prefers tabs", { done: false })).toBe('remember "Prefers tabs"')
+    expect(memoryRow("forget", "Prefers tabs", { done: false })).toBe('forget memory "Prefers tabs"')
+    expect(memoryRow("recall", "Prefers tabs", { done: false })).toBe('recall memory "Prefers tabs"')
+    expect(memoryRow("recall", undefined, { done: false })).toBe("check saved memories")
+    expect(memoryRow("remember", undefined, { done: false })).toBe("save a memory")
+  })
+})
+
+// 18 Dec: every update of the plan printed the whole checklist again, three times in one short turn.
+describe("only the newest plan shows its checklist", () => {
+  const tool = (id: string, name: string) => ({ id, type: "tool", tool: name })
+  test("the last plan update of the session is the newest", () => {
+    const parts = [tool("a", "todowrite"), tool("b", "bash"), tool("c", "todowrite"), { id: "d", type: "text" }]
+    expect(latestPlanPart(parts)).toBe("c")
+  })
+  test("no plan yet", () => {
+    expect(latestPlanPart([tool("b", "bash")])).toBeUndefined()
+    expect(latestPlanPart([])).toBeUndefined()
+  })
+})
+

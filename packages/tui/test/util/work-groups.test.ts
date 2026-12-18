@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2"
-import { groupActivity, THOUGHT_MIN_MS } from "../../src/util/work-groups"
+import {
+  activityHint,
+  groupActivity,
+  THOUGHT_MIN_MS,
+} from "../../src/util/work-groups"
 
 const user = (id: string) => ({ id, role: "user", sessionID: "s", time: { created: 1 } }) as unknown as Message
 const step = (id: string, extra: Record<string, unknown> = {}) =>
@@ -219,3 +223,20 @@ describe("merged thinking rows", () => {
     expect(activity.thoughts.has(empty.id)).toBe(false)
   })
 })
+
+// 18 Dec: "ran printf ... · python3 -c ... · ctrl+o to expand" ran two cells too long and wrapped, leaving
+// "to expand" alone on the next line.
+describe("the key hint on an activity line never makes it wrap", () => {
+  test("the hint stays when the line and the hint fit", () => {
+    expect(activityHint("read calc.py", " · ctrl+o to expand", 80)).toBe(" · ctrl+o to expand")
+  })
+  test("the hint goes when it would push the line past its room", () => {
+    expect(activityHint("x".repeat(70), " · ctrl+o to expand", 80)).toBe("")
+    expect(activityHint("x".repeat(61), " · ctrl+o to expand", 80)).toBe(" · ctrl+o to expand")
+    expect(activityHint("x".repeat(62), " · ctrl+o to expand", 80)).toBe("")
+  })
+  test("no hint in, no hint out", () => {
+    expect(activityHint("read calc.py", "", 80)).toBe("")
+  })
+})
+

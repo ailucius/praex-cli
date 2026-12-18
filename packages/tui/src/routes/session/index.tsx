@@ -44,7 +44,7 @@ import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"
 import { formatSteps, formatTook, subagentProgress, toolInput } from "../../util/status-line"
 import { queuedMessageIDs } from "../../util/queue"
-import { groupActivity, sameActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup } from "../../util/work-groups"
+import { groupActivity, sameActivity, THOUGHT_MIN_MS, type Activity, type ActivityGroup, activityHint, activityLine } from "../../util/work-groups"
 import { stripAnsiCodes } from "../../util/copy-clean"
 import {
   INITIAL_SCROLL_FOLLOW_STATE,
@@ -63,6 +63,8 @@ import {
   toolDenied,
   toolFailureLine,
   shellPending,
+  latestPlanPart,
+  memoryRow,
 } from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
@@ -198,6 +200,8 @@ const context = createContext<{
   activityOpen: () => boolean
   groupOpen: (groupID: string) => boolean
   toggleGroup: (groupID: string) => void
+  // 18 Dec: the newest plan update of the session; only it shows its checklist (tool-display latestPlanPart)
+  lastPlanID: () => string | undefined
   userMessageIDs: () => ReadonlySet<string>
   diffWrapMode: () => "word" | "none"
   providers: () => ReadonlyMap<string, Provider>
@@ -1338,6 +1342,16 @@ export function Session() {
   // snap to bottom when session changes
   createEffect(on(() => route.sessionID, toBottom))
 
+  // 18 Dec: the newest plan update, looked for from the end so a long session costs a few parts, not all.
+  const lastPlanID = createMemo(() => {
+    const list = messages()
+    for (let i = list.length - 1; i >= 0; i--) {
+      const hit = latestPlanPart(sync.data.part[list[i]!.id] ?? [])
+      if (hit) return hit
+    }
+    return undefined
+  })
+
   return (
     <PathFormatterProvider path={session()?.directory}>
       <context.Provider
@@ -1357,6 +1371,7 @@ export function Session() {
           groupOpen: (groupID: string) => openGroups()[groupID] ?? activityOpen(),
           toggleGroup: (groupID: string) =>
             setOpenGroups((open) => ({ ...open, [groupID]: !(open[groupID] ?? activityOpen()) })),
+          lastPlanID,
           userMessageIDs,
           diffWrapMode,
           providers,
@@ -2469,7 +2484,12 @@ function ActivityLine(props: { group: ActivityGroup; part: ToolPart }) {
   const hint = createMemo(() => {
     if (!shortcut() || ctx.activity().last !== props.group.id) return ""
     if (diffPreview()?.truncated) return ""
-    return ` · ${shortcut()} to ${open() ? "fold" : "expand"}`
+    // 18 Dec: only when it fits; a line two cells too long wrapped and left "to expand" on its own row
+    return activityHint(
+      activityLine(props.group.phrases),
+      ` · ${shortcut()} to ${open() ? "fold" : "expand"}`,
+      ctx.width - 8,
+    )
   })
   const maxPreviewChars = createMemo(() => Math.max(24, ctx.width - 10))
 
@@ -2605,16 +2625,12 @@ function MemoryToolRow(props: ToolProps) {
   const action = createMemo(() => stringValue(props.input.action) || stringValue(props.metadata.action) || "recall")
   const titleText = createMemo(() => stringValue(props.input.title) || stringValue(props.metadata.title))
   const slug = createMemo(() => stringValue(props.input.slug) || stringValue(props.metadata.slug))
-  const label = createMemo(() => {
-    const a = action()
-    const name = titleText() || slug()
-    if (a === "remember") {
-      const updated = props.metadata.overwritten === true
-      return name ? `${updated ? "updated" : "remembered"} "${name}"` : "saved a memory"
-    }
-    if (a === "forget") return name ? `forgot memory "${name}"` : "forgot a memory"
-    return name ? `recalled memory "${name}"` : "checked saved memories"
-  })
+  const label = createMemo(() =>
+    memoryRow(action(), titleText() || slug(), {
+      done: props.part.state.status === "completed",
+      overwritten: props.metadata.overwritten === true,
+    }),
+  )
   return (
     <InlineTool icon="" pending="Updating memory" complete={true} part={props.part}>
       {label()}
@@ -3331,9 +3347,17 @@ function ApplyPatch(props: ToolProps) {
 }
 
 function TodoWrite(props: ToolProps) {
+  const ctx = use()
   const todos = createMemo(() => parseTodos(props.input.todos))
+  // 18 Dec: only the newest plan shows its checklist; an earlier one is one line unless activity is expanded.
+  const shown = createMemo(() => ctx.lastPlanID() === props.part.id || ctx.activityOpen())
   return (
     <Switch>
+      <Match when={parseTodos(props.metadata.todos).length && !shown()}>
+        <InlineTool icon="" pending="Updating the plan" complete={true} part={props.part}>
+          updated the plan
+        </InlineTool>
+      </Match>
       <Match when={parseTodos(props.metadata.todos).length}>
         <BlockTool title="updated the plan" part={props.part}>
           <box>

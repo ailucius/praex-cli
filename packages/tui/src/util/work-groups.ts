@@ -190,6 +190,12 @@ export function activityLine(phrases: readonly ActivityPhrase[]): string {
     .join(" · ")
 }
 
+// 18 Dec: the key hint (" · ctrl+o to expand") is kept only when the line and the hint fit their room.
+// A line two cells too long wrapped and left "to expand" alone on the next row.
+export function activityHint(line: string, hint: string, room: number): string {
+  return hint && line.length + hint.length <= room ? hint : ""
+}
+
 function build(kind: ActivityKind, parts: readonly Tool[]): ActivityGroup {
   // One entry per name, in order of first use; it failed if any call for it failed.
   const calls = new Map<string, Call>()
