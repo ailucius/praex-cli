@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   fetchedHost,
+  shellPending,
   shellRow,
   toolDisplayMetadata,
   toolFailureLine,
@@ -92,5 +93,25 @@ describe("plain-word tool rows (15 Dec design)", () => {
     expect(row.repeat).toBe(true)
     expect(shellRow("cd app\nnpm test", undefined)).toEqual({ title: "ran cd app …", repeat: true })
     expect(shellRow(undefined, undefined)).toEqual({ title: "ran a command", repeat: false })
+  })
+})
+
+// 18 Dec: a command waiting for approval was printed whole above the approval prompt, which shows it too:
+// a 20-line script filled the screen twice.
+describe("a command that has not run yet is one line", () => {
+  test("a short command is shown whole", () => {
+    expect(shellPending("pytest -q", 80)).toBe("run pytest -q")
+  })
+  test("a script shows its first line and a mark that there is more", () => {
+    expect(shellPending("python3 - <<'EOF'\nfrom collections import deque\nprint(1)\nEOF", 80)).toBe("run python3 - <<'EOF' …")
+  })
+  test("a long line is cut to the room there is", () => {
+    const out = shellPending("x".repeat(200), 40)
+    expect(out.length).toBeLessThanOrEqual(40)
+    expect(out.endsWith("…")).toBe(true)
+  })
+  test("nothing written yet", () => {
+    expect(shellPending(undefined, 80)).toBe("run a command")
+    expect(shellPending("   ", 80)).toBe("run a command")
   })
 })

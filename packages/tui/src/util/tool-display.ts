@@ -47,6 +47,20 @@ export function fetchedHost(url: string | undefined): string {
 // in the row's body.
 const SHELL_TITLE_MAX = 72
 
+// 18 Dec: a command that has not run yet (still being written, or waiting for approval) is one line:
+// "run python3 - <<'EOF' …". It was printed whole above the approval prompt, which shows it too, so a
+// 20-line script filled the screen twice.
+export function shellPending(command: string | undefined, width: number): string {
+  const text = command?.trim()
+  if (!text) return "run a command"
+  const lines = text.split("\n")
+  const first = lines[0]!.trim()
+  const more = lines.length > 1
+  const room = Math.max(12, Math.floor(width)) - 4 - (more ? 2 : 0)
+  const body = first.length > room ? first.slice(0, room - 1).trimEnd() + "…" : first
+  return more && !body.endsWith("…") ? `run ${body} …` : `run ${body}`
+}
+
 // "ran pytest -q in packages/app". `repeat` says the title had to cut the command, so the body shows it.
 export function shellRow(command: string | undefined, workdir: string | undefined): { title: string; repeat: boolean } {
   const where = workdir ? ` in ${workdir}` : ""

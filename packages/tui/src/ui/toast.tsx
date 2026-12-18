@@ -24,7 +24,8 @@ export function Toast() {
           position="absolute"
           justifyContent="center"
           alignItems="flex-start"
-          top={2}
+          // 18 Dec: two rows lower, so a notice no longer covers the status line under the wordmark
+          top={4}
           right={2}
           maxWidth={Math.min(60, dimensions().width - 6)}
           paddingLeft={2}

@@ -210,7 +210,13 @@ export function WorkingLine(props: { sessionID: string; interrupt: number; inter
   )
 }
 
-export type FooterItem = { id: string; label: string; color?: RGBA }
+export type FooterItem = {
+  id: string
+  label: string
+  color?: RGBA
+  /** a shorter form of the label, used when the line under the prompt runs out of room (18 Dec) */
+  short?: string
+}
 
 // One line of facts, " · "-separated unless the caller gives a gap (the status line's wide gap).
 // Items with an empty label are skipped by the caller.

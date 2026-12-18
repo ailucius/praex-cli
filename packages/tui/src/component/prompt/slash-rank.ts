@@ -2,6 +2,7 @@
 export const SLASH_PRIORITY = [
   "/help",
   "/models",
+  "/effort",
   "/mode",
   "/compact",
   "/diff",

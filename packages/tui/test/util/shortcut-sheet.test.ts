@@ -21,7 +21,10 @@ describe("shortcut sheet", () => {
     expect(row(groups, "Switch session")?.key).toBe("alt+l")
     expect(row(groups, "Stop the response")?.key).toBe("esc")
     expect(row(groups, "Scroll up")?.key).toBe("pgup")
-    expect(row(groups, "Next agent")?.key).toBe("tab")
+    // 18 Dec: tab no longer switches agents by default, so that row is not in the sheet
+    expect(row(groups, "Next agent")).toBeUndefined()
+    expect(row(groups, "Manual, auto, plan")?.key).toBe("shift+tab")
+    expect(row(groups, "Thinking effort")?.key).toBe("ctrl+t")
     expect(row(groups, "Models")?.key).toBe("alt+p")
     expect(row(groups, "Commands")?.key).toBe("/")
   })
@@ -51,5 +54,24 @@ describe("shortcut sheet", () => {
       "command" in item ? [item.command] : [],
     )
     expect(commands.filter((command) => !known.has(command))).toEqual([])
+  })
+})
+
+// 18 Dec: tab flipped the Plan agent on and off while shift+tab cycled manual, auto and plan, so two keys
+// reached plan and tab looked like a model switch ("Plan · Velox IV"). Shift+tab is the one mode key now.
+describe("mode and effort keys", () => {
+  test("tab no longer switches agents by default; shift+tab changes the mode; ctrl+t the effort", async () => {
+    const { Definitions } = await import("../../src/config/keybind")
+    expect(Definitions.agent_cycle.default).toBe("none")
+    expect(Definitions.permission_mode_cycle.default).toBe("shift+tab")
+    expect(Definitions.variant_cycle.default).toBe("ctrl+t")
+    expect(Definitions.variant_cycle.description).toBe("Cycle thinking effort")
+    expect(Definitions.variant_list.description).toBe("Set thinking effort")
+  })
+
+  test("the sheet calls the effort key what the command is called", async () => {
+    const { SHORTCUT_SHEET } = await import("../../src/util/shortcut-sheet")
+    const rows = SHORTCUT_SHEET.flatMap((g) => g.items)
+    expect(rows.find((r) => "command" in r && r.command === "variant.cycle")?.label).toBe("Thinking effort")
   })
 })

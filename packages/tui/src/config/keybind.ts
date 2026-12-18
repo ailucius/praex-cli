@@ -125,11 +125,14 @@ export const Definitions = {
   provider_connect: keybind("none", "Connect provider"),
   console_org_switch: keybind("none", "Switch console organization"),
   agent_list: keybind("<leader>a", "List agents"),
-  agent_cycle: keybind("tab", "Next agent"),
+  // 18 Dec: tab used to flip the Plan agent on and off while shift+tab cycled manual, auto and plan: two keys
+  // reached plan, and tab looked like a model switch ("Plan · Velox IV"). Shift+tab is the one mode key now;
+  // /agents lists agents, and tab can be bound here again by anyone who runs their own.
+  agent_cycle: keybind("none", "Next agent"),
   agent_cycle_reverse: keybind("none", "Previous agent"),
   permission_mode_cycle: keybind("shift+tab", "Change mode (manual, auto, plan)"),
-  variant_cycle: keybind("ctrl+t", "Cycle model variants"),
-  variant_list: keybind("none", "List model variants"),
+  variant_cycle: keybind("ctrl+t", "Cycle thinking effort"),
+  variant_list: keybind("none", "Set thinking effort"),
 
   messages_page_up: keybind("pageup,ctrl+alt+b", "Scroll messages up by one page"),
   messages_page_down: keybind("pagedown,ctrl+alt+f", "Scroll messages down by one page"),

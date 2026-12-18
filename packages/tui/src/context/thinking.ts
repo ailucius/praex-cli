@@ -16,6 +16,38 @@ export function reasoningSummary(text: string) {
   return { title: match[1].trim(), body: content.slice(match[0].length).trimEnd() }
 }
 
+// 18 Dec: while a model thought, the collapsed row said "Thinking" and the working line under it said
+// "Thinking…" again: the same word twice and nothing about the thought. The row now shows the thought the
+// model last FINISHED, on one line. A finished thought changes about once a second, a half-written one on
+// every token, so only finished ones are shown and the line does not flicker.
+const MIN_THOUGHT = 16 // a finished fragment shorter than this says nothing ("OK.", "Plan:")
+const MIN_OPENING = 32 // before any thought is finished, the opening is shown once it is this long
+
+export function thoughtPreview(text: string, max: number): string | undefined {
+  const room = Math.max(20, Math.floor(max))
+  const lines = text.split(/\r?\n/)
+  const pieces: { text: string; done: boolean }[] = []
+  lines.forEach((raw, lineIndex) => {
+    const line = raw
+      .replace(/^\s*(?:[-*+>]|\d+[.)]|#{1,6})\s+/, "")
+      .replace(/[*_`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+    if (!line) return
+    const parts = line.split(/(?<=[.!?])\s+/)
+    parts.forEach((part, partIndex) => {
+      const last = lineIndex === lines.length - 1 && partIndex === parts.length - 1
+      pieces.push({ text: part, done: !last || /[.!?]$/.test(part) })
+    })
+  })
+  const finished = pieces.findLast((piece) => piece.done && piece.text.length >= MIN_THOUGHT)
+  const opening = pieces.at(-1)
+  const chosen = finished ?? (opening && !opening.done && opening.text.length >= MIN_OPENING ? opening : undefined)
+  if (!chosen) return undefined
+  const body = chosen.text.replace(/[.!?:;,]+$/, "")
+  return body.length + 1 > room ? body.slice(0, room - 1).trimEnd() + "…" : body + "…"
+}
+
 export function isThinkingMode(value: unknown): value is ThinkingMode {
   return typeof value === "string" && (MODES as readonly string[]).includes(value)
 }

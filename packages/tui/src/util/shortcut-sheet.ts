@@ -55,7 +55,7 @@ export const SHORTCUT_SHEET: { title: string; items: Item[] }[] = [
       { command: "agent.list", label: "Agents" },
       { command: "model.list", label: "Models" },
       { command: "model.cycle_recent", label: "Next recent model" },
-      { command: "variant.cycle", label: "Model variant" },
+      { command: "variant.cycle", label: "Thinking effort" },
       { command: "opencode.status", label: "Status" },
       { command: "theme.switch", label: "Themes" },
       { command: "command.palette.show", label: "All commands" },

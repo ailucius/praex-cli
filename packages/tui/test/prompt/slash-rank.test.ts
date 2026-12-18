@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { rankSlashMatches, selectSlash } from "../../src/component/prompt/slash-rank"
+import { SLASH_PRIORITY, rankSlashMatches, selectSlash } from "../../src/component/prompt/slash-rank"
 
 // 15 Dec: typing "/mod" put /mode first and Enter ran it; fuzzy scoring favours the shorter name.
 const opt = (name: string, aliases?: string[]) => ({ display: "/" + name + "   ", aliases })
@@ -20,6 +20,18 @@ describe("slash command ranking", () => {
 
   test("an alias that starts with what was typed counts as a start", () => {
     expect(names(rankSlashMatches("cle", [opt("compact"), opt("new", ["clear"])]))[0]).toBe("/new")
+  })
+
+  // 18 Dec: "/eff" offered /diff and /trust; the effort picker was called /variants
+  test("/eff finds /effort, and the old name still reaches it", () => {
+    const fuzzy = [opt("diff"), opt("trust"), opt("effort", ["variants", "variant"])]
+    expect(names(rankSlashMatches("eff", fuzzy))[0]).toBe("/effort")
+    expect(names(rankSlashMatches("var", [opt("move"), opt("effort", ["variants", "variant"])]))[0]).toBe("/effort")
+    expect(names(rankSlashMatches("variants", [opt("move"), opt("effort", ["variants", "variant"])]))[0]).toBe("/effort")
+  })
+
+  test("/effort sits right after /models in the everyday order", () => {
+    expect(SLASH_PRIORITY.indexOf("/effort")).toBe(SLASH_PRIORITY.indexOf("/models") + 1)
   })
 
   test("a command outside the everyday list keeps a stable order after the listed ones", () => {

@@ -76,4 +76,11 @@ describe("status line model", () => {
     expect(modelLabel({ model: "Faber III", agent: "build", effort: "high" })).toBe("Faber III · effort high")
     expect(modelLabel({ model: "Faber III", agent: "build", signedOut: true })).toBe("Faber III · not signed in")
   })
+
+  // 18 Dec: thinking switched off read "effort none"
+  test("the effort is worded the way the picker words it", () => {
+    expect(modelLabel({ model: "Velox IV · Free", effort: "none" })).toBe("Velox IV · Free · effort off")
+    expect(modelLabel({ model: "Velox IV · Free", effort: "xhigh" })).toBe("Velox IV · Free · effort extra high")
+    expect(modelLabel({ model: "Velox IV · Free", effort: "default" })).toBe("Velox IV · Free")
+  })
 })

@@ -797,7 +797,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
       },
       {
         name: "variant.cycle",
-        title: "Variant cycle",
+        title: "Cycle thinking effort",
         category: "Agent",
         run: () => {
           local.model.variant.cycle()
@@ -805,15 +805,16 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
       },
       {
         name: "variant.list",
-        title: "Switch model variant",
+        // 18 Dec: /effort (it was /variants, "Switch model variant", and hidden for a model with one level, so
+        // the command could not be found at all). It always shows; a model with one level says so.
+        title: "Set thinking effort",
         category: "Agent",
-        hidden: local.model.variant.list().length === 0,
-        slashName: "variants",
+        slashName: "effort",
+        slashAliases: ["variants", "variant"],
         run: () => {
           if (local.model.variant.list().length === 0) {
             return toast.show({
-              title: "No variants available",
-              message: "The current model does not support any variants.",
+              message: "This model has one effort level.",
               variant: "info",
             })
           }

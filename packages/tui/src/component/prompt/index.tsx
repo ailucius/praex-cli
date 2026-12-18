@@ -10,7 +10,7 @@ import {
 } from "@opentui/core"
 import { usePraex } from "../use-praex"
 import { usePraexAccount } from "../../context/praex-account"
-import { LOW_ALLOWANCE, leftText } from "../../util/praex-account"
+import { LOW_ALLOWANCE, leftShort } from "../../util/praex-account"
 import type { CommandContext } from "@opentui/keymap"
 import { createEffect, createMemo, onMount, createSignal, onCleanup, on, For, Show, Switch, Match } from "solid-js"
 import "opentui-spinner/solid"
@@ -46,7 +46,7 @@ import { Locale } from "../../util/locale"
 import { contextUsage } from "../../util/context-usage"
 import { modeLabel } from "../../util/mode-cycle"
 import { modelLabel, STATUS_GAP } from "../../util/start-screen"
-import { INPUT_HINTS, promptKeys, titleRoom } from "../../util/prompt-line"
+import { INPUT_HINTS, fitStatus, promptKeys, titleRoom } from "../../util/prompt-line"
 import { errorMessage } from "../../util/error"
 import { useDialog } from "../../ui/dialog"
 import { DialogProvider as DialogProviderConnect } from "../dialog-provider"
@@ -349,6 +349,7 @@ export function Prompt(props: PromptProps) {
       items.push({
         id: "mode",
         label: `${modeLabel(mode, approval)}${wide && key ? ` (${key})` : ""}`,
+        short: modeLabel(mode, approval),
         color: approval === "auto" ? theme.warning : mode === "plan" ? theme.text : undefined,
       })
     const sessionID = props.sessionID
@@ -398,7 +399,7 @@ export function Prompt(props: PromptProps) {
     // 10-22: a quiet note when today's hosted allowance runs low (the model in use is a Praex one)
     const left = praexAccount.account()?.left
     if (local.model.current()?.providerID === "praex-cloud" && left !== undefined && left < LOW_ALLOWANCE)
-      items.push({ id: "allowance", label: leftText(left), color: left <= 0 ? theme.warning : undefined })
+      items.push({ id: "allowance", label: leftShort(left), color: left <= 0 ? theme.warning : undefined })
     const meter = usage()
     if (meter) {
       const high = meter.pct !== undefined && meter.pct >= 70
@@ -459,13 +460,17 @@ export function Prompt(props: PromptProps) {
 
   // The line under the prompt in a conversation: the status on the left wins, then the keys; the
   // session title gets what is left, or is left out.
-  const statusText = createMemo(() =>
-    [statusModel(), ...footerItems().map((item) => item.label)].filter(Boolean).join(STATUS_GAP),
-  )
   const keysText = createMemo(() =>
     footerHints()
       .map((hint) => (hint.label ? `${hint.key} ${hint.label}` : hint.key))
       .join(" · "),
+  )
+  // 18 Dec: only whole items on the line (prompt-line.ts fitStatus); it used to be cut mid-word.
+  const lineItems = createMemo(() =>
+    fitStatus({ width: dimensions().width, model: statusModel(), items: footerItems(), right: keysText().length }),
+  )
+  const statusText = createMemo(() =>
+    [statusModel(), ...lineItems().map((item) => item.label)].filter(Boolean).join(STATUS_GAP),
   )
   const lineTitle = createMemo(() => {
     const title = sessionTitle()?.trim()
@@ -1792,7 +1797,7 @@ export function Prompt(props: PromptProps) {
               <Match when={true}>
                 <text wrapMode="none">
                   <span style={{ fg: theme.text }}>{statusModel()}</span>
-                  <For each={footerItems()}>
+                  <For each={lineItems()}>
                     {(item) => (
                       <span style={{ fg: item.color ?? theme.textMuted }}>
                         {STATUS_GAP}

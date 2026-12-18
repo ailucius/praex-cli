@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { allowanceLine, leftText, planLabel, resetsIn } from "../../src/util/praex-account"
+import { allowanceLine, leftShort, leftText, planLabel, resetsIn } from "../../src/util/praex-account"
 
 describe("Praex allowance lines (10-22)", () => {
   const now = Date.parse("2026-10-22T19:00:00Z")
@@ -22,3 +22,13 @@ describe("Praex allowance lines (10-22)", () => {
     expect(planLabel(undefined)).toBe("Praex plan")
   })
 })
+
+// 18 Dec: the note under the prompt was cut mid-word at 110 columns ("15% of today's allowa")
+describe("the allowance note under the prompt is short", () => {
+  test("percent left today", () => {
+    expect(leftShort(0.154)).toBe("15% left today")
+    expect(leftShort(0.004)).toBe("under 1% left today")
+    expect(leftShort(0)).toBe("today's allowance is used up")
+  })
+})
+

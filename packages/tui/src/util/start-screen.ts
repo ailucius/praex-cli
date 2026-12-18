@@ -1,6 +1,7 @@
 // Pure helpers for the start screen header (15 Dec design): the wordmark in spaced capitals and
 // one status line under it. Kept free of Solid/opentui so they can be unit tested.
 
+import { effortLabel } from "./effort"
 import { truncatePath } from "./status-line"
 
 // The gap between the status line's parts: wide enough to read as separate facts without a dot.
@@ -60,7 +61,7 @@ export function modelLabel(input: {
     input.model,
     input.provider ?? "",
     input.signedOut ? "not signed in" : "",
-    input.effort ? `effort ${input.effort}` : "",
+    effortLabel(input.effort) ? `effort ${effortLabel(input.effort)}` : "",
   ]
     .filter(Boolean)
     .join(" · ")

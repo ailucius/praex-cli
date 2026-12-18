@@ -57,7 +57,13 @@ import {
 } from "../../util/scroll-follow"
 import { compactDiffPreview, extractToolDiff, type CompactDiffPreview } from "../../util/compact-diff"
 import { receiptLine, runReceipt, visibleReceipt, workCounts } from "../../util/receipt"
-import { fetchedHost, shellRow, toolDenied, toolFailureLine } from "../../util/tool-display"
+import {
+  fetchedHost,
+  shellRow,
+  toolDenied,
+  toolFailureLine,
+  shellPending,
+} from "../../util/tool-display"
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { useSDK } from "../../context/sdk"
 import { useEditorContext } from "../../context/editor"
@@ -91,7 +97,13 @@ import { sessionEpilogue } from "../../util/presentation"
 import { setPreLayoutSiblingMargin } from "../../util/layout"
 import { useTuiConfig } from "../../config"
 import { useClipboard } from "../../context/clipboard"
-import { nextThinkingMode, reasoningSummary, useThinkingMode, type ThinkingMode } from "../../context/thinking"
+import {
+  nextThinkingMode,
+  reasoningSummary,
+  thoughtPreview,
+  useThinkingMode,
+  type ThinkingMode,
+} from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
 import { collapseToolOutput } from "../../util/collapse-tool-output"
 import { usePluginRuntime } from "../../plugin/runtime"
@@ -2090,6 +2102,13 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
     return texts.length > 1 ? { title: null, body: texts.join("\n\n") } : reasoningSummary(content())
   })
   const syntax = createSyntaxStyleMemo(() => generateSubtleSyntax(theme))
+  // 18 Dec: while the model thinks, the collapsed row shows the thought it last finished (thinking.ts
+  // thoughtPreview) on one line. Until there is one, the row is not drawn: the working line under the
+  // transcript already says the model is at work, and a bare "Thinking" above it said the same word twice.
+  const preview = createMemo(() =>
+    isDone() || !inMinimal() ? undefined : (summary().title ?? thoughtPreview(content(), ctx.width - 10)),
+  )
+  const waiting = createMemo(() => !isDone() && inMinimal() && !preview())
 
   const toggle = () => {
     if (!inMinimal()) return
@@ -2097,7 +2116,7 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
   }
 
   return (
-    <Show when={content() && !folded()}>
+    <Show when={content() && !folded() && !waiting()}>
       <box
         id={`text-${props.part.messageID}-${props.part.id}`}
         paddingLeft={3}
@@ -2111,6 +2130,7 @@ function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: Ass
             open={!inMinimal() || expanded()}
             done={isDone()}
             title={summary().title}
+            preview={preview()}
             duration={isDone() ? thoughtFor(duration()) : undefined}
           />
         </box>
@@ -2144,6 +2164,8 @@ function ReasoningHeader(props: {
   open: boolean
   done: boolean
   title: string | null
+  /** the thought last finished, shown instead of the word "Thinking" while the row is collapsed and live */
+  preview?: string
   duration?: string
 }) {
   const { theme } = useTheme()
@@ -2156,7 +2178,7 @@ function ReasoningHeader(props: {
     <Switch>
       <Match when={!props.done}>
         <box flexDirection="row">
-          <Spinner color={fg()}>{props.title ? "Thinking: " + props.title : "Thinking"}</Spinner>
+          <Spinner color={fg()}>{props.preview ?? (props.title ? "Thinking: " + props.title : "Thinking")}</Spinner>
         </box>
       </Match>
       <Match when={true}>
@@ -2946,7 +2968,7 @@ function Shell(props: ToolProps) {
       </Match>
       <Match when={true}>
         <InlineTool icon="" pending="Writing a command" complete={stringValue(props.input.command)} part={props.part}>
-          run {stringValue(props.input.command)}
+          {shellPending(stringValue(props.input.command), ctx.width - 8)}
         </InlineTool>
       </Match>
     </Switch>

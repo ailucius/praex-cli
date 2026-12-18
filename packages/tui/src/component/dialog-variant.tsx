@@ -2,6 +2,7 @@ import { createMemo } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
 import { useDialog } from "../ui/dialog"
+import { effortOrder, effortTitle } from "../util/effort"
 
 export function DialogVariant() {
   const local = useLocal()
@@ -17,9 +18,9 @@ export function DialogVariant() {
           local.model.variant.set(undefined)
         },
       },
-      ...local.model.variant.list().map((variant) => ({
+      ...effortOrder(local.model.variant.list()).map((variant) => ({
         value: variant,
-        title: variant,
+        title: effortTitle(variant),
         onSelect: () => {
           dialog.clear()
           local.model.variant.set(variant)
@@ -31,7 +32,7 @@ export function DialogVariant() {
   return (
     <DialogSelect<string>
       options={options()}
-      title="Model variant"
+      title="Effort"
       current={local.model.variant.selected()}
       flat={true}
     />

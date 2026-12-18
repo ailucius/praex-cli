@@ -32,6 +32,13 @@ export function resetsIn(resetsAt: string | undefined, now = Date.now()) {
   return `${Math.max(1, Math.round(ms / 60_000))}\u00a0min`
 }
 
+/** The same note for the one-line status under the prompt, where room is short: "15% left today". */
+export function leftShort(left: number) {
+  if (left <= 0) return "today's allowance is used up"
+  if (left < 0.01) return "under 1% left today"
+  return `${Math.floor(left * 100)}% left today`
+}
+
 export function leftText(left: number) {
   if (left <= 0) return "today's allowance is used up"
   if (left < 0.01) return "under 1% of today's allowance left"

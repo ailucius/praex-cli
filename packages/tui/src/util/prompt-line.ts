@@ -41,3 +41,35 @@ export function titleRoom(input: { width: number; left: number; right: number })
   const room = input.width - 8 - input.left - input.right - 6
   return room >= MIN_TITLE ? room : 0
 }
+
+// 18 Dec: with the allowance note on, the line under the prompt was cut in the middle of a word ("15% of
+// today's allowa") and the context meter fell off the end. The line now keeps whole items only. When it does
+// not fit, an item first takes its short form (the mode loses its key hint), then items go, least needed
+// first. The mode goes last: it says whether tools run without asking.
+const STATUS_ITEM_GAP = 3
+const DROP_FIRST = ["context", "background", "agents", "queued", "allowance", "mcp", "needs-you", "mode"]
+
+export function fitStatus<T extends { id: string; label: string; short?: string }>(input: {
+  width: number
+  model: string
+  items: readonly T[]
+  right: number
+}): T[] {
+  // 8 cells of page and line padding and a 3-cell gap before the keys, as in titleRoom
+  const room = input.width - 8 - input.right - 3
+  const kept = [...input.items]
+  const length = () => input.model.length + kept.reduce((n, item) => n + STATUS_ITEM_GAP + item.label.length, 0)
+  for (let i = 0; i < kept.length && length() > room; i++) {
+    const short = kept[i]!.short
+    if (short !== undefined && short.length < kept[i]!.label.length) kept[i] = { ...kept[i]!, label: short }
+  }
+  // an item this list does not know (a plugin's) goes before the known ones
+  const rank = (id: string) => DROP_FIRST.indexOf(id)
+  while (kept.length > 0 && length() > room) {
+    let drop = 0
+    for (let i = 1; i < kept.length; i++) if (rank(kept[i]!.id) < rank(kept[drop]!.id)) drop = i
+    kept.splice(drop, 1)
+  }
+  return kept
+}
+
