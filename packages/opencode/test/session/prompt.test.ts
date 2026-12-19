@@ -4059,10 +4059,10 @@ it.instance(
       // Solver turn 4 must see the concrete findings from verify round 1.
       const solverFixBody = JSON.stringify((hits[3]!.body as Record<string, any>).messages ?? [])
       expect(solverFixBody).toContain("answer.txt contains 'broken', expected 'fixed'")
-      expect(solverFixBody).toContain("round 1/2")
+      expect(solverFixBody).toContain("round 1/4")
       // Round 2 verify must still be blind to solver text.
       const verify2Body = JSON.stringify((hits[5]!.body as Record<string, any>).messages ?? [])
-      expect(verify2Body).toContain("round 2 of 2")
+      expect(verify2Body).toContain("round 2 of 4")
       expect(verify2Body).not.toContain("Fixed answer.txt to contain fixed.")
       expect(
         result.parts.some((part) => part.type === "text" && part.text === "Fixed answer.txt to contain fixed."),
@@ -4186,7 +4186,7 @@ it.instance(
       expect(requestModel(hits[0]!)).toBe("test-model")
       expect(requestModel(hits[1]!)).toBe("test-model")
       expect(requestModel(hits[2]!)).toBe("judge-model")
-      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 2)")
+      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 4)")
     }),
   30_000,
 )
@@ -4221,7 +4221,7 @@ it.instance(
       expect(yield* llm.calls).toBe(6)
       const hits = yield* llm.hits
       expect(hits.map(requestModel)).toEqual(Array(6).fill("test-model"))
-      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 2)")
+      expect(requestText(hits[2]!)).toContain("Independent verification pass (round 1 of 4)")
       expect(requestText(hits[3]!)).toContain("answer.txt contains 'broken', expected 'fixed'")
     }),
   30_000,
@@ -4270,9 +4270,103 @@ it.instance(
       expect(proveBody).toContain("no timer in this sandbox")
       // Only the open requirement is sent back, and the verified one is left alone.
       expect(proveBody).not.toContain("R1: answer.txt holds the line ok")
-      expect(requestText(hits[4]!)).toContain("round 2 of 2")
+      expect(requestText(hits[4]!)).toContain("round 2 of 4")
       expect(
         result.parts.some((part) => part.type === "text" && part.text === "Timed the read twice: 0.01 s both times."),
+      ).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-19: defects keep going back to the solver past round 2, up to four rounds",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify four rounds",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with exact content fixed" }],
+      })
+      // Three rounds each find a defect, the fourth passes: 4 x (solver writes, solver replies, verifier).
+      yield* llm.tool("write", { filePath: "answer.txt", content: "broken\n" })
+      yield* llm.text("First attempt done.")
+      yield* llm.text("1. answer.txt contains 'broken', expected 'fixed'.\n\nVERDICT: FAIL")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "fixd\n" })
+      yield* llm.text("Second attempt done.")
+      yield* llm.text("1. answer.txt contains 'fixd', expected 'fixed'.\n\nVERDICT: FAIL")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "Fixed\n" })
+      yield* llm.text("Third attempt done.")
+      yield* llm.text("1. answer.txt contains 'Fixed', expected 'fixed'.\n\nVERDICT: FAIL")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "fixed\n" })
+      yield* llm.text("Fourth attempt done.")
+      yield* llm.text("Confirmed answer.txt now contains fixed.\n\nVERDICT: PASS")
+
+      const result = yield* headlessLoop(prompt, session.id)
+
+      expect(yield* llm.calls).toBe(12)
+      const hits = yield* llm.hits
+      expect(requestText(hits[8]!)).toContain("Independent verification pass (round 3 of 4)")
+      // The solver sees the third round's finding and is told that another pass follows.
+      const thirdFix = requestText(hits[9]!)
+      expect(thirdFix).toContain("answer.txt contains 'Fixed', expected 'fixed'")
+      expect(thirdFix).toContain("round 3/4")
+      expect(thirdFix).toContain("another independent verification pass will run")
+      expect(requestText(hits[11]!)).toContain("Independent verification pass (round 4 of 4)")
+      expect(result.parts.some((part) => part.type === "text" && part.text === "Fourth attempt done.")).toBe(true)
+    }),
+  30_000,
+)
+
+it.instance(
+  "12-19: proof is asked for once; a second reply that still cannot confirm ends the turn",
+  () =>
+    Effect.gen(function* () {
+      const { llm } = yield* useServerConfig(providerCfg)
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Verify prove once",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agent: "build",
+        noReply: true,
+        parts: [{ type: "text", text: "Create answer.txt with the line ok; it must match the reference set we hold" }],
+      })
+      const cannotConfirm = [
+        "REQUIREMENTS:",
+        "R1 | answer.txt holds the line ok | read answer.txt -> ok | VERIFIED",
+        "R2 | matches the reference set | the reference set is not in the workspace | UNVERIFIED",
+        "",
+        "VERDICT: PASS",
+      ].join("\n")
+      yield* llm.tool("write", { filePath: "answer.txt", content: "ok\n" })
+      yield* llm.text("Done.")
+      yield* llm.text(cannotConfirm)
+      yield* llm.text("The reference set is not here, so it cannot be shown from this workspace.")
+      yield* llm.text(cannotConfirm)
+
+      const result = yield* headlessLoop(prompt, session.id)
+
+      // Solver twice, verifier, solver's answer to the request for proof, verifier: then the turn ends.
+      expect(yield* llm.calls).toBe(5)
+      const hits = yield* llm.hits
+      expect(requestText(hits[3]!)).toContain("could not confirm the requirements below")
+      expect(
+        result.parts.some(
+          (part) =>
+            part.type === "text" &&
+            part.text === "The reference set is not here, so it cannot be shown from this workspace.",
+        ),
       ).toBe(true)
     }),
   30_000,

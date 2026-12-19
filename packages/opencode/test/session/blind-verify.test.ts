@@ -6,6 +6,7 @@ import path from "node:path"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import {
+  MAX_PROVE_ROUNDS,
   MAX_VERIFY_ROUNDS,
   VERIFY_MAX_STEPS,
   buildBlindVerifyPrompt,
@@ -19,6 +20,7 @@ import {
   decideVerifyOutcome,
   formatProveFeedback,
   formatVerifyFeedback,
+  nextVerifyAction,
   parseVerifyLedger,
   parseVerifyVerdict,
   resolveVerifyModel,
@@ -262,7 +264,7 @@ describe("blind-verify", () => {
       maxRounds: MAX_VERIFY_ROUNDS,
       tmpDir: "/tmp",
     })
-    expect(prompt).toContain("round 1 of 2")
+    expect(prompt).toContain("round 1 of 4")
     expect(prompt).toContain("Build /app/answer.py with RMSE < 1.75.")
     expect(prompt).toContain("- /app/answer.py")
     expect(prompt).toContain("answer.py, data/")
@@ -522,5 +524,42 @@ describe("blind-verify", () => {
     expect(formatVerifyFeedback({ findings: "1. notes.md is modified", round: 2, maxRounds: 2 })).toContain(guard)
     const ledger = parseVerifyLedger("R1 | tree is clean | notes.md modified | UNVERIFIED")
     expect(formatProveFeedback({ rows: ledger.rows, round: 1, maxRounds: 2 })).toContain(guard)
+  })
+})
+
+// 12-19: on a 330-trial run the check sent the solver back in about four trials of five, passed or failed
+// alike. Over a third of its rounds went on requirements no file can show (the time allowed for the task, which
+// sources may be used), and with two rounds a turn that left none for the defects it did find.
+describe("12-19: verification rounds go to defects, not to what the files cannot show", () => {
+  test("the verifier is told to leave requirements about how the work is carried out out of the ledger", () => {
+    const prompt = buildBlindVerifyPrompt({
+      originalRequest: "Build /app/answer.py. You have 8 hours. Do not look up existing solutions online.",
+      workdir: "/app",
+      touchedFiles: ["/app/answer.py"],
+      snapshot: { isGitRepo: false, gitStatus: "", gitDiffStat: "", topLevelEntries: ["answer.py"] },
+      round: 1,
+      maxRounds: MAX_VERIFY_ROUNDS,
+      tmpDir: "/tmp",
+    })
+    expect(prompt).toContain("how the work itself is carried out")
+    expect(prompt).toContain("leave it out of the ledger")
+    // What the deliverable must do within a budget is still a requirement to check.
+    expect(prompt).toContain("quantitative threshold, budget, tolerance")
+  })
+
+  test("a turn gets up to four verification rounds, and proof is asked for once", () => {
+    expect(MAX_VERIFY_ROUNDS).toBe(4)
+    expect(MAX_PROVE_ROUNDS).toBe(1)
+  })
+
+  test("nextVerifyAction sends every defect back, asks for proof once, and otherwise ends the turn", () => {
+    expect(nextVerifyAction({ outcome: "fail", proveRoundsUsed: 0 })).toBe("fix")
+    // A round already spent on proof never blocks a defect from going back.
+    expect(nextVerifyAction({ outcome: "fail", proveRoundsUsed: MAX_PROVE_ROUNDS })).toBe("fix")
+    expect(nextVerifyAction({ outcome: "prove", proveRoundsUsed: 0 })).toBe("prove")
+    // Asked once already: what still cannot be confirmed is not asked for again.
+    expect(nextVerifyAction({ outcome: "prove", proveRoundsUsed: MAX_PROVE_ROUNDS })).toBe("finish")
+    expect(nextVerifyAction({ outcome: "pass", proveRoundsUsed: 0 })).toBe("finish")
+    expect(nextVerifyAction({ outcome: "inconclusive", proveRoundsUsed: 0 })).toBe("finish")
   })
 })

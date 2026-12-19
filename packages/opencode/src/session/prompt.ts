@@ -1214,6 +1214,7 @@ export const layer = Layer.effect(
         let nudges = 0
         let doneCheckRetries = 0
         let verifyRounds = 0
+        let proveRounds = 0
         // 12-17: stall push (nudge.ts). stallMark is the dry streak at the last push or workspace check, and
         // stallSince the time of that check, so each window of calls is looked at once.
         let stallPushes = 0
@@ -1583,19 +1584,23 @@ export const layer = Layer.effect(
                   // 12-17: the requirement ledger decides with the verdict (blind-verify.ts): a listed defect
                   // fails even under PASS, and a requirement the verifier could not check goes back to the
                   // solver to prove. Both use a verification round, so the turn still ends after MAX_VERIFY_ROUNDS.
+                  // 12-19: proof is asked for once a turn (nextVerifyAction), so it cannot use up the rounds.
                   const outcome = BlindVerify.decideVerifyOutcome(parsed)
+                  const action = BlindVerify.nextVerifyAction({ outcome, proveRoundsUsed: proveRounds })
                   yield* Effect.logInfo("fresh-context blind verification verdict", {
                     "session.id": sessionID,
                     "verify.session.id": childSession.id,
                     round: verifyRounds,
                     verdict: parsed.verdict,
                     outcome,
+                    action,
                     "ledger.verified": parsed.ledger.verified,
                     "ledger.defects": parsed.ledger.defects,
                     "ledger.unverified": parsed.ledger.unverified,
                     childHasError,
                   })
-                  if (outcome === "fail" || outcome === "prove") {
+                  if (action === "fix" || action === "prove") {
+                    if (action === "prove") proveRounds++
                     const verifyMsg: SessionV1.User = {
                       id: MessageID.ascending(),
                       sessionID,
@@ -1613,7 +1618,7 @@ export const layer = Layer.effect(
                       sessionID,
                       type: "text",
                       text:
-                        outcome === "fail"
+                        action === "fix"
                           ? BlindVerify.formatVerifyFeedback({
                               findings: BlindVerify.verifyFailureFindings(parsed),
                               round: verifyRounds,

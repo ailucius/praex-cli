@@ -5,7 +5,13 @@ import path from "node:path"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
 import type { MessageID } from "./schema"
 
-export const MAX_VERIFY_ROUNDS = 2
+// 12-19: 2 -> 4. On a 330-trial run 32 trials on tasks the model could solve ended at the cap while the
+// verifier was still finding defects, and half of them failed. A round costs about five minutes at the median
+// (four for the verifier, one for the fix).
+export const MAX_VERIFY_ROUNDS = 4
+// 12-19: the solver is asked to prove what the verifier could not check at most this many times a turn. On the
+// same run over a third of all rounds asked for proof of things no file can show, and used up the rounds.
+export const MAX_PROVE_ROUNDS = 1
 export const VERIFY_AGENT_NAME = "verify"
 // 12-17: 25 -> 40. The verifier now fills a requirement ledger with one executed check per requirement, and
 // the near misses it waved through on ab20 (95 of 97, 59 of 60 hidden checks) needed probes it had no room for.
@@ -70,6 +76,20 @@ export type ParsedVerifyResult = {
 // What the loop does with a verifier reply. "prove" sends the requirements the verifier could not confirm back
 // to the solver; "inconclusive" ends the turn as before (no verdict and nothing in the ledger to act on).
 export type VerifyOutcome = "pass" | "fail" | "prove" | "inconclusive"
+
+// What the loop does next: send the defects back ("fix"), ask the solver for proof ("prove"), or end the turn.
+export type VerifyAction = "fix" | "prove" | "finish"
+
+/**
+ * 12-19: a defect always goes back to the solver while rounds remain. Proof is asked for MAX_PROVE_ROUNDS
+ * times; after that, a reply whose only open rows are ones the verifier could not check ends the turn, so
+ * what cannot be confirmed from the workspace never takes a round away from a defect.
+ */
+export function nextVerifyAction(input: { outcome: VerifyOutcome; proveRoundsUsed: number }): VerifyAction {
+  if (input.outcome === "fail") return "fix"
+  if (input.outcome === "prove" && input.proveRoundsUsed < MAX_PROVE_ROUNDS) return "prove"
+  return "finish"
+}
 
 /**
  * 12-17: the verifier ran on the solver's own model, so it shared the solver's blind spots: on ab20 it said
@@ -458,7 +478,7 @@ export function buildBlindVerifyPrompt(input: {
   lines.push(
     "",
     "## Audit Instructions",
-    "1. Verify every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case of the original request against the actual files on disk. The request defines the requirements: do not add one it does not state.",
+    "1. Verify every explicit requirement, quantitative threshold, budget, tolerance, schema, and edge case of the original request against the actual files on disk. The request defines the requirements: do not add one it does not state. A requirement about how the work itself is carried out, not about what is delivered (the time allowed for doing the task, which sources or help may be used while doing it), cannot be checked from the files: leave it out of the ledger.",
     "2. Run concrete tests and independent adversarial or boundary checks via bash without modifying workspace files.",
     "3. Clean up any temporary files you created under the temp directory before giving your final reply.",
     "4. Uncommitted changes, untracked files, caches and build outputs are a defect only when the original request asks for a clean tree. Files listed above as changed before this turn are the user's own work: never report them as a defect.",
