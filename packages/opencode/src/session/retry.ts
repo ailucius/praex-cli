@@ -36,6 +36,9 @@ export const RETRY_MAX_ATTEMPTS = 5
 // A Praex model waking on demand answers "waking up" / "warming up" with retry-after 60 until it is
 // live (usually ~15 minutes), so that one case polls longer.
 export const RETRY_MAX_ATTEMPTS_WAKE = 30
+// An empty reply from the Praex gateway is asked again twice only: each ask can hold the model for minutes when the
+// reply runs to the output limit with nothing visible in it.
+export const RETRY_MAX_ATTEMPTS_EMPTY = 2
 
 function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
@@ -83,6 +86,11 @@ const PRAEX_WAKE = /\b(?:waking|warming) up\b/i
 // "Too many of your requests are running at once" clears as soon as one of them ends (a second window, a
 // subagent fan-out, a title call), so it is worth waiting for although the gateway sends no retry-after with it.
 const PRAEX_BUSY = /requests are running at once/i
+// The gateway's empty-reply answer ("Praex didn't answer this time. Try again in a moment.") is an error frame inside
+// a 200 stream: by the time it gets here it has no status and no code, only the message. The gateway has already
+// asked the model twice; a fresh ask usually gets an answer, and without one a headless run ended mid-task.
+const PRAEX_EMPTY = /\bdidn't answer this time\b/i
+const PRAEX_EMPTY_RETRY = "Praex didn't answer"
 // Machine codes that need the user (start a new chat, fix the payment, sign in), whatever the status.
 const FINAL_CODES = new Set([
   "context_length_exceeded",
@@ -143,6 +151,7 @@ export function retryable(error: Err, provider: string): Retryable | undefined {
   // Check for rate limit patterns in plain text error messages
   const msg = isRecord(error.data) ? error.data.message : undefined
   if (typeof msg === "string") {
+    if (provider === "praex-cloud" && PRAEX_EMPTY.test(msg)) return { message: PRAEX_EMPTY_RETRY }
     const lower = msg.toLowerCase()
     if (
       lower.includes("rate increased too quickly") ||
@@ -196,6 +205,14 @@ function parseJSON(value: unknown) {
   })
 }
 
+// How many times one kind of failure is retried before the error is shown.
+export function maxAttempts(provider: string, retry: Retryable) {
+  if (provider !== "praex-cloud") return RETRY_MAX_ATTEMPTS
+  if (PRAEX_WAKE.test(retry.message)) return RETRY_MAX_ATTEMPTS_WAKE
+  if (retry.message === PRAEX_EMPTY_RETRY) return RETRY_MAX_ATTEMPTS_EMPTY
+  return RETRY_MAX_ATTEMPTS
+}
+
 export function policy(opts: {
   provider: string
   parse: (error: unknown) => Err
@@ -206,9 +223,7 @@ export function policy(opts: {
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
-      const limit =
-        opts.provider === "praex-cloud" && PRAEX_WAKE.test(retry.message) ? RETRY_MAX_ATTEMPTS_WAKE : RETRY_MAX_ATTEMPTS
-      if (meta.attempt > limit) return Cause.done(meta.attempt)
+      if (meta.attempt > maxAttempts(opts.provider, retry)) return Cause.done(meta.attempt)
       return Effect.gen(function* () {
         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis

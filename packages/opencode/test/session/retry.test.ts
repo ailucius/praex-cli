@@ -323,6 +323,29 @@ describe("session.retry.retryable", () => {
     expect(await run("praex-cloud", waking, 40)).toBe(SessionRetry.RETRY_MAX_ATTEMPTS_WAKE + 1)
   })
 
+  // The error as a headless run printed it: the gateway's empty-reply answer is an error frame inside a 200
+  // stream, so it arrives with no status and no code, only the message (JSON-encoded once more on the way).
+  const emptyReply: ReturnType<NamedError["toObject"]> = {
+    name: "UnknownError",
+    data: { message: JSON.stringify("Praex didn't answer this time. Try again in a moment.") },
+  }
+
+  test("praex-cloud: an empty reply from the gateway is asked again; other providers are left alone", () => {
+    expect(SessionRetry.retryable(emptyReply, "praex-cloud")).toStrictEqual({ message: "Praex didn't answer" })
+    expect(SessionRetry.retryable(emptyReply, retryProvider)).toBeUndefined()
+  })
+
+  test("an empty reply is asked again twice, then the error is shown", () => {
+    const retry = SessionRetry.retryable(emptyReply, "praex-cloud")!
+    // attempts 1 and 2 retry, the 3rd empty reply ends the turn: each ask can hold the model for minutes
+    expect(SessionRetry.RETRY_MAX_ATTEMPTS_EMPTY).toBe(2)
+    expect(SessionRetry.maxAttempts("praex-cloud", retry)).toBe(SessionRetry.RETRY_MAX_ATTEMPTS_EMPTY)
+    // the caps of other failures are unchanged
+    expect(SessionRetry.maxAttempts("praex-cloud", { message: "Faber II is waking up" })).toBe(SessionRetry.RETRY_MAX_ATTEMPTS_WAKE)
+    expect(SessionRetry.maxAttempts("praex-cloud", { message: "Provider is overloaded" })).toBe(SessionRetry.RETRY_MAX_ATTEMPTS)
+    expect(SessionRetry.maxAttempts(retryProvider, retry)).toBe(SessionRetry.RETRY_MAX_ATTEMPTS)
+  })
+
   test("does not retry 4xx errors when isRetryable is false", () => {
     const error = Schema.decodeUnknownSync(SessionV1.APIError.Schema)(
       new SessionV1.APIError({
