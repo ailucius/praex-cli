@@ -179,4 +179,17 @@ export function explain(toolName: string, available: Iterable<string>) {
   return `There is no tool named "${toolName}".${hint} The tools are: ${offered.join(", ")}.`
 }
 
+// A validator's message can echo the whole call: a call cut at the output limit comes back as its full text followed
+// by the parser's error, and that text would then travel in the transcript twice (as the call and as its result).
+// Keep the start, and the end, where the reason is, and say how much was left out.
+const BRIEF_LIMIT = 2_000
+const BRIEF_START = 1_200
+const BRIEF_END = 600
+
+export function brief(message: string) {
+  if (message.length <= BRIEF_LIMIT) return message
+  const left = message.length - BRIEF_START - BRIEF_END
+  return `${message.slice(0, BRIEF_START)}\n... [${left} characters left out] ...\n${message.slice(-BRIEF_END)}`
+}
+
 export * as ToolRepair from "./tool-repair"

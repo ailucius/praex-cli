@@ -115,3 +115,36 @@ describe("tool-repair: the sentence the model gets when nothing could be repaire
     )
   })
 })
+
+describe("tool-repair: a validator message that echoes the whole call", () => {
+  // The shape the SDK gives when a streamed call is cut at the output limit: the full text of the call, then the
+  // parser's own error.
+  const cut = (chars: number) =>
+    `Invalid input for tool write: JSON parsing failed: Text: {"content": "${"Line: the quick brown fox\\n".repeat(Math.ceil(chars / 27)).slice(0, chars)}.\nError message: JSON Parse error: Unterminated string`
+
+  test("a short message is passed on unchanged", () => {
+    const short = cut(300)
+    expect(ToolRepair.brief(short)).toBe(short)
+    expect(ToolRepair.brief("Invalid input for tool read: filePath is missing")).toBe(
+      "Invalid input for tool read: filePath is missing",
+    )
+  })
+
+  test("a long message keeps its start and its end and says how much was left out", () => {
+    const long = cut(60_000)
+    const out = ToolRepair.brief(long)
+    expect(out.length).toBeLessThan(2_200)
+    expect(out.startsWith('Invalid input for tool write: JSON parsing failed: Text: {"content": "Line: the quick')).toBe(true)
+    expect(out.endsWith("Error message: JSON Parse error: Unterminated string")).toBe(true)
+    const left = Number(out.match(/\[(\d+) characters left out\]/)?.[1])
+    expect(left).toBeGreaterThan(57_000)
+    // nothing is lost silently: what is kept plus what is counted as left out is the whole message
+    expect(out.replace(/\n\.\.\. \[\d+ characters left out\] \.\.\.\n/, "").length + left).toBe(long.length)
+  })
+
+  test("a message exactly at the limit is not touched, one over is shortened", () => {
+    expect(ToolRepair.brief("x".repeat(2_000))).toBe("x".repeat(2_000))
+    expect(ToolRepair.brief("x".repeat(2_001))).not.toBe("x".repeat(2_001))
+    expect(ToolRepair.brief("x".repeat(2_001)).length).toBeLessThan(2_001 + 40)
+  })
+})
