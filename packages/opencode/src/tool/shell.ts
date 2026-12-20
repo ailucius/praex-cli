@@ -23,6 +23,7 @@ import { ShellPrompt, type Parameters } from "./shell/prompt"
 import { BashArity } from "@/permission/arity"
 import * as Background from "./shell/background"
 import * as Oom from "./shell/oom"
+import * as SelfKill from "./shell/self-kill"
 import { Sandbox } from "./sandbox"
 import { EffectBridge } from "@/effect/bridge"
 import type { TaskPromptOps } from "./task"
@@ -714,6 +715,13 @@ export const ShellTool = Tool.define(
                   const tree = yield* Effect.acquireRelease(parse(params.command, ps), (tree) =>
                     Effect.sync(() => tree.delete()),
                   )
+                  if (!ps && process.platform !== "win32") {
+                    // 12-19: a kill by name or pattern that would also hit this session is not run (self-kill.ts).
+                    const refused = SelfKill.check(
+                      commands(tree.rootNode).map((node) => parts(node).map((item) => item.text)),
+                    )
+                    if (refused) throw new Error(refused)
+                  }
                   const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
                   yield* ask(ctx, scan, { ...params, cwd })

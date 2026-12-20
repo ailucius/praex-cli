@@ -218,6 +218,34 @@ describe("tool.shell", () => {
     ),
   )
 
+  // 12-19: a pattern kill that also matches Praex itself is not run. SIGCONT does nothing to a running process,
+  // so this test cannot stop anything even where the guard is missing.
+  if (process.platform !== "win32" && Bun.which("pgrep") && Bun.which("pkill"))
+    it.live("does not run a pkill whose pattern matches Praex itself", () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* runIn(
+          tmp,
+          Effect.gen(function* () {
+            const args = Bun.spawnSync(["ps", "-o", "args=", "-p", String(process.pid)]).stdout.toString().trim()
+            const own = args.slice(0, 80).replace(/[^A-Za-z0-9_/-]/g, ".")
+            const err = yield* fail({
+              command: `pkill -CONT -f '${own}'; echo after`,
+              description: "Stop stray processes",
+            })
+            expect(err.message).toContain("was not run")
+            expect(err.message).toContain(`pid ${process.pid}`)
+
+            const ok = yield* run({
+              command: "pkill -CONT -f praex-self-kill-test-no-such-process-7f3a91; echo after",
+              description: "Stop stray processes",
+            })
+            expect(ok.output).toContain("after")
+          }),
+        )
+      }),
+    )
+
   // 10-28: background=true answers at once and tells the session when the command exits on its own
   if (process.platform !== "win32") it.live("runs a command in the background and reports its exit", () =>
     Effect.gen(function* () {
