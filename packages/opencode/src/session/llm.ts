@@ -320,7 +320,7 @@ const live: Layer.Layer<
                 // an unknown name gets a plain sentence with the tool that was meant; bad arguments keep the
                 // validator's own message
                 error: prepared.tools[failed.toolCall.toolName]
-                  ? ToolRepair.brief(failed.error.message)
+                  ? ToolRepair.reason(failed.toolCall.toolName, failed.toolCall.input, failed.error.message)
                   : ToolRepair.explain(failed.toolCall.toolName, names),
               }),
               toolName: "invalid",

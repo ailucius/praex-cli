@@ -148,3 +148,52 @@ describe("tool-repair: a validator message that echoes the whole call", () => {
     expect(ToolRepair.brief("x".repeat(2_001)).length).toBeLessThan(2_001 + 40)
   })
 })
+
+describe("tool-repair: a call that ends before its arguments are complete", () => {
+  test("text that stops inside a string, a list or an object is cut short", () => {
+    for (const text of [
+      '{"content": "Line 1: the quick brown fox\\nLine 2',
+      '{"content": "ends on an escape\\',
+      '{"filePath": "a.txt", "edits": [{"old": "x"}, {"old": ',
+      '{"filePath":',
+      '{"filePath": "a.txt",',
+      '{"overwrite": tru',
+      "{",
+      '"a bare string',
+    ])
+      expect(ToolRepair.cutShort(text)).toBe(true)
+  })
+
+  test("complete text, empty text and text that is wrong before its end are not", () => {
+    for (const text of [
+      '{"content": "done", "filePath": "a.txt"}',
+      '{"content": "a brace { and a bracket [ inside a string"}',
+      '{"content": "an escaped quote \\" then the end"}',
+      "[]",
+      '"a bare string"',
+      "",
+      "   ",
+      "not json at all",
+      '{"a": [1}',
+      '{"a": 1}}',
+    ])
+      expect(ToolRepair.cutShort(text)).toBe(false)
+  })
+
+  test("the reason for a cut call says so plainly, names the tool and shows where it stopped", () => {
+    const input = '{"content": "' + "Line: the quick brown fox\\n".repeat(2_000) + "Line 2001:."
+    const out = ToolRepair.reason("write", input, "Invalid input for tool write: JSON parsing failed: Text: " + input)
+    expect(out.startsWith("The call to write ended before its arguments were complete")).toBe(true)
+    expect(out).toContain("Nothing was run")
+    expect(out.endsWith("Line 2001:.")).toBe(true)
+    expect(out.length).toBeLessThan(600)
+  })
+
+  test("complete arguments that the tool rejects keep the validator's own message", () => {
+    const message = "Invalid input for tool read: filePath: expected string, received number"
+    expect(ToolRepair.reason("read", '{"filePath": 1}', message)).toBe(message)
+    expect(ToolRepair.reason("read", { filePath: 1 }, message)).toBe(message)
+    const long = "Invalid input for tool write: " + "x".repeat(5_000)
+    expect(ToolRepair.reason("write", '{"content": 1}', long)).toBe(ToolRepair.brief(long))
+  })
+})

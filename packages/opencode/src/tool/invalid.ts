@@ -6,6 +6,13 @@ export const Parameters = Schema.Struct({
   error: Schema.String,
 })
 
+// A sentence that already says what happened (an unknown tool name, a call that was cut short) is passed on as it
+// is; a validator's message gets a lead-in that names the arguments as the problem.
+export const output = (error: string) =>
+  error.startsWith("There is no tool named") || error.startsWith("The call to ")
+    ? error
+    : `The arguments provided to the tool are invalid: ${error}`
+
 export const InvalidTool = Tool.define(
   "invalid",
   Effect.succeed({
@@ -14,9 +21,7 @@ export const InvalidTool = Tool.define(
     execute: (params: { tool: string; error: string }) =>
       Effect.succeed({
         title: "Invalid Tool",
-        output: params.error.startsWith("There is no tool named")
-          ? params.error
-          : `The arguments provided to the tool are invalid: ${params.error}`,
+        output: output(params.error),
         metadata: {},
       }),
   }),

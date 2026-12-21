@@ -192,4 +192,39 @@ export function brief(message: string) {
   return `${message.slice(0, BRIEF_START)}\n... [${left} characters left out] ...\n${message.slice(-BRIEF_END)}`
 }
 
+// Text that is the beginning of a JSON value and stops before the value is complete: inside a string, or with an
+// object or a list still open. Text that goes wrong before its end (a closer that does not match) is not cut short.
+export function cutShort(text: string) {
+  const open: string[] = []
+  let inString = false
+  let escaped = false
+  for (const ch of text) {
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") open.push("}")
+    else if (ch === "[") open.push("]")
+    else if ((ch === "}" || ch === "]") && open.pop() !== ch) return false
+  }
+  return inString || open.length > 0
+}
+
+// What the model is told when a call's arguments are refused. A call that was cut short (a streamed call that stops at
+// the output limit) gets a plain sentence and the place where it stopped, so the model sends it again in smaller
+// parts instead of reading a parser's message. Anything else keeps the validator's own message, kept short.
+const REASON_TAIL = 200
+
+export function reason(toolName: string, input: unknown, message: string) {
+  if (typeof input !== "string" || !cutShort(input)) return brief(message)
+  return (
+    `The call to ${toolName} ended before its arguments were complete, most likely because the reply reached its ` +
+    `output limit. Nothing was run. Send the call again; if its content is long, split it into smaller calls. ` +
+    `The arguments stopped after: ${input.slice(-REASON_TAIL)}`
+  )
+}
+
 export * as ToolRepair from "./tool-repair"
