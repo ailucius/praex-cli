@@ -63,6 +63,12 @@ for (const stream of [process.stdout, process.stderr])
     throw err
   })
 
+// Resolves once a pipe's reader has taken everything we wrote. A pipe holds little, and process.exit() drops what still
+// waits, so a long `praex export <id> | jq` was cut without an error. Only end() waits in Bun (1.4.5): an empty write
+// calls back at once and writableLength stays 0. A terminal is left alone: exit handlers may still write to it.
+const flushed = (stream: NodeJS.WriteStream) =>
+  new Promise<void>((resolve) => (stream.isTTY || stream.destroyed ? resolve() : void stream.end(() => resolve())))
+
 const hidden = <T extends { command?: string | readonly string[]; aliases?: string | readonly string[] }>(cmd: T): T => {
   const names = [cmd.command, cmd.aliases]
     .flat()
@@ -183,5 +189,6 @@ try {
   // Most notably, some docker-container-based MCP servers don't handle such signals unless
   // run using `docker run --init`.
   // Explicitly exit to avoid any hanging subprocesses.
+  await Promise.all([flushed(process.stdout), flushed(process.stderr)])
   process.exit()
 }
