@@ -43,6 +43,26 @@ const watcher = lazy((): typeof import("@parcel/watcher") | undefined => {
   }
 })
 
+// Linux gives each user a fixed number of inotify instances, shared with editors and other tools. When it refuses one,
+// the native watcher waits for a start signal that never comes, on the main thread, so no timeout can end it. Ask first.
+function limitReached() {
+  if (process.platform !== "linux") return false
+  try {
+    const musl = typeof OPENCODE_LIBC !== "undefined" && OPENCODE_LIBC === "musl"
+    const { dlopen } = require("bun:ffi") as typeof import("bun:ffi")
+    const libc = dlopen(musl ? `libc.musl-${process.arch === "arm64" ? "aarch64" : "x86_64"}.so.1` : "libc.so.6", {
+      inotify_init1: { args: ["i32"], returns: "i32" },
+      close: { args: ["i32"], returns: "i32" },
+    })
+    const fd = libc.symbols.inotify_init1(0o2000000) // IN_CLOEXEC
+    if (fd >= 0) libc.symbols.close(fd)
+    libc.close()
+    return fd < 0
+  } catch {
+    return false
+  }
+}
+
 function getBackend() {
   if (process.platform === "win32") return "windows"
   if (process.platform === "darwin") return "fs-events"
@@ -79,6 +99,14 @@ export const layer = Layer.effect(
 
     const w = watcher()
     if (!w) return Service.of({})
+
+    if (limitReached()) {
+      yield* Effect.logWarning("file watcher limit reached, changes made outside are not followed", {
+        directory: location.directory,
+        raise: "sysctl fs.inotify.max_user_instances=1024",
+      })
+      return Service.of({})
+    }
 
     yield* Effect.logInfo("watcher backend", { directory: location.directory, platform: process.platform, backend })
     const events = yield* EventV2.Service
