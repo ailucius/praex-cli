@@ -41,6 +41,23 @@ describe("opencode run (non-interactive subprocess)", () => {
     30_000,
   )
 
+  // The loop guard refuses the third identical call with advice. That refusal used to end the run
+  // before the model could read it; nobody is watching a headless run, so it has to carry on.
+  cliIt.concurrent(
+    "a repeated call gets the loop guard's advice and the run goes on",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 3; i++) yield* llm.tool("glob", { pattern: "*.nothing-here" })
+        yield* llm.text("found another way")
+        const result = yield* opencode.run("look for the file", { timeoutMs: 40_000 })
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toContain("found another way")
+        const sent = JSON.stringify((yield* llm.inputs).at(-1))
+        expect(sent).toContain("Stopped a repeating tool-call loop")
+      }),
+    60_000,
+  )
+
   // Locks in the current behavior: when the LLM stream errors mid-response
   // (the prompt was accepted, then the upstream provider failed), opencode
   // emits a session.error event and the process exits 0 today.
