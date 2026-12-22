@@ -10,6 +10,7 @@ import z from "zod"
 import type { Agent } from "../../src/agent/agent"
 import { Provider } from "@/provider/provider"
 
+import { Permission } from "@/permission"
 import { Session } from "@/session/session"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -174,6 +175,7 @@ const root = LayerNode.group([
   Database.node,
   EventV2Bridge.node,
   SessionStatus.node,
+  Permission.node,
   CrossSpawnSpawner.node,
 ])
 const replacements = [
@@ -763,6 +765,134 @@ it.live("session.processor effect tests complete AI SDK tool calls when native f
         expect(call.state.metadata).toEqual({ source: "test" })
         expect(call.state.time.start).toBeDefined()
         expect(call.state.time.end).toBeDefined()
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+// The third identical call in a row trips the loop guard. Whoever answers it can refuse with advice.
+const loopRun = Effect.fn("test.loopRun")(function* (input: {
+  dir: string
+  llm: TestLLMServer["Service"]
+  warned: number
+  execute?: () => Promise<{ title: string; output: string; metadata: Record<string, unknown> }>
+}) {
+  const { processors, session, provider } = yield* boot()
+  const permission = yield* Permission.Service
+  const events = yield* EventV2Bridge.Service
+
+  yield* input.llm.tool("lookup", { query: "weather" })
+
+  const chat = yield* session.create({})
+  const parent = yield* user(chat.id, "tool")
+  const before = yield* assistant(chat.id, parent.id, path.resolve(input.dir))
+  for (let i = 0; i < Math.max(2, input.warned); i++) {
+    yield* session.updatePart({
+      id: PartID.ascending(),
+      messageID: before.id,
+      sessionID: chat.id,
+      type: "tool",
+      tool: "lookup",
+      callID: `earlier_${i}`,
+      state: {
+        status: "completed",
+        input: { query: "weather" },
+        output: "result:weather",
+        title: "Weather lookup",
+        metadata: i < input.warned ? { loop: true } : {},
+        time: { start: 1, end: 2 },
+      },
+    })
+  }
+  const msg = yield* assistant(chat.id, parent.id, path.resolve(input.dir))
+  const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+  const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+  const asked: string[] = []
+  const off = yield* events.listen((evt) => {
+    if (evt.type !== Permission.Event.Asked.type) return Effect.void
+    const info = evt.data as { id: Parameters<typeof permission.reply>[0]["requestID"]; permission: string }
+    asked.push(info.permission)
+    return permission
+      .reply({ requestID: info.id, reply: "reject", message: "Try a different approach." })
+      .pipe(Effect.delay("20 millis"), Effect.forkDetach, Effect.asVoid)
+  })
+
+  const value = yield* handle.process({
+    user: {
+      id: parent.id,
+      sessionID: chat.id,
+      role: "user",
+      time: parent.time,
+      agent: parent.agent,
+      model: { providerID: ref.providerID, modelID: ref.modelID },
+    } satisfies SessionV1.User,
+    sessionID: chat.id,
+    model: mdl,
+    agent: agent(),
+    system: [],
+    messages: [{ role: "user", content: "tool" }],
+    tools: {
+      lookup: tool({
+        description: "Look up information",
+        inputSchema: z.object({ query: z.string() }),
+        execute:
+          input.execute ?? (async () => ({ title: "Weather lookup", output: "result:weather", metadata: { source: "test" } })),
+      }),
+    },
+  })
+  yield* off
+
+  const parts = yield* MessageV2.parts(msg.id)
+  const call = parts.find((part): part is SessionV1.ToolPart => part.type === "tool")
+  return { value, asked, call, error: handle.message.error }
+})
+
+it.live("session.processor effect tests a refused loop carries on with the advice in the tool result", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const run = yield* loopRun({ dir, llm, warned: 0 })
+
+        expect(run.asked).toEqual(["doom_loop"])
+        expect(run.error).toBeUndefined()
+        expect(run.value).toBe("continue")
+        expect(run.call?.state.status).toBe("completed")
+        if (run.call?.state.status !== "completed") return
+        expect(run.call.state.output).toBe("result:weather\n\nTry a different approach.")
+        expect(run.call.state.metadata).toEqual({ source: "test", loop: true })
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("session.processor effect tests a refused loop of failing calls carries on with the advice in the error", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const run = yield* loopRun({ dir, llm, warned: 0, execute: () => Promise.reject(new Error("no such city")) })
+
+        expect(run.error).toBeUndefined()
+        expect(run.value).toBe("continue")
+        expect(run.call?.state.status).toBe("error")
+        if (run.call?.state.status !== "error") return
+        expect(run.call.state.error).toContain("no such city")
+        expect(run.call.state.error).toContain("Try a different approach.")
+        expect(run.call.state.metadata?.loop).toBe(true)
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("session.processor effect tests a loop that ignored three warnings stops the turn", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const run = yield* loopRun({ dir, llm, warned: 3 })
+
+        expect(run.asked).toEqual(["doom_loop"])
+        expect(run.error).toBeDefined()
+        expect(run.value).toBe("stop")
       }),
     { config: (url) => providerCfg(url) },
   ),

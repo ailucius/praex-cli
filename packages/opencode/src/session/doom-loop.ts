@@ -4,6 +4,8 @@ export const DOOM_LOOP_CHURN_WINDOW = 16
 export const DOOM_LOOP_CHURN_REPEATS = 4
 export const DOOM_LOOP_HISTORY_LIMIT = 32
 export const DOOM_LOOP_BOOKKEEPING_CONSECUTIVE = 4
+// Refusals with advice a model may get in one user turn before the next one ends the turn.
+export const DOOM_LOOP_WARNINGS = 3
 export const DOOM_LOOP_BOOKKEEPING_WINDOW_REPEATS = 6
 
 const MUTATING_TOOLS = new Set(["edit", "write", "apply_patch"])

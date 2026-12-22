@@ -10,7 +10,7 @@ import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
-import { DOOM_LOOP_HISTORY_LIMIT, type DoomLoopEntry, detectDoomLoop, toolCallSignature } from "./doom-loop"
+import { DOOM_LOOP_HISTORY_LIMIT, DOOM_LOOP_WARNINGS, type DoomLoopEntry, detectDoomLoop, toolCallSignature } from "./doom-loop"
 import { NotFoundError } from "@/storage/storage"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
@@ -75,6 +75,8 @@ type ToolCall = {
   raw: string
   // When the streaming input was last published to clients (see previewToolInput).
   previewAt?: number
+  // Advice from whoever refused this call as part of a loop; it is added to the call's result.
+  loopAdvice?: string
 }
 
 // While a model streams a tool call's arguments the part stays "pending" with empty input
@@ -233,8 +235,8 @@ export const layer = Layer.effect(
           state: {
             status: "completed",
             input: match.part.state.input,
-            output: output.output,
-            metadata: output.metadata,
+            output: match.call.loopAdvice ? `${output.output}\n\n${match.call.loopAdvice}` : output.output,
+            metadata: match.call.loopAdvice ? { ...output.metadata, loop: true } : output.metadata,
             title: output.title,
             time: { start: match.part.state.time.start, end: Date.now() },
             attachments: output.attachments,
@@ -252,13 +254,15 @@ export const layer = Layer.effect(
           error instanceof PermissionV1.DeniedError
             ? { denied: true, ...(error.workspace ? { workspace: error.workspace } : {}) }
             : undefined
+        const advice = match.call.loopAdvice
+        const metadata = advice ? { ...denied, loop: true } : denied
         yield* session.updatePart({
           ...match.part,
           state: {
             status: "error",
             input: match.part.state.input,
-            error: errorMessage(error),
-            ...(denied ? { metadata: denied } : {}),
+            error: advice ? `${errorMessage(error)}\n\n${advice}` : errorMessage(error),
+            ...(metadata ? { metadata } : {}),
             time: { start: match.part.state.time.start, end: Date.now() },
           },
         })
@@ -595,9 +599,11 @@ export const layer = Layer.effect(
             turnMessages.reverse()
 
             const entries: DoomLoopEntry[] = []
+            let warnings = 0
             for (const msg of turnMessages) {
               for (const part of msg.parts) {
                 if (part.type === "tool" && part.state.status !== "pending") {
+                  if (part.state.metadata?.loop === true) warnings++
                   entries.push({
                     tool: part.tool,
                     signature: toolCallSignature(part.tool, part.state.input),
@@ -612,20 +618,33 @@ export const layer = Layer.effect(
             }
 
             const agent = yield* agents.get(ctx.assistantMessage.agent)
-            yield* permission.ask({
-              permission: "doom_loop",
-              patterns: [value.name],
-              sessionID: ctx.assistantMessage.sessionID,
-              metadata: {
-                tool: value.name,
-                input,
-                kind: loop.kind,
-                period: loop.period,
-                repeats: loop.repeats,
-              },
-              always: [value.name],
-              ruleset: agent.permission,
-            })
+            yield* permission
+              .ask({
+                permission: "doom_loop",
+                patterns: [value.name],
+                sessionID: ctx.assistantMessage.sessionID,
+                metadata: {
+                  tool: value.name,
+                  input,
+                  kind: loop.kind,
+                  period: loop.period,
+                  repeats: loop.repeats,
+                },
+                always: [value.name],
+                ruleset: agent.permission,
+              })
+              .pipe(
+                // This runs on the stream, not inside the tool, so a failure here ends the whole turn. A refusal
+                // with advice goes to the model with the call's result instead, until it has ignored a few.
+                Effect.catchIf(
+                  (error) => error instanceof PermissionV1.CorrectedError && warnings < DOOM_LOOP_WARNINGS,
+                  (error) =>
+                    Effect.sync(() => {
+                      const call = ctx.toolcalls[value.id]
+                      if (call && error instanceof PermissionV1.CorrectedError) call.loopAdvice = error.feedback
+                    }),
+                ),
+              )
             return
           }
 
