@@ -16,7 +16,7 @@ OpenCode is an AI-powered coding assistant that runs locally on your machine. It
 
 By default Praex does **not** sandbox the agent. The permission system exists as a UX feature to help users stay aware of what actions the agent is taking - it prompts for confirmation before executing commands, writing files, etc. However, it is not designed to provide security isolation.
 
-An optional sandbox (`"sandbox": true` in the config, or `PRAEX_SANDBOX=1`) limits where shell commands can write, using `bwrap` on Linux and `sandbox-exec` on macOS. It does not limit network access, it does not cover MCP servers, and it is not available on Windows.
+An optional sandbox (`"sandbox": true` in the config, or `PRAEX_SANDBOX=1`) limits where shell commands can write, using `bwrap` on Linux and `sandbox-exec` on macOS. Commands in it cannot read `~/.ssh`, `~/.aws`, `~/.gnupg` or the Praex sign-in file, and the project's Git hooks and Git config are read-only (those of submodules and nested repositories are not). It does not limit network access, it does not cover MCP servers, and it is not available on Windows.
 
 If you need true isolation, run Praex inside a Docker container or VM.
 
