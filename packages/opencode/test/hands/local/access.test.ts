@@ -204,6 +204,32 @@ describe("hands.local.access: quiet checks on test-browser tabs", () => {
   )
 
   it.instance(
+    "the phone view goes to the test browser with the page, alone means the same page again, and never to the user's Chrome",
+    () =>
+      Effect.gen(function* () {
+        setMode({ hands: true, test: true })
+        const { run } = yield* harness(MANUAL)
+        hands.answer((m) => (m === "tabs.list" ? { tabs: [] } : {}))
+        tb.answer((m) => (m === "tabs.list" ? testTabs() : { tabId: TEST_TAB_BASE, url: `${LOCAL}/`, title: "App" }))
+        const opened = yield* run("browser_navigate", { url: `${LOCAL}/`, view: "phone" })
+        expect(output(opened)).toBe(`Now at ${LOCAL}/ ("App"), phone view. Use browser_read to see the page.`)
+        expect(tb.calls.filter((c) => c.method === "tabs.open").map((c) => c.params)).toEqual([{ url: `${LOCAL}/`, view: "phone" }])
+        tb.start()
+        expect(output(yield* run("browser_navigate", { view: "desktop" }))).toContain(", desktop view.")
+        expect(tb.calls.filter((c) => c.method === "navigate").map((c) => c.params)).toEqual([
+          { tabId: TEST_TAB_BASE, action: "reload", view: "desktop" },
+        ])
+        tb.answer((m) => (m === "tabs.list" ? { tabs: [] } : {}))
+        hands.answer((m) => (m === "tabs.list" ? handsTab() : {}))
+        yield* run("browser_tabs", { action: "select", tabId: 4 })
+        for (const args of [{ view: "phone" }, { url: "https://a.test/", view: "phone" }])
+          expect(failure(yield* run("browser_navigate", args)).message).toContain("local addresses")
+        expect(methods(hands.calls)).not.toContain("navigate")
+      }),
+    HANDS,
+  )
+
+  it.instance(
     "navigate to localhost opens a test tab while Hands is on but Chrome is not running",
     () =>
       Effect.gen(function* () {

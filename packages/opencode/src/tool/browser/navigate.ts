@@ -14,9 +14,14 @@ export const Parameters = Schema.Struct({
   action: Schema.optional(Schema.Literals(["back", "forward", "reload"])).annotate({
     description: "Go back or forward in the tab's history, or reload it",
   }),
+  view: Schema.optional(Schema.Literals(["phone", "desktop"])).annotate({
+    description: "Test browser only: show pages at phone size (390x844, touch) or back at desktop size. The tab keeps it.",
+  }),
 })
 
 type Metadata = { url?: string }
+
+const VIEW_LOCAL = "The phone and desktop views are for local addresses, which open in the test browser. Leave view out here."
 
 export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Session.Service>(
   "browser_navigate",
@@ -27,11 +32,13 @@ export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Sess
       parameters: Parameters,
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context<Metadata>) =>
         Effect.gen(function* () {
-          if (params.url === undefined && params.action === undefined)
+          const { view } = params
+          if (params.url === undefined && params.action === undefined && !view)
             return yield* Effect.fail(new Error("Give a url, or an action of back, forward or reload."))
+          const action = params.action ?? "reload" // only a view: the same page again, at that size
           const done = (result: { url: string; title: string }) => ({
             title: result.url,
-            output: `Now at ${result.url} (${JSON.stringify(result.title)}). Use browser_read to see the page.`,
+            output: `Now at ${result.url} (${JSON.stringify(result.title)})${view ? `, ${view} view` : ""}. Use browser_read to see the page.`,
             metadata: { url: result.url },
           })
           // A local address goes to the test browser. From the user's own Chrome, or with no tab yet, it opens there in a
@@ -40,7 +47,7 @@ export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Sess
           const selected = local ? yield* selectedTab(ctx).pipe(Effect.catch(() => Effect.succeed(undefined))) : undefined
           if (local && (!selected || !isTestTab(selected.tabId))) {
             yield* Access.askLook(ctx, webOrigin(params.url!), `Opens ${short(params.url!, 200)}`, { test: true })
-            return done(yield* run<{ url: string; title: string }>(ctx, "tabs.open", { url: params.url }))
+            return done(yield* run<{ url: string; title: string }>(ctx, "tabs.open", { url: params.url, ...(view ? { view } : {}) }))
           }
           const tab = selected ?? (yield* currentTab(ctx))
           // A new address is judged by its own site; back, forward and reload stay on the tab's current site.
@@ -48,12 +55,14 @@ export const BrowserNavigateTool = Tool.define<typeof Parameters, Metadata, Sess
           // The test browser opens local addresses only: any other one is for the user's own Chrome.
           if (params.url !== undefined && !local && isTestTab(tab.tabId))
             return yield* Effect.fail(new HandsError("failed", mode().hands ? navNonLocal(origin) : HANDS_OFF))
-          const what = params.url === undefined ? `Goes ${params.action} in the tab` : `Opens ${short(params.url, 200)}`
+          if (view && !isTestTab(tab.tabId)) return yield* Effect.fail(new Error(VIEW_LOCAL))
+          const what = params.url === undefined ? `Goes ${action} in the tab` : `Opens ${short(params.url, 200)}`
           yield* Access.askLook(ctx, origin, what, { test: params.url === undefined ? isTestTab(tab.tabId) : local })
           return done(
             yield* run<{ url: string; title: string }>(ctx, "navigate", {
               tabId: tab.tabId,
-              ...(params.url === undefined ? { action: params.action } : { url: params.url }),
+              ...(params.url === undefined ? { action } : { url: params.url }),
+              ...(view ? { view } : {}),
             }),
           )
         }).pipe(settle(sessions, ctx)),

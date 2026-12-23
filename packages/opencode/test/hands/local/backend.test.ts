@@ -126,6 +126,21 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
           case "/slow":
             await sleep(1_500)
             return html(`<title>Slow</title><h1>Slow</h1>`)
+          case "/phone":
+          case "/phone-fits":
+          case "/phone-no-setting":
+            return html(`<title>Phone</title>
+              ${url.pathname === "/phone-no-setting" ? "" : '<meta name="viewport" content="width=device-width, initial-scale=1">'}
+              <style>body { margin: 0 } .row { overflow-x: auto } .row div { width: 900px }</style>
+              <h1 id="h"></h1>
+              <button onclick="document.getElementById('h').textContent = 'Clicked'">Go</button>
+              <div class="row"><div>A strip that scrolls on its own</div></div>
+              ${url.pathname === "/phone" ? '<section><div id="wide" class="card big" style="width: 620px">Wide<p>Its text</p></div></section>' : ""}
+              <script>
+                console.error("loaded")
+                const small = matchMedia("(max-width: 600px)").matches ? "Small" : "Large"
+                document.getElementById("h").textContent = small + (matchMedia("(pointer: coarse)").matches ? " touch" : " mouse")
+              </script>`)
           case "/later":
             return html(`<title>Later</title><h1>Later</h1><script>setTimeout(() => alert("Hello"), 2000)</script>`)
         }
@@ -221,6 +236,75 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
         expect(line).toHaveLength(200)
         expect(line.startsWith(`404 ${base}/missing/${String(i).padStart(2, "0")}yyy`)).toBe(true)
       })
+    }, 60_000)
+
+    /** The width and height in a PNG's header. */
+    const size = (png: string) => {
+      const b = Buffer.from(png, "base64")
+      return [b.readUInt32BE(16), b.readUInt32BE(20)]
+    }
+    const shot = (session: string, tabId: number) =>
+      b.call<{ png: string }>(session, "screenshot", { tabId, origin: base }).then((r) => size(r.png))
+
+    test("the phone view stays through screenshots and navigations, until the desktop view is asked for", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/phone")
+      expect(await read(b, s, tabId)).toContain(`heading "Large mouse"`)
+      const desktop = await shot(s, tabId)
+      expect(desktop[0]).toBe(1280)
+      await b.call(s, "navigate", { tabId, action: "reload", view: "phone" })
+      expect(await read(b, s, tabId)).toContain(`heading "Small touch"`)
+      expect(await shot(s, tabId)).toEqual([390, 844])
+      await b.call(s, "navigate", { tabId, url: `${base}/phone-fits` })
+      expect(await read(b, s, tabId)).toContain(`heading "Small touch"`)
+      expect(await shot(s, tabId)).toEqual([390, 844])
+      await b.call(s, "navigate", { tabId, url: `${base}/phone`, view: "desktop" })
+      expect(await read(b, s, tabId)).toContain(`heading "Large mouse"`)
+      expect(await shot(s, tabId)).toEqual(desktop)
+    }, 60_000)
+
+    test("a tab opened in the phone view shows the page as a phone does, and its errors once", async () => {
+      const s = sid()
+      await b.call(s, "origins.allow", { origin: base })
+      const { tabId } = await b.call<{ tabId: number }>(s, "tabs.open", { url: `${base}/phone`, view: "phone" })
+      const text = await read(b, s, tabId)
+      expect(text).toContain(`heading "Small touch"`)
+      expect(section(text, "Console errors:")).toEqual(["loaded"])
+    }, 60_000)
+
+    test("a read in the phone view says what makes the page scroll sideways, and nothing when it fits", async () => {
+      const s = sid()
+      await b.call(s, "origins.allow", { origin: base })
+      const { tabId } = await b.call<{ tabId: number }>(s, "tabs.open", { url: `${base}/phone`, view: "phone" })
+      expect(section(await read(b, s, tabId), "Phone view (390x844):")).toEqual([
+        "The page is 620 px wide, so it scrolls sideways. Too wide: div#wide.card.big (620 px).",
+      ])
+      await b.call(s, "navigate", { tabId, url: `${base}/phone-fits` })
+      expect(section(await read(b, s, tabId), "Phone view (390x844):")).toEqual(["The page fits the width."])
+      await b.call(s, "navigate", { tabId, url: `${base}/phone-no-setting` })
+      expect(section(await read(b, s, tabId), "Phone view (390x844):")).toEqual([
+        'Phones lay this page out 980 px wide and shrink it: it needs <meta name="viewport" content="width=device-width">.',
+      ])
+      await b.call(s, "navigate", { tabId, action: "reload", view: "desktop" })
+      expect(await read(b, s, tabId)).not.toContain("Phone view")
+    }, 60_000)
+
+    test("clicks land in the phone view, also on a page the phone shrinks", async () => {
+      const s = sid()
+      await b.call(s, "origins.allow", { origin: base })
+      const { tabId } = await b.call<{ tabId: number }>(s, "tabs.open", { url: `${base}/phone`, view: "phone" })
+      for (const p of ["/phone", "/phone-no-setting"]) {
+        await b.call(s, "navigate", { tabId, url: base + p })
+        await b.call(s, "click", { tabId, origin: base, ref: refOf(await read(b, s, tabId), "button", "Go") })
+        expect(await read(b, s, tabId)).toContain(`heading "Clicked"`)
+      }
+    }, 60_000)
+
+    test("another session cannot change a tab's view", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/phone")
+      expect(await failure(b.call(sid(), "navigate", { tabId, action: "reload", view: "phone" }))).toBeInstanceOf(HandsError)
+      expect(await read(b, s, tabId)).toContain(`heading "Large mouse"`)
     }, 60_000)
 
     test("sessions keep their own tabs", async () => {
