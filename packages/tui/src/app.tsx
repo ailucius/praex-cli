@@ -39,7 +39,8 @@ import { SDKProvider, useSDK } from "./context/sdk"
 import { StartupLoading } from "./component/startup-loading"
 import { SyncProvider, useSync } from "./context/sync"
 import { DataProvider } from "./context/data"
-import { PraexAccountProvider } from "./context/praex-account"
+import { PraexAccountProvider, usePraexAccount } from "./context/praex-account"
+import { planModel } from "./util/plan-model"
 import { LocalProvider, useLocal } from "./context/local"
 import { DialogModel } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
@@ -530,6 +531,30 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
   })
 
   const args = useArgs()
+  // 23 Dec: the first start with Pro moves off the free model, once, and says so.
+  const praexAccount = usePraexAccount()
+  createEffect(() => {
+    const agent = local.agent.current()
+    if (!kv.ready || !local.model.ready || !agent) return
+    const next = planModel({
+      plan: praexAccount.account()?.plan,
+      seen: kv.get("plan_model"),
+      current: local.model.current(),
+      pinned: Boolean(args.model || sync.data.config.model || agent.model),
+      // --continue and --session pass the start screen on their way to a session that keeps its own model
+      home: route.data.type === "home" && !args.continue && !args.sessionID,
+      providers: sync.data.provider,
+    })
+    if (!next) return
+    kv.set("plan_model", next.seen)
+    if (!next.model) return
+    local.model.set(next.model, { recent: true })
+    toast.show({
+      variant: "info",
+      message: `You have Pro, so Praex now uses ${next.name}. Change it any time with /models.`,
+      duration: 8000,
+    })
+  })
   // `praex --rc`, or "Remote Control in every session" from the command palette, turns it on
   // once the TUI is up, without the QR dialog; the footer item says it is on (like Claude's
   // `claude --remote-control` and its "Enable Remote Control for all sessions").
