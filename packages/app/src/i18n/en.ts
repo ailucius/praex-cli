@@ -760,6 +760,7 @@ export const dict = {
   "workspace.trust.error": "Couldn't save the choice for this folder.",
 
   "praex.account.plan": "{{plan}} plan",
+  "praex.account.proModel": "You have Pro, so new sessions now use {{model}}. You can change it in the model list.",
   "praex.account.left": "{{percent}}% of today's allowance left",
   "praex.account.leftUnder1": "Under 1% of today's allowance left",
   "praex.account.leftShort": "{{percent}}% left today",
