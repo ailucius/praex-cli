@@ -113,3 +113,67 @@ export function detectDoomLoop(entries: readonly DoomLoopEntry[]): DoomLoopMatch
 
   return undefined
 }
+
+export type LoopCall = {
+  tool: string
+  input: unknown
+  // Undefined while the call has no result (the latest one) and when it failed.
+  output?: string
+  // The guard already added its advice to this result.
+  loop?: boolean
+}
+
+export type LoopFacts = {
+  runs: number
+  calls: number
+  // Whether the two latest finished runs gave the same output. Undefined with fewer than two.
+  same: boolean | undefined
+  // Calls after the last finished edit, the latest one included. Undefined when there is no edit in sight.
+  sinceEdit: number | undefined
+  // The calls go back to the start of the turn. Otherwise older ones, and older edits, are out of sight.
+  whole: boolean
+}
+
+const LOOP_STOPPED = "Stopped a repeating tool-call loop."
+// Fewer calls than this without an edit is ordinary checking and not worth a mention.
+const LOOP_EDIT_GAP = 8
+
+/** What the guard can say for certain about the latest call, from the turn's calls in order. */
+export function loopFacts(calls: readonly LoopCall[], whole: boolean): LoopFacts {
+  const latest = calls[calls.length - 1]
+  const signature = latest && toolCallSignature(latest.tool, latest.input)
+  const runs = calls.filter((item) => toolCallSignature(item.tool, item.input) === signature)
+  const outputs = runs.flatMap((item) =>
+    item.output === undefined ? [] : [item.loop ? item.output.split(`\n\n${LOOP_STOPPED}`)[0] : item.output],
+  )
+  const edit = calls.findLastIndex((item) => MUTATING_TOOLS.has(item.tool) && item.output !== undefined)
+  return {
+    runs: runs.length,
+    calls: calls.length,
+    same: outputs.length < 2 ? undefined : outputs.at(-1) === outputs.at(-2),
+    sinceEdit: edit < 0 ? undefined : calls.length - 1 - edit,
+    whole,
+  }
+}
+
+/**
+ * The guard's advice with those facts in it. In recorded runs 93% of the loops came after an edit, about 20 calls
+ * later: the model kept checking work that already ran fine. So finishing is one of the ways out.
+ */
+export function loopAdvice(facts: LoopFacts): string {
+  const untouched = facts.sinceEdit === undefined && facts.whole
+  const gap = facts.sinceEdit ?? facts.calls
+  const seen = [
+    `This call ran ${facts.runs} times in your last ${facts.calls} calls`,
+    facts.same ? ", with the same output each time" : "",
+    untouched ? ", and there is no edit in this turn yet" : gap >= LOOP_EDIT_GAP ? `, and there is no edit in the last ${gap} calls` : "",
+    ".",
+  ].join("")
+  const next =
+    facts.same === false
+      ? "Its output changes from run to run: find out what makes it change before you run it again."
+      : untouched
+        ? "Another run will not show anything new. Make the edit with what you know now, or read something you have not read yet."
+        : "Another run will not show anything new. If your work does what was asked, finish with a short summary. If it does not, change the code, or check a case you have not checked yet."
+  return `${LOOP_STOPPED} ${seen} ${next}`
+}

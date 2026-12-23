@@ -38,6 +38,13 @@ const HEADLESS_DOOM_LOOP_REFUSAL =
   "Stopped a repeating tool-call loop. Do not repeat the same call or cycle again: inspect what actually changed, " +
   "edit the root cause directly, or try a different approach."
 
+// PRAEX_LOOP_FACTS=1: the refusal says what repeated and since when nothing was edited, instead of the same general
+// advice every time. Off until a comparison on unseen tasks shows it helps.
+function loopRefusal(metadata: Record<string, unknown> | undefined): string {
+  const on = process.env.PRAEX_LOOP_FACTS === "1"
+  return on && typeof metadata?.advice === "string" ? metadata.advice : HEADLESS_DOOM_LOOP_REFUSAL
+}
+
 type ModelInput = Parameters<OpencodeClient["session"]["prompt"]>[0]["model"]
 
 function pick(value: string | undefined): ModelInput | undefined {
@@ -932,7 +939,7 @@ export const RunCommand = effectCmd({
               if (!family.has(permission.sessionID)) continue
 
               if (permission.permission === "doom_loop" && backtrackManager?.canBacktrack()) {
-                let refusalMsg = HEADLESS_DOOM_LOOP_REFUSAL
+                let refusalMsg = loopRefusal(permission.metadata)
                 try {
                   const rewound = backtrackManager.backtrack({
                     hypothesis: `Repeating loop on ${permission.patterns.join(", ") || "tool"}`,
@@ -940,7 +947,7 @@ export const RunCommand = effectCmd({
                     errorSignature: `doom_loop triggered (${permission.patterns.join(", ")})`,
                     commandsTried: permission.patterns,
                   })
-                  refusalMsg = `${HEADLESS_DOOM_LOOP_REFUSAL}\n\n${rewound.formattedNote}`
+                  refusalMsg = `${refusalMsg}\n\n${rewound.formattedNote}`
                 } catch (err) {
                   UI.error(`branch-backtrack rollback failed: ${err instanceof Error ? err.message : String(err)}`)
                 }
@@ -966,7 +973,7 @@ export const RunCommand = effectCmd({
                   kind: "asked",
                 })
                 // a refusal without a message ends the turn; with one the model is told why and carries on
-                const refusalMsg = permission.permission === "doom_loop" ? HEADLESS_DOOM_LOOP_REFUSAL : HEADLESS_REFUSAL
+                const refusalMsg = permission.permission === "doom_loop" ? loopRefusal(permission.metadata) : HEADLESS_REFUSAL
                 await client.permission.reply({
                   requestID: permission.id,
                   reply: "reject",

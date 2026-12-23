@@ -10,7 +10,16 @@ import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
-import { DOOM_LOOP_HISTORY_LIMIT, DOOM_LOOP_WARNINGS, type DoomLoopEntry, detectDoomLoop, toolCallSignature } from "./doom-loop"
+import {
+  DOOM_LOOP_HISTORY_LIMIT,
+  DOOM_LOOP_WARNINGS,
+  type DoomLoopEntry,
+  type LoopCall,
+  detectDoomLoop,
+  loopAdvice,
+  loopFacts,
+  toolCallSignature,
+} from "./doom-loop"
 import { NotFoundError } from "@/storage/storage"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
@@ -591,14 +600,17 @@ export const layer = Layer.effect(
             // Walk backward to the latest user turn so loops spanning multiple assistant
             // turns are caught, while a new user message starts fresh.
             const turnMessages: SessionV1.WithParts[] = []
+            let whole = false
             for (let i = recent.items.length - 1; i >= 0; i--) {
               const item = recent.items[i]
+              if (item?.info.role === "user") whole = true
               if (!item || item.info.role === "user") break
               if (item.info.role === "assistant") turnMessages.push(item)
             }
             turnMessages.reverse()
 
             const entries: DoomLoopEntry[] = []
+            const calls: LoopCall[] = []
             let warnings = 0
             for (const msg of turnMessages) {
               for (const part of msg.parts) {
@@ -607,6 +619,12 @@ export const layer = Layer.effect(
                   entries.push({
                     tool: part.tool,
                     signature: toolCallSignature(part.tool, part.state.input),
+                  })
+                  calls.push({
+                    tool: part.tool,
+                    input: part.state.input,
+                    output: part.state.status === "completed" ? part.state.output : undefined,
+                    loop: part.state.metadata?.loop === true,
                   })
                 }
               }
@@ -629,6 +647,7 @@ export const layer = Layer.effect(
                   kind: loop.kind,
                   period: loop.period,
                   repeats: loop.repeats,
+                  advice: loopAdvice(loopFacts(calls, whole)),
                 },
                 always: [value.name],
                 ruleset: agent.permission,

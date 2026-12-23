@@ -58,6 +58,23 @@ describe("opencode run (non-interactive subprocess)", () => {
     60_000,
   )
 
+  cliIt.concurrent(
+    "with PRAEX_LOOP_FACTS=1 the advice says what repeated",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 3; i++) yield* llm.tool("glob", { pattern: "*.nothing-here" })
+        yield* llm.text("found another way")
+        const result = yield* opencode.run("look for the file", { timeoutMs: 40_000, env: { PRAEX_LOOP_FACTS: "1" } })
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toContain("found another way")
+        const sent = JSON.stringify((yield* llm.inputs).at(-1))
+        expect(sent).toContain("This call ran 3 times in your last 3 calls, with the same output each time")
+        expect(sent).toContain("no edit in this turn yet")
+        expect(sent).not.toContain("edit the root cause directly")
+      }),
+    60_000,
+  )
+
   // Locks in the current behavior: when the LLM stream errors mid-response
   // (the prompt was accepted, then the upstream provider failed), opencode
   // emits a session.error event and the process exits 0 today.
