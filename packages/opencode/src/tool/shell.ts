@@ -514,6 +514,7 @@ export const ShellTool = Tool.define(
       })
 
       let sandboxWarning: string | undefined
+      let sandboxed = false
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.addFinalizer(closeSink)
@@ -522,6 +523,7 @@ export const ShellTool = Tool.define(
             workspace: input.workspace,
           })
           sandboxWarning = built.warning
+          sandboxed = built.sandboxed
           if (sandboxWarning) yield* Effect.logWarning(sandboxWarning)
           const handle = yield* spawner.spawn(built.process)
 
@@ -605,6 +607,8 @@ export const ShellTool = Tool.define(
       }
       if (aborted) meta.push("User aborted the command")
       const kept = out.done()
+      const gitHint = sandboxed ? Sandbox.gitHint(out.recent()) : undefined
+      if (gitHint) meta.push(gitHint)
       // Other jobs can keep printing after a kill message, so look at all the recent output, not only the kept end.
       // It is the whole output when nothing was cut.
       if (!aborted && !expired && Oom.killed(code, out.recent())) meta.push(Oom.KILLED_HINT)

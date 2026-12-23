@@ -38,6 +38,12 @@ type ShellTestServices =
   | InstanceStore.Service
   | Scope.Scope
 
+const sandboxWorks =
+  process.platform === "darwin" ||
+  (process.platform === "linux" &&
+    Boolean(Bun.which("bwrap")) &&
+    Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"]).exitCode === 0)
+
 const initShell = Effect.fn("ShellToolTest.init")(function* () {
   const info = yield* ShellTool
   return yield* info.init()
@@ -305,6 +311,24 @@ describe("tool.shell", () => {
           process.kill(-pid, "SIGTERM")
           yield* Effect.promise(() => new Promise((r) => setTimeout(r, 400)))
           expect(prompted).toBe(0)
+        }),
+      )
+    }),
+  )
+
+  if (sandboxWorks) it.live("says why a sandboxed command cannot change the Git config", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped({ git: true, config: { sandbox: true } })
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const refused = yield* run({ command: "git config core.hooksPath elsewhere", description: "Set hooks path" })
+          expect(refused.metadata.exit).not.toBe(0)
+          expect(refused.output).toContain("keeps .git/config and .git/hooks read-only")
+
+          const fine = yield* run({ command: "git status --short && echo done", description: "Show status" })
+          expect(fine.metadata.exit).toBe(0)
+          expect(fine.output).not.toContain("read-only")
         }),
       )
     }),

@@ -239,6 +239,11 @@ jobs:
         working-directory: packages/opencode
         run: bun test --timeout 30000 test/schedule test/cli/schedule.test.ts
 
+      # Real commands under sandbox-exec: Git hooks and config, keys and the sign-in file, and everyday Git work.
+      - name: Sandbox tests
+        working-directory: packages/opencode
+        run: bun test --timeout 30000 test/tool/sandbox-protect.test.ts test/tool/sandbox.test.ts
+
       - name: Build the macOS binary
         working-directory: packages/opencode
         run: bun run script/build.ts --single --skip-embed-web-ui
