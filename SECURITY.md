@@ -12,11 +12,13 @@ submit one that will be an automatic ban from the project.
 
 OpenCode is an AI-powered coding assistant that runs locally on your machine. It provides an agent system with access to powerful tools including shell execution, file operations, and web access.
 
-### No Sandbox
+### Sandbox
 
-OpenCode does **not** sandbox the agent. The permission system exists as a UX feature to help users stay aware of what actions the agent is taking - it prompts for confirmation before executing commands, writing files, etc. However, it is not designed to provide security isolation.
+By default Praex does **not** sandbox the agent. The permission system exists as a UX feature to help users stay aware of what actions the agent is taking - it prompts for confirmation before executing commands, writing files, etc. However, it is not designed to provide security isolation.
 
-If you need true isolation, run OpenCode inside a Docker container or VM.
+An optional sandbox (`"sandbox": true` in the config, or `PRAEX_SANDBOX=1`) limits where shell commands can write, using `bwrap` on Linux and `sandbox-exec` on macOS. It does not limit network access, it does not cover MCP servers, and it is not available on Windows.
+
+If you need true isolation, run Praex inside a Docker container or VM.
 
 ### Server Mode
 
