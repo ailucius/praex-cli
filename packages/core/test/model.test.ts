@@ -21,3 +21,26 @@ describe("ModelV2.Ref", () => {
     })
   })
 })
+
+describe("ModelV2.Info.empty", () => {
+  const provider = ProviderV2.ID.make("anthropic")
+  const id = ModelV2.ID.make("claude-sonnet")
+
+  test("is what the checking constructor would build", () => {
+    const empty = ModelV2.Info.empty(provider, id)
+    const checked = new ModelV2.Info({ ...empty })
+    expect(empty).toBeInstanceOf(ModelV2.Info)
+    expect(empty).toStrictEqual(checked)
+    expect(Object.keys(empty).sort()).toEqual(Object.keys(checked).sort())
+    expect(Schema.is(ModelV2.Info)(empty)).toBe(true)
+    expect(Schema.encodeSync(ModelV2.Info)(empty)).toEqual(Schema.encodeSync(ModelV2.Info)(checked))
+  })
+
+  test("two of them share nothing that can be changed", () => {
+    const [a, b] = [ModelV2.Info.empty(provider, id), ModelV2.Info.empty(provider, id)]
+    const parts = (value: object): object[] =>
+      Object.values(value).flatMap((v) => (v && typeof v === "object" ? [v, ...parts(v)] : []))
+    const seen = new Set(parts({ ...a, time: undefined }))
+    expect(parts({ ...b, time: undefined }).filter((v) => seen.has(v))).toEqual([])
+  })
+})
