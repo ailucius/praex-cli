@@ -251,7 +251,7 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       const { tabId } = await open(b, s, "/phone")
       expect(await read(b, s, tabId)).toContain(`heading "Large mouse"`)
       const desktop = await shot(s, tabId)
-      expect(desktop[0]).toBe(1280)
+      expect(desktop[0]).toBeGreaterThan(1200) // 1280, less the window's frame on Windows
       await b.call(s, "navigate", { tabId, action: "reload", view: "phone" })
       expect(await read(b, s, tabId)).toContain(`heading "Small touch"`)
       expect(await shot(s, tabId)).toEqual([390, 844])
