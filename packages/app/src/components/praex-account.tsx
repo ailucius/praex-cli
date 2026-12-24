@@ -1,12 +1,18 @@
-import { createMemo, createRoot, createSignal, onCleanup, onMount, Show, type Accessor, type Setter } from "solid-js"
+import { createEffect, createMemo, createRoot, createSignal, onCleanup, onMount, Show, type Accessor, type Setter } from "solid-js"
+import { createStore } from "solid-js/store"
+import { planModel } from "@opencode-ai/core/util/plan-model"
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useLanguage } from "@/context/language"
+import { useModels } from "@/context/models"
 import { usePlatform } from "@/context/platform"
 import { useServer } from "@/context/server"
 import { useServerSDK } from "@/context/server-sdk"
 import { useServerSync } from "@/context/server-sync"
+import { useProviders } from "@/hooks/use-providers"
+import { Persist, persisted } from "@/utils/persist"
 import { authTokenFromCredentials } from "@/utils/server"
+import { showToast } from "@/utils/toast"
 import { openPraexSignIn, PRAEX_PROVIDER_ID } from "./praex-sign-in-card"
 
 // 10-22: the Praex account in the desktop app: who is signed in, the plan and today's allowance. The local
@@ -77,6 +83,47 @@ export function usePraexAccountRefresh() {
   })
   onCleanup(unsub)
   return info
+}
+
+/**
+ * The first time Pro is seen, new sessions move from the free model to the Pro model, once, and the app says so. A
+ * session keeps the model it is using. Mount once in an always-visible place.
+ */
+export function usePraexProModel() {
+  const info = usePraexAccountInfo()
+  const models = useModels()
+  const providers = useProviders()
+  const serverSync = useServerSync()
+  const language = useLanguage()
+  const [saved, setSaved, , ready] = persisted(Persist.global("praex.plan-model"), createStore({ seen: "" }))
+  onMount(() => void info.refresh())
+
+  // What a new session starts with (local.tsx): the model used last, else the first provider's default.
+  const start = () => {
+    const recent = models.recent.list().find((item) => models.find(item))
+    if (recent) return recent
+    const first = providers.connected()[0]
+    const modelID = first && providers.default()[first.id]
+    return modelID ? { providerID: first.id, modelID } : undefined
+  }
+
+  createEffect(() => {
+    if (!ready() || !models.ready()) return
+    const config = serverSync().data.config
+    const next = planModel({
+      plan: info.account()?.plan,
+      seen: saved.seen,
+      current: start(),
+      pinned: Boolean(config.model || config.agent?.[config.default_agent ?? "build"]?.model),
+      home: true,
+      providers: [...providers.all().values()],
+    })
+    if (!next) return
+    setSaved("seen", next.seen)
+    if (!next.model) return
+    models.recent.push(next.model)
+    showToast({ description: language.t("praex.account.proModel", { model: next.name ?? "" }) })
+  })
 }
 
 export function usePraexFreeModelName() {

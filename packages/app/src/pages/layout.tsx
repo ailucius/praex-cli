@@ -92,6 +92,7 @@ import {
 } from "./layout/sidebar-workspace"
 import { ProjectDragOverlay, SortableProject, type ProjectSidebarContext } from "./layout/sidebar-project"
 import { SidebarContent } from "./layout/sidebar-shell"
+import { usePraexProModel } from "@/components/praex-account"
 import { SidebarHome } from "./layout/sidebar-home"
 import { DialogSearchChats } from "@/components/dialog-search-chats"
 import { isChatDirectory, useChatDirectory } from "@/utils/chat-workspace"
@@ -121,6 +122,7 @@ export default function Layout(props: ParentProps) {
 
   const params = useParams()
   const serverSync = useServerSync()
+  usePraexProModel()
   const layout = useLayout()
   const layoutReady = createMemo(() => layout.ready())
   const platform = usePlatform()
