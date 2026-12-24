@@ -37,8 +37,10 @@ setDefaultTimeout(40_000)
 
 const folders: string[] = []
 let ask = false
+let talks = [session]
 afterEach(async () => {
   ask = false
+  talks = [session]
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true })
 })
 
@@ -79,6 +81,7 @@ async function app(args: Args, use: (screen: Screen) => Promise<void>, first?: (
         forced: false,
         items: ask ? [{ kind: "hook", text: "Run a hook", source: "praex.json" }] : [],
       })
+    if (url.pathname === "/session") return json(talks)
     if (url.pathname === "/session/ses_new") return json(session)
     if (url.pathname.startsWith("/session/ses_new/")) return json([])
     return undefined as unknown as Response
@@ -263,6 +266,39 @@ test("the model and agent from the command line are used, also for a message sen
     expect(body.agent).toBe("plan")
     expect(body.model.id).toBe("other-id")
   }))
+
+test("what is typed early with --continue or --session goes to that session", async () => {
+  for (const args of [{ continue: true }, { sessionID: "ses_new" }])
+    await app(
+      args,
+      async (screen) => {
+        await Bun.sleep(300)
+        screen.answer()
+        expect(await screen.until(() => screen.sent.some((x) => x.includes("go on")))).toBe(true)
+        await Bun.sleep(100)
+        expect(prompts(screen.sent)).toBe(0)
+        expect(screen.sent.filter((x) => x.startsWith("POST /session/ses_new/")).length).toBe(1)
+      },
+      (keys) => {
+        for (const key of ["g", "o", " ", "o", "n"]) keys.pressKey(key)
+        keys.pressEnter()
+      },
+    )
+})
+
+test("with --continue and nothing to continue, what was typed is in the start screen's prompt", async () => {
+  talks = []
+  await app(
+    { continue: true },
+    async (screen) => {
+      screen.answer()
+      expect(await screen.until((x) => x.includes("P R A E X") && x.includes("go"))).toBe(true)
+    },
+    (keys) => {
+      for (const key of ["g", "o"]) keys.pressKey(key)
+    },
+  )
+})
 
 // Last: the app takes a message from the command line once per process.
 test("a start that needs the data first still waits for it", () =>
