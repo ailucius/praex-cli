@@ -10,6 +10,7 @@ import { PAGE_METHODS, type Event, type Method, type Request } from "../protocol
 import { isFileUrl } from "./address"
 import { createChrome, PHONE, type PageEvent } from "./chrome"
 import { launch, makeProfileDir, sweepProfiles, type Launched } from "./launch"
+import { measure } from "./speed"
 
 /**
  * The test browser: a headless browser Praex starts itself on first use, driven by the Hands extension's own page
@@ -360,12 +361,20 @@ export class TestBrowser {
       if (phone !== undefined && method === "navigate" && session(sessionId).tabs.has(params.tabId as number))
         await this.standIn!.setPhone(params.tabId as number, phone)
       let result = await control.untilStopped(handler(req))
-      if (phone && method === "tabs.open") {
-        const { tabId } = result as { tabId: number }
-        await this.standIn!.setPhone(tabId, true)
-        this.notes.delete(tabId) // what the page said at the desktop size, before the load that counts
-        const again = await control.untilStopped(tabs.navigate({ ...req, method: "navigate", params: { tabId, action: "reload" } }))
-        result = { ...(result as object), ...(again as object) }
+      const speed = params.speed === true
+      if ((phone && method === "tabs.open") || speed) {
+        const tabId = method === "tabs.open" ? (result as { tabId: number }).tabId : (params.tabId as number)
+        const own = this.standIn!
+        if (phone && method === "tabs.open") await own.setPhone(tabId, true)
+        this.notes.delete(tabId) // what the page said before the load that counts
+        const load = async () => {
+          const again = await control.untilStopped(tabs.navigate({ ...req, method: "navigate", params: { tabId, action: "reload" } }))
+          result = { ...(result as object), ...(again as object) }
+        }
+        if (speed) {
+          const text = await control.untilStopped(measure((m, p) => own.pageSend(tabId, m, p), own.isPhone(tabId), load))
+          result = { ...(result as object), speed: text }
+        } else await load()
       }
       if (method === "read" && typeof params.tabId === "number") {
         const whole = params.from === undefined && params.query === undefined
@@ -553,7 +562,6 @@ export class TestBrowser {
     }
   }
 
-  /** A read's page text, then what the page logged and failed since the last read of the tab. Said once. */
   /** In the phone view, what the text of a page cannot show: whether it fits the screen. */
   private async withPhone(tabId: number, result: unknown) {
     const own = this.standIn
@@ -567,6 +575,7 @@ export class TestBrowser {
     return { ...r, text: `${r.text}\n\nPhone view (${PHONE.width}x${PHONE.height}):\n- ${cut(phoneNote(layout))}` }
   }
 
+  /** A read's page text, then what the page logged and failed since the last read of the tab. Said once. */
   private withNotes(tabId: number, result: unknown) {
     const n = this.notes.get(tabId)
     const r = result as { text?: unknown } | undefined

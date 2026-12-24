@@ -141,6 +141,24 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
                 const small = matchMedia("(max-width: 600px)").matches ? "Small" : "Large"
                 document.getElementById("h").textContent = small + (matchMedia("(pointer: coarse)").matches ? " touch" : " mouse")
               </script>`)
+          case "/heavy":
+            return html(`<title>Heavy</title><link rel="stylesheet" href="/heavy.css?v=secret">
+              <style>body, h1 { margin: 0 }</style>
+              <div id="top"></div><h1 id="big" style="font-size: 80px">Heavy page</h1><p>Text</p>
+              <script src="/heavy.js"></script>
+              <script>
+                addEventListener("load", () => setTimeout(() => {
+                  const bar = Object.assign(document.createElement("div"), { id: "late", style: "height: 500px", textContent: "Late" })
+                  document.getElementById("top").append(bar)
+                }, 100))
+              </script>`)
+          case "/heavy.css":
+            await sleep(400)
+            return new Response("h1 { color: teal }", { headers: { "content-type": "text/css", "cache-control": "max-age=3600" } })
+          case "/heavy.js":
+            return new Response(`{ const end = performance.now() + 300; while (performance.now() < end); }//${"x".repeat(600_000)}`, {
+              headers: { "content-type": "text/javascript", "cache-control": "max-age=3600" },
+            })
           case "/later":
             return html(`<title>Later</title><h1>Later</h1><script>setTimeout(() => alert("Hello"), 2000)</script>`)
         }
@@ -287,6 +305,48 @@ describe.skipIf(!chrome)("the test backend over a real browser", () => {
       ])
       await b.call(s, "navigate", { tabId, action: "reload", view: "desktop" })
       expect(await read(b, s, tabId)).not.toContain("Phone view")
+    }, 60_000)
+
+    test("the speed check names what is slow: waiting styles, big files, blocking scripts and moving content", async () => {
+      const s = sid()
+      await b.call(s, "origins.allow", { origin: base })
+      const { tabId, speed } = await b.call<{ tabId: number; speed: string }>(s, "tabs.open", { url: `${base}/heavy`, speed: true })
+      const lines = speed.split("\n")
+      expect(lines[0]).toBe("Speed (loaded without cache, on this computer):")
+      expect(speed).toMatch(/- Something shows after \d[\d,]* ms, the largest part \(h1#big\) after \d[\d,]* ms, loaded after \d[\d,]* ms\./)
+      expect(speed).toMatch(/- Nothing shows before these are in: heavy\.css \([45]\d\d ms\)\.\n/)
+      expect(speed).toMatch(/- Content moves while the page shows: 0\.\d+ \(good is under 0\.1\), mostly h1#big/)
+      expect(speed).toMatch(/- Scripts block the page for \d[\d,]* ms \(good is under 200 ms\)\./)
+      expect(speed).toMatch(/- 3 requests, 58\d KB\. Largest: heavy\.js 58\d KB/) // the cache is off, so the second load counts it in full
+      expect(speed).not.toContain("secret")
+      expect(await read(b, s, tabId)).toContain(`heading "Heavy page"`)
+      // On a slow connection the page shows long before the script at its end is in: that one holds nothing up.
+      const slow = await b.call<{ speed: string }>(s, "navigate", { tabId, action: "reload", view: "phone", speed: true })
+      expect(slow.speed).toMatch(/- Nothing shows before these are in: heavy\.css \(\d+ ms\)\.\n/)
+      expect(slow.speed).toMatch(/loaded after [3-9],\d{3} ms\./)
+    }, 60_000)
+
+    test("the speed check in the phone view is slowed down like a phone, only while it runs", async () => {
+      const s = sid()
+      const { tabId } = await open(b, s, "/phone")
+      const send = spyOn((b as unknown as { standIn: { pageSend: (...a: unknown[]) => Promise<unknown> } }).standIn, "pageSend")
+      try {
+        const { speed } = await b.call<{ speed: string }>(s, "navigate", { tabId, url: `${base}/phone-fits`, view: "phone", speed: true })
+        expect(speed.split("\n")[0]).toBe("Speed (loaded without cache, slowed down like a mid-range phone on a slow connection):")
+        expect(speed).not.toContain("Content moves")
+        expect(speed).not.toContain("Scripts block")
+        expect(speed).toMatch(/- 1 request, \d+ KB\./)
+        const last = (method: string) => send.mock.calls.filter((c) => c[1] === method).map((c) => c[2])
+        expect(last("Emulation.setCPUThrottlingRate")).toEqual([{ rate: 4 }, { rate: 1 }])
+        expect(last("Network.setCacheDisabled")).toEqual([{ cacheDisabled: true }, { cacheDisabled: false }])
+        expect(last("Network.emulateNetworkConditions")).toEqual([
+          { offline: false, latency: 150, downloadThroughput: 204_800, uploadThroughput: 96_000 },
+          { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+        ])
+      } finally {
+        send.mockRestore()
+      }
+      expect(section(await read(b, s, tabId), "Console errors:")).toEqual(["loaded"])
     }, 60_000)
 
     test("clicks land in the phone view, also on a page the phone shrinks", async () => {
