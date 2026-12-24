@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js"
 import * as prompts from "@clack/prompts"
+import { spinner as createSpinner } from "@/cli/spinner"
 import { UI } from "../ui"
 import { MCP } from "../../mcp"
 import { McpAuth } from "../../mcp/auth"
@@ -255,7 +256,7 @@ export const McpAuthCommand = effectCmd({
       prompts.log.warn(`${serverName} has expired credentials. Re-authenticating...`)
     }
 
-    const spinner = prompts.spinner()
+    const spinner = createSpinner()
     spinner.start("Starting OAuth flow...")
 
     // Subscribe to browser open failure events to show URL for manual opening
@@ -747,7 +748,7 @@ export const McpDebugCommand = effectCmd({
         }
       }
 
-      const spinner = prompts.spinner()
+      const spinner = createSpinner()
       spinner.start("Testing connection...")
 
       // Test basic HTTP connectivity first

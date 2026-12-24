@@ -1,6 +1,7 @@
 import type { Argv } from "yargs"
 import { UI } from "../ui"
 import * as prompts from "@clack/prompts"
+import { spinner as createSpinner } from "@/cli/spinner"
 import * as PraexUpdate from "@/installation/praex-update"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import semver from "semver"
@@ -32,7 +33,7 @@ export const UpgradeCommand = {
       return
     }
 
-    const spinner = prompts.spinner()
+    const spinner = createSpinner()
     spinner.start("Checking for updates")
     const manifest = await PraexUpdate.fetchManifest()
     if (!manifest) {
