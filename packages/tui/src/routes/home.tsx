@@ -12,14 +12,16 @@ import { useEditorContext } from "../context/editor"
 import { useTheme } from "../context/theme"
 import { useDirectory } from "../context/directory"
 import { HomeSessionDestinationProvider, useHomeSessionDestination } from "./home/session-destination"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { abbreviateHome } from "../runtime"
 import { useTuiPaths } from "../context/runtime"
 import { modelLabel, spacedCaps, statusLine, STATUS_GAP, versionLabel } from "../util/start-screen"
 import { modeLabel } from "../util/mode-cycle"
+import { earlyKeys } from "../util/early-keys"
 import { useCommandShortcut } from "../keymap"
 import { usePraex } from "../component/use-praex"
+import { useKV } from "../context/kv"
 import { TIDE_GLYPH } from "../component/spinner"
 
 let once = false
@@ -47,6 +49,8 @@ function HomeHeader() {
   const paths = useTuiPaths()
   const local = useLocal()
   const praex = usePraex()
+  const kv = useKV()
+  const args = useArgs()
   const { theme } = useTheme()
   const dimensions = useTerminalDimensions()
   const destination = useHomeSessionDestination()
@@ -61,6 +65,8 @@ function HomeHeader() {
     return branch ? `${out}:${branch}` : out
   })
   const model = createMemo(() => {
+    // the start: the name shown last time, until this time's is known
+    if (!sync.ready || !local.model.ready) return args.model || args.agent ? "" : kv.get("start_model", "")
     const current = local.model.current()
     const parsed = local.model.parsed()
     const hosted = current?.providerID === "praex-cloud"
@@ -72,6 +78,10 @@ function HomeHeader() {
       // The free model works without an account; the start screen's sign-in line already says so.
       signedOut: hosted && !praex.signedIn() && !/·\s*free$/i.test(parsed.model),
     })
+  })
+  createEffect(() => {
+    if (sync.ready && local.model.ready && local.model.current() && kv.get("start_model") !== model())
+      kv.set("start_model", model())
   })
   const approval = createMemo(() => local.permission.current())
   const mode = createMemo(() => local.mode.current())
@@ -107,7 +117,7 @@ function HomeHeader() {
         <span style={{ fg: theme.text }}>{line().model}</span>
         <Show when={line().directory}>
           <span style={{ fg: theme.textMuted }}>
-            {STATUS_GAP}
+            {line().model ? STATUS_GAP : ""}
             {line().directory}
           </span>
         </Show>
@@ -129,6 +139,7 @@ export function Home() {
   const args = useArgs()
   const local = useLocal()
   const editor = useEditorContext()
+  const renderer = useRenderer()
   let sent = false
 
   onMount(() => {
@@ -144,9 +155,15 @@ export function Home() {
       once = true
       return
     }
-    if (!args.prompt) return
-    r.set({ input: args.prompt, parts: [] })
-    once = true
+    if (args.prompt) {
+      r.set({ input: args.prompt, parts: [] })
+      once = true
+      return
+    }
+    const typed = earlyKeys(renderer).take()
+    if (!typed.text) return
+    r.set({ input: typed.text, parts: [] })
+    if (typed.enter) queueMicrotask(() => r.submit())
   }
 
   // Wait for sync and model store to be ready before auto-submitting --prompt

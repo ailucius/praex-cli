@@ -226,8 +226,23 @@ export function createDialogProviderOptions() {
 }
 
 export function DialogProvider() {
+  const sync = useSync()
+  const toast = useToast()
   const options = createDialogProviderOptions()
-  return <DialogSelect title="Use your own model key" options={options()} />
+  const [loaded, setLoaded] = createSignal(sync.data.provider_next.all.length > 0)
+  onMount(() => {
+    sync
+      .loadProviders()
+      .catch((error) => toast.show({ variant: "error", message: errorMessage(error) }))
+      .finally(() => setLoaded(true))
+  })
+  return (
+    <DialogSelect
+      title="Use your own model key"
+      options={loaded() ? options() : []}
+      emptyText={loaded() ? undefined : "Loading providers..."}
+    />
+  )
 }
 
 // 10-22: /login signs in to the Praex account directly: the Google sign-in that /connect offers under
@@ -425,6 +440,7 @@ function ApiMethod(props: ApiMethodProps) {
         })
         await sdk.client.instance.dispose()
         await sync.bootstrap()
+        if (props.custom) await sync.loadProviders()
         if (props.custom && !sync.data.provider_next.all.some((provider) => provider.id === props.providerID)) {
           toast.show({
             variant: "info",

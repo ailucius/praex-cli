@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from "solid-js"
+import { createEffect, createMemo, createSignal } from "solid-js"
 import { useLocal } from "../context/local"
 import { map, pipe, flatMap, entries, filter, sortBy, take } from "remeda"
 import { DialogSelect } from "../ui/dialog-select"
@@ -18,6 +18,12 @@ export function DialogModel(props: { providerID?: string }) {
 
   const connected = useConnected()
   const providers = createDialogProviderOptions()
+
+  // Without a provider of one's own the list ends with the popular ones.
+  createEffect(() => {
+    if (sync.ready && !connected() && sync.data.provider_next.all.length === 0)
+      void sync.loadProviders().catch(() => {})
+  })
 
   const showExtra = createMemo(() => connected() && !props.providerID)
 
@@ -177,6 +183,7 @@ export function DialogModel(props: { providerID?: string }) {
   return (
     <DialogSelect<ReturnType<typeof options>[number]["value"]>
       options={options()}
+      emptyText={sync.ready ? undefined : "Loading models..."}
       actions={[
         {
           command: "model.dialog.provider",

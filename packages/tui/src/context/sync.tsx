@@ -475,6 +475,9 @@ export const {
 
     const exit = useExit()
     const args = useArgs()
+    // The start shows the screen at once and fills in the data when it comes. A session or a message from the
+    // command line needs the data first.
+    const early = startup.skipInitialLoading || !(args.continue || args.sessionID || args.fork || args.prompt)
 
     async function bootstrap(input: { fatal?: boolean } = {}) {
       const fatal = input.fatal ?? true
@@ -484,7 +487,6 @@ export const {
 
       // blocking - include session.list when continuing a session
       const providersPromise = sdk.client.config.providers({ workspace }, { throwOnError: true })
-      const providerListPromise = sdk.client.provider.list({ workspace }, { throwOnError: true })
       const consoleStatePromise = sdk.client.experimental.console
         .get({ workspace }, { throwOnError: true })
         .then((x) => x.data)
@@ -493,7 +495,6 @@ export const {
       const configPromise = sdk.client.config.get({ workspace }, { throwOnError: true })
       await Promise.all([
         providersPromise,
-        providerListPromise,
         agentsPromise,
         configPromise,
         projectPromise,
@@ -501,7 +502,6 @@ export const {
       ])
         .then(async () => {
           const providersResponse = providersPromise.then((x) => x.data!)
-          const providerListResponse = providerListPromise.then((x) => x.data!)
           const consoleStateResponse = consoleStatePromise
           const agentsResponse = agentsPromise.then((x) => x.data ?? [])
           const configResponse = configPromise.then((x) => x.data!)
@@ -509,23 +509,20 @@ export const {
 
           return Promise.all([
             providersResponse,
-            providerListResponse,
             consoleStateResponse,
             agentsResponse,
             configResponse,
             ...(sessionListResponse ? [sessionListResponse] : []),
           ]).then((responses) => {
             const providers = responses[0]
-            const providerList = responses[1]
-            const consoleState = responses[2]
-            const agents = responses[3]
-            const config = responses[4]
-            const sessions = responses[5]
+            const consoleState = responses[1]
+            const agents = responses[2]
+            const config = responses[3]
+            const sessions = responses[4]
 
             batch(() => {
               setStore("provider", reconcile(providers.providers))
               setStore("provider_default", reconcile(providers.default))
-              setStore("provider_next", reconcile(providerList))
               setStore("console_state", reconcile(consoleState))
               setStore("agent", reconcile(agents))
               setStore("config", reconcile(config))
@@ -581,8 +578,15 @@ export const {
         return store.status
       },
       get ready() {
-        if (startup.skipInitialLoading) return true
         return store.status !== "loading"
+      },
+      get shown() {
+        return early || store.status !== "loading"
+      },
+      // Every provider there is with all its models: megabytes, and only the provider menu reads it.
+      async loadProviders() {
+        const list = await sdk.client.provider.list({ workspace: project.workspace.current() }, { throwOnError: true })
+        setStore("provider_next", reconcile(list.data!))
       },
       get path() {
         return project.instance.path()
