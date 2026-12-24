@@ -25,10 +25,14 @@ const GROUP_ID = 1
 const NO_GROUP = -1
 const WIDTH = 1280
 const HEIGHT = 800
+/** A phone's screen in CSS pixels. One image pixel per CSS pixel, so a place in a screenshot is a place to click. */
+export const PHONE = { width: 390, height: 844 }
 /** How long tabs.create waits for its new target to be attached, and tabs.remove for the tab to be gone. */
 const TARGET_WAIT_MS = 10_000
 /** How long tabs.update and its kin wait for the navigation they asked for to start before they answer anyway. */
 const START_WAIT_MS = 2_000
+
+const METRICS = new Set(["Emulation.setDeviceMetricsOverride", "Emulation.clearDeviceMetricsOverride"])
 
 type Status = "loading" | "complete"
 type TargetInfo = { targetId: string; type: string; subtype?: string; title: string; url: string; attached: boolean; openerId?: string }
@@ -41,6 +45,8 @@ type Tab = {
   /** The session chrome.debugger.attach opened, while attached. */
   dbg?: string
   attaching?: boolean
+  /** The tab shows its pages as a phone does. */
+  phone?: boolean
   url: string
   title: string
   status: Status
@@ -137,6 +143,9 @@ export function createChrome(
   tabIds(): number[]
   /** True while chrome.debugger is attached to the tab. */
   isAttached(tabId: number): boolean
+  isPhone(tabId: number): boolean
+  /** Shows the tab's pages at a phone's size with touch, or as before. It stays over navigations and screenshots. */
+  setPhone(tabId: number, on: boolean): Promise<void>
   /** A command on the stand-in's own session for the tab (not the debugger's): it works with or without an attachment. */
   pageSend<T = any>(tabId: number, method: string, params?: object): Promise<T>
   dispose(): void
@@ -166,6 +175,8 @@ export function createChrome(
   }
 
   const send = <T = any>(t: Tab, method: string, params: object = {}) => cdp.send<T>(method, params, t.session)
+
+  const phoneMetrics = (t: Tab) => send(t, "Emulation.setDeviceMetricsOverride", { ...PHONE, deviceScaleFactor: 1, mobile: true })
 
   const ready = (async () => {
     const { targetInfos } = await cdp.send<{ targetInfos: TargetInfo[] }>("Target.getTargets")
@@ -599,6 +610,8 @@ export function createChrome(
       async sendCommand(target: chrome.debugger.DebuggerSession, method: string, params?: object) {
         const t = await debuggee(target)
         if (t.dbg === undefined) throw notAttached(t.id)
+        // A screenshot sets the page's size and clears it afterwards. In the phone view both mean: the phone's size.
+        if (t.phone && METRICS.has(method)) return phoneMetrics(t)
         return cdp.send(method, params ?? {}, t.dbg)
       },
       async getTargets(): Promise<chrome.debugger.TargetInfo[]> {
@@ -634,6 +647,14 @@ export function createChrome(
     isTab: (id) => tabs.has(id),
     tabIds: () => [...tabs.keys()],
     isAttached: (tabId) => tabs.get(tabId)?.dbg !== undefined,
+    isPhone: (tabId) => tabs.get(tabId)?.phone === true,
+    async setPhone(tabId, on) {
+      const t = await tab(tabId)
+      if ((t.phone ?? false) === on) return
+      t.phone = on
+      await (on ? phoneMetrics(t) : send(t, "Emulation.clearDeviceMetricsOverride"))
+      await send(t, "Emulation.setTouchEmulationEnabled", { enabled: on, maxTouchPoints: on ? 5 : 1 })
+    },
     async pageSend(tabId, method, params) {
       return send(await tab(tabId), method, params ?? {})
     },

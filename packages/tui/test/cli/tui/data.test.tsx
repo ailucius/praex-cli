@@ -146,7 +146,12 @@ test("refreshes integrations after integration updates", async () => {
 
   try {
     await mounted
-    await wait(() => data.location.integration.list() !== undefined)
+    await data.location.refresh()
+    await Promise.all([
+      data.location.integration.refresh(),
+      data.location.model.refresh(),
+      data.location.provider.refresh(),
+    ])
     expect(data.location.integration.list()).toEqual([])
     const before = { ...requests }
 
@@ -159,7 +164,7 @@ test("refreshes integrations after integration updates", async () => {
   }
 })
 
-test("refreshes effective catalog data after catalog updates", async () => {
+test("refreshes effective catalog data after catalog updates, once something has asked for it", async () => {
   const events = createEventSource()
   const requests = { model: 0, provider: 0 }
   const calls = createFetch((url) => {
@@ -173,12 +178,24 @@ test("refreshes effective catalog data after catalog updates", async () => {
     }
   })
 
+  let data!: ReturnType<typeof useData>
+  let ready!: () => void
+  const mounted = new Promise<void>((resolve) => {
+    ready = resolve
+  })
+
+  function Probe() {
+    data = useData()
+    onMount(ready)
+    return <box />
+  }
+
   const app = await testRender(() => (
     <TestTuiContexts>
       <SDKProvider url="http://test" directory={directory} events={events.source} fetch={calls.fetch}>
         <ProjectProvider>
           <DataProvider>
-            <box />
+            <Probe />
           </DataProvider>
         </ProjectProvider>
       </SDKProvider>
@@ -186,7 +203,18 @@ test("refreshes effective catalog data after catalog updates", async () => {
   ))
 
   try {
-    await wait(() => requests.model > 0 && requests.provider > 0)
+    await mounted
+    await data.location.refresh()
+    await wait(() => data.location.reference.list() !== undefined)
+    // Nobody has asked for these lists: megabytes each, and a start sends dozens of these events.
+    for (let i = 0; i < 40; i++) {
+      emitEvent(events, { id: `evt_catalog_${i}`, type: "catalog.updated", properties: {} })
+      emitEvent(events, { id: `evt_integration_${i}`, type: "integration.updated", properties: {} })
+    }
+    await Bun.sleep(50)
+    expect(requests).toEqual({ model: 0, provider: 0 })
+
+    await Promise.all([data.location.model.refresh(), data.location.provider.refresh()])
     const before = { ...requests }
     emitEvent(events, { id: "evt_catalog", type: "catalog.updated", properties: {} })
     await wait(() => requests.model > before.model && requests.provider > before.provider)

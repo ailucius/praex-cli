@@ -80,8 +80,10 @@ export class Info extends Schema.Class<Info>("ModelV2.Info")({
     output: Schema.Int,
   }),
 }) {
+  // Built without the constructor, which checks every value against the schema: the catalog makes one of these for each
+  // of its more than 10,000 models, several times per run, and nothing here comes from outside.
   static empty(providerID: ProviderV2.ID, modelID: ID): Info {
-    return new Info({
+    const fields: ConstructorParameters<typeof Info>[0] = {
       id: modelID,
       providerID,
       name: modelID,
@@ -112,7 +114,8 @@ export class Info extends Schema.Class<Info>("ModelV2.Info")({
         context: 0,
         output: 0,
       },
-    })
+    }
+    return Object.assign(Object.create(Info.prototype), fields)
   }
 }
 

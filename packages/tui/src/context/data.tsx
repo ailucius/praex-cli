@@ -121,13 +121,16 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       },
     }
 
+    // The model and provider lists are megabytes and a start sends dozens of these events, so only a list that
+    // something has asked for is kept up to date.
+    function refreshLoaded(names: ("integration" | "model" | "provider")[], ref: LocationRef) {
+      for (const name of names) if (result.location[name].list(ref)) void result.location[name].refresh(ref)
+    }
+
     event.subscribe((event, metadata) => {
       switch (event.type) {
         case "catalog.updated":
-          void Promise.all([
-            result.location.model.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
-            result.location.provider.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
-          ])
+          refreshLoaded(["model", "provider"], { directory: metadata.directory, workspaceID: metadata.workspace })
           break
         case "session.next.agent.switched":
           message.update(event.properties.sessionID, (draft) => {
@@ -430,11 +433,10 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
           void result.location.reference.refresh()
           break
         case "integration.updated":
-          void Promise.all([
-            result.location.integration.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
-            result.location.model.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
-            result.location.provider.refresh({ directory: metadata.directory, workspaceID: metadata.workspace }),
-          ])
+          refreshLoaded(["integration", "model", "provider"], {
+            directory: metadata.directory,
+            workspaceID: metadata.workspace,
+          })
           break
       }
     })
@@ -578,9 +580,6 @@ export const { use: useData, provider: DataProvider } = createSimpleContext({
       void Promise.allSettled([
         result.location.refresh(),
         result.location.agent.refresh(),
-        result.location.integration.refresh(),
-        result.location.model.refresh(),
-        result.location.provider.refresh(),
         result.location.reference.refresh(),
         result.location.command.refresh(),
         result.location.skill.refresh(),

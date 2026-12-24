@@ -8,8 +8,9 @@ import * as tabs from "../../../../hands-extension/src/tabs"
 import { HandsError, message as errorText, type HandsErrorCode } from "../errors"
 import { PAGE_METHODS, type Event, type Method, type Request } from "../protocol"
 import { isFileUrl } from "./address"
-import { createChrome, type PageEvent } from "./chrome"
+import { createChrome, PHONE, type PageEvent } from "./chrome"
 import { launch, makeProfileDir, sweepProfiles, type Launched } from "./launch"
+import { measure } from "./speed"
 
 /**
  * The test browser: a headless browser Praex starts itself on first use, driven by the Hands extension's own page
@@ -235,6 +236,35 @@ const HEADINGS = [
   ["dialogs", "Dialogs:"],
 ] as const
 
+/**
+ * Run in a page in the phone view: the width it is laid out at, the width of its content, and up to three elements that
+ * stick out of it, the outermost ones. One inside something that clips or scrolls on its own does not widen the page.
+ */
+const PHONE_LAYOUT = `(() => {
+  const root = document.documentElement, body = document.body, screen = root.clientWidth
+  const own = (el) => getComputedStyle(el).overflowX !== "visible"
+  if (!body || own(root) || own(body)) return { screen, content: screen, wide: [] }
+  const out = (el) => el.getBoundingClientRect().right + scrollX > screen + 1
+  const wide = []
+  const visit = (el) => {
+    for (const child of el.children)
+      if (out(child)) wide.push(child)
+      else if (!own(child)) visit(child)
+  }
+  if (root.scrollWidth > screen + 1) visit(body)
+  const name = (el) => (el.localName + (el.id && "#" + el.id) + [...el.classList].slice(0, 3).map((c) => "." + c).join("")).slice(0, 60)
+  return { screen, content: root.scrollWidth, wide: wide.slice(0, 3).map((el) => name(el) + " (" + Math.round(el.getBoundingClientRect().width) + " px)") }
+})()`
+
+type PhoneLayout = { screen: number; content: number; wide: string[] }
+
+function phoneNote({ screen, content, wide }: PhoneLayout): string {
+  if (screen > PHONE.width)
+    return `Phones lay this page out ${screen} px wide and shrink it: it needs <meta name="viewport" content="width=device-width">.`
+  if (content <= screen + 1) return "The page fits the width."
+  return `The page is ${content} px wide, so it scrolls sideways.${wide.length ? ` Too wide: ${wide.join(", ")}.` : ""}`
+}
+
 // ---------------------------------------------------------------- the backend
 
 export class TestBrowser {
@@ -326,8 +356,30 @@ export class TestBrowser {
     try {
       if (state.stopped && !control.allowedWhileStopped(method)) throw control.stoppedError()
       if (method !== "session.release") session(sessionId).touched = Date.now()
-      const result = await control.untilStopped(handler(req))
-      if (method === "read" && typeof params.tabId === "number") return this.withNotes(params.tabId, result) as T
+      const phone = params.view === undefined ? undefined : params.view === "phone"
+      // Before the page loads, so it loads once, at the new size. A tab of another session is refused by the handler.
+      if (phone !== undefined && method === "navigate" && session(sessionId).tabs.has(params.tabId as number))
+        await this.standIn!.setPhone(params.tabId as number, phone)
+      let result = await control.untilStopped(handler(req))
+      const speed = params.speed === true
+      if ((phone && method === "tabs.open") || speed) {
+        const tabId = method === "tabs.open" ? (result as { tabId: number }).tabId : (params.tabId as number)
+        const own = this.standIn!
+        if (phone && method === "tabs.open") await own.setPhone(tabId, true)
+        this.notes.delete(tabId) // what the page said before the load that counts
+        const load = async () => {
+          const again = await control.untilStopped(tabs.navigate({ ...req, method: "navigate", params: { tabId, action: "reload" } }))
+          result = { ...(result as object), ...(again as object) }
+        }
+        if (speed) {
+          const text = await control.untilStopped(measure((m, p) => own.pageSend(tabId, m, p), own.isPhone(tabId), load))
+          result = { ...(result as object), speed: text }
+        } else await load()
+      }
+      if (method === "read" && typeof params.tabId === "number") {
+        const whole = params.from === undefined && params.query === undefined
+        return this.withNotes(params.tabId, whole ? await this.withPhone(params.tabId, result) : result) as T
+      }
       return (result ?? null) as T
     } catch (error) {
       throw asHandsError(error)
@@ -508,6 +560,19 @@ export class TestBrowser {
         return
       }
     }
+  }
+
+  /** In the phone view, what the text of a page cannot show: whether it fits the screen. */
+  private async withPhone(tabId: number, result: unknown) {
+    const own = this.standIn
+    const r = result as { text?: unknown } | undefined
+    if (!own?.isPhone(tabId) || typeof r?.text !== "string") return result
+    const seen = await own
+      .pageSend<{ result?: { value?: PhoneLayout } }>(tabId, "Runtime.evaluate", { expression: PHONE_LAYOUT, returnByValue: true })
+      .catch(() => undefined)
+    const layout = seen?.result?.value
+    if (!layout) return result
+    return { ...r, text: `${r.text}\n\nPhone view (${PHONE.width}x${PHONE.height}):\n- ${cut(phoneNote(layout))}` }
   }
 
   /** A read's page text, then what the page logged and failed since the last read of the tab. Said once. */

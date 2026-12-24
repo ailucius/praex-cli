@@ -41,6 +41,7 @@ import { SyncProvider, useSync } from "./context/sync"
 import { DataProvider } from "./context/data"
 import { PraexAccountProvider, usePraexAccount } from "./context/praex-account"
 import { planModel } from "@opencode-ai/core/util/plan-model"
+import { earlyKeys } from "./util/early-keys"
 import { LocalProvider, useLocal } from "./context/local"
 import { DialogModel } from "./component/dialog-model"
 import { useConnected } from "./component/use-connected"
@@ -232,6 +233,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
           }),
       )
       win32DisableProcessedInput()
+      earlyKeys(renderer)
       const keymap = createDefaultOpenTuiKeymap(renderer)
       yield* Effect.acquireRelease(
         Effect.sync(() => registerOpencodeKeymap(keymap, renderer, input.config)),
@@ -500,9 +502,8 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
   })
 
   const [terminalTitleEnabled, setTerminalTitleEnabled] = createSignal(kv.get("terminal_title_enabled", true))
-  const [pasteSummaryEnabled, setPasteSummaryEnabled] = createSignal(
-    kv.get("paste_summary_enabled", !sync.data.config.experimental?.disable_paste_summary),
-  )
+  const pasteSummaryEnabled = () =>
+    kv.get("paste_summary_enabled", !sync.data.config.experimental?.disable_paste_summary)
 
   // Update terminal window title based on current route and session
   createEffect(() => {
@@ -571,7 +572,11 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
       })
       .catch(() => {})
   })
-  onMount(() => {
+  let applied = false
+  createEffect(() => {
+    // the model and agent lists come after the first screen
+    if (applied || !sync.ready) return
+    applied = true
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
       if (args.model) {
@@ -654,7 +659,13 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
   createEffect(() => {
     if (trustChecked || sync.status !== "complete" || sync.data.provider.length === 0) return
     trustChecked = true
-    void workspaceTrust.check()
+    // not while someone types: the question would take their keys, and an Enter would answer it
+    const ask = () => {
+      if (renderer.isDestroyed) return
+      if (earlyKeys(renderer).idle() < 1000) return void setTimeout(ask, 200).unref()
+      void workspaceTrust.check()
+    }
+    ask()
   })
   const currentWorktreeWorkspace = createMemo(() => {
     const workspaceID = project.workspace.current()
@@ -1163,11 +1174,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
         title: pasteSummaryEnabled() ? "Disable paste summary" : "Enable paste summary",
         category: "System",
         run: () => {
-          setPasteSummaryEnabled((prev) => {
-            const next = !prev
-            kv.set("paste_summary_enabled", next)
-            return next
-          })
+          kv.set("paste_summary_enabled", !pasteSummaryEnabled())
           dialog.clear()
         },
       },
