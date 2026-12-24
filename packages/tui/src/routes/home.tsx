@@ -18,7 +18,7 @@ import { abbreviateHome } from "../runtime"
 import { useTuiPaths } from "../context/runtime"
 import { modelLabel, spacedCaps, statusLine, STATUS_GAP, versionLabel } from "../util/start-screen"
 import { modeLabel } from "../util/mode-cycle"
-import { earlyKeys } from "../util/early-keys"
+import { fillEarlyKeys } from "../util/early-keys"
 import { useCommandShortcut } from "../keymap"
 import { usePraex } from "../component/use-praex"
 import { useKV } from "../context/kv"
@@ -160,11 +160,15 @@ export function Home() {
       once = true
       return
     }
-    const typed = earlyKeys(renderer).take()
-    if (!typed.text) return
-    r.set({ input: typed.text, parts: [] })
-    if (typed.enter) queueMicrotask(() => r.submit())
   }
+
+  // On the way to a session, what was typed early is meant for that one, unless there is nothing to continue.
+  createEffect(() => {
+    const r = ref()
+    if (!r || args.prompt || route.prompt || args.sessionID) return
+    if (args.continue && (!sync.ready || sync.data.session.some((x) => x.parentID === undefined))) return
+    fillEarlyKeys(renderer, r)
+  })
 
   // Wait for sync and model store to be ready before auto-submitting --prompt
   createEffect(() => {

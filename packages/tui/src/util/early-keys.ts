@@ -11,6 +11,17 @@ export function earlyKeys(renderer: CliRenderer) {
   return keys
 }
 
+/** Puts what was typed early into the prompt, and sends it when Enter came last. */
+export function fillEarlyKeys(
+  renderer: CliRenderer,
+  prompt: { set(prompt: { input: string; parts: [] }): void; submit(): void },
+) {
+  const typed = earlyKeys(renderer).take()
+  if (!typed.text) return
+  prompt.set({ input: typed.text, parts: [] })
+  if (typed.enter) queueMicrotask(() => prompt.submit())
+}
+
 function listen(renderer: CliRenderer) {
   let text = ""
   let enter = false

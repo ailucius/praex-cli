@@ -88,6 +88,7 @@ import { Toast, useToast } from "../../ui/toast"
 import { useKV } from "../../context/kv.tsx"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
+import { fillEarlyKeys } from "../../util/early-keys"
 import { useEpilogue } from "../../context/epilogue"
 import { normalizePath } from "../../util/path"
 import { PermissionPrompt } from "./permission"
@@ -470,7 +471,8 @@ export function Session() {
     prompt = r
     setBoundPrompt(r)
     promptRef.set(r)
-    if (seeded || !route.prompt || !r) return
+    if (seeded || !r) return
+    if (!route.prompt) return fillEarlyKeys(renderer, r)
     seeded = true
     r.set(route.prompt)
   }
