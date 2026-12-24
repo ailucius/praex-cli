@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
 """Release check: the server keeps answering through a new user's first minute.
 
-On a fresh profile the first folder a server opens starts background setup (the config folder installs the
-plugin package). In CLI 0.1.67 that setup ran npm's vulnerability audit on the server's own thread and the server
+With a tool or plugin of the user's own, the first folder a server opens on a fresh profile starts background setup
+(the config folder installs the plugin package). In CLI 0.1.67 that setup ran npm's vulnerability audit on the server's own thread and the server
 answered nothing for about 72 seconds (measured 6 Dec 2026; fixed in 0.1.68). Nothing in the release path ran a
-fresh profile, so it shipped. This check runs `praex serve` with an empty home and empty XDG folders, opens one
-folder, then asks /global/health every 250 ms. It fails on any answer slower than --stall-ms (default 2000), on a
+fresh profile, so it shipped. This check runs `praex serve` with an empty home and one small tool in the config
+folder, opens one folder, then asks /global/health every 250 ms until a few seconds after the install landed. It fails on any answer slower than --stall-ms (default 2000), on a
 first folder request slower than 10 s, or on a server that does not stop within 15 s of SIGTERM.
 
 It is a functional check of the server (responsiveness, startup, shutdown), not a content evaluation. It needs the
-npm registry for the plugin install; when the install does not land in the window the check still judges the
-stalls and says so.
+npm registry for the plugin install. When the install does not land in the window and the registry answers, the check
+fails, because it then no longer tests what it is for; without the registry it judges the stalls and says so.
 
 usage: fresh-start-check.py --bin PATH [--secs 60] [--stall-ms 2000] [--keep]
 exit 0 = PASS, 1 = FAIL, 2 = could not run
 """
 import argparse, json, os, shutil, signal, socket, subprocess, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
+
+
+REGISTRY = "https://registry.npmjs.org"
+AFTER_SECS = 20  # how long to go on asking after the install landed: 0.1.67 went silent about 9 s after it
+TOOL = '''export default { description: "Says hello", args: {}, async execute() { return "hello" } }\n'''
 
 
 class NotUp(Exception):
@@ -60,6 +65,10 @@ def main():
         os.makedirs(os.path.join(work, d), exist_ok=True)
     # first-run marker: skip the welcome flow, which a headless server never shows anyway
     open(os.path.join(work, "state/praex/first-run"), "w").close()
+    # Without a tool or plugin of the user's own nothing is installed, and there would be nothing to test.
+    os.makedirs(os.path.join(work, "config/praex/tools"))
+    with open(os.path.join(work, "config/praex/tools/hello.ts"), "w") as f:
+        f.write(TOOL)
     subprocess.run(["git", "init", "-q", os.path.join(work, "proj")], check=False)
     env = {
         "HOME": f"{work}/home", "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8",
@@ -106,10 +115,15 @@ def main():
                 break
             if landed is None and os.path.exists(plugin):
                 landed = at
+            if landed is not None and time.monotonic() - t0 > landed + AFTER_SECS:
+                break
             time.sleep(0.25)
-        if landed is None:
-            notes.append(f"plugin install did not land in {a.secs} s (registry reachable?): stalls judged without it")
-        else:
+        if landed is None and not problems:
+            if get(REGISTRY, "/@opencode-ai%2fplugin/latest", 10)[0] == 200:
+                problems.append(f"plugin install did not land in {a.secs} s although the npm registry answers")
+            else:
+                notes.append("npm registry not reachable: stalls judged without the plugin install")
+        elif landed is not None:
             notes.append(f"plugin installed at {landed} s")
     except NotUp:
         pass
