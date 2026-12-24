@@ -1208,6 +1208,15 @@ export function Prompt(props: PromptProps) {
     return pulled.length
   }
 
+  // Enter pressed before the models were known: the message goes out once they are, if it is still the same one.
+  let early: string | undefined
+  createEffect(() => {
+    if (!sync.ready || !local.model.ready || early === undefined) return
+    const same = input && !input.isDestroyed && input.plainText === early
+    early = undefined
+    if (same) void submit()
+  })
+
   let submitting = false
   async function submit() {
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
@@ -1255,6 +1264,11 @@ export function Prompt(props: PromptProps) {
     }
     if (auto()?.visible) return false
     if (!store.prompt.input) return false
+    if (!sync.ready || !local.model.ready) {
+      early = store.prompt.input
+      toast.show({ variant: "info", message: "Praex is starting, your message goes out in a moment", duration: 1500 })
+      return false
+    }
     const agent = local.agent.current()
     if (!agent) return false
     const trimmed = store.prompt.input.trim()

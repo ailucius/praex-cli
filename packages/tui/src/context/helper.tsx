@@ -11,8 +11,9 @@ export function createSimpleContext<T, Props extends Record<string, any>>(input:
     provider: (props: ParentProps<Props>) => {
       const init = input.init(props)
       return (
+        // `shown` is for a context that can be on the screen before its data is `ready`
         // @ts-expect-error
-        <Show when={init.ready === undefined || init.ready === true}>
+        <Show when={init.shown ?? (init.ready === undefined || init.ready === true)}>
           <ctx.Provider value={init}>{props.children}</ctx.Provider>
         </Show>
       )

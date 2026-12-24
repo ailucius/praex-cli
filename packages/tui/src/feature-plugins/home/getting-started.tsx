@@ -68,7 +68,8 @@ const tui: TuiPlugin = async (api) => {
           return !api.kv.get("getting_started_done", false)
         })
         const connected = createMemo(() => signedIn(api))
-        const show = createMemo(() => first() || !connected())
+        // not before the data is there: until then everyone looks signed out and new
+        const show = createMemo(() => api.state.ready && (first() || !connected()))
         return (
           <Show when={show()}>
             <View api={api} first={first()} signedIn={connected()} />
