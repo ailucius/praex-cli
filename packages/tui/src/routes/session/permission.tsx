@@ -1,8 +1,8 @@
 import { createStore } from "solid-js/store"
 import { dirname } from "node:path"
-import { createEffect, createMemo, For, Match, on, Show, Switch } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from "solid-js"
 import { Portal, useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
-import type { TextareaRenderable } from "@opentui/core"
+import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTheme, selectedForeground } from "../../context/theme"
 import type { PermissionRequest } from "@opencode-ai/sdk/v2"
 import { useSDK } from "../../context/sdk"
@@ -81,7 +81,6 @@ function EditBody(props: { request: PermissionRequest }) {
   })
 
   const ft = createMemo(() => filetype(filepath()))
-  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
 
   return (
     <box flexDirection="column" gap={1}>
@@ -95,36 +94,25 @@ function EditBody(props: { request: PermissionRequest }) {
         )}
       </Show>
       <Show when={diff()}>
-        <scrollbox
-          height="100%"
-          scrollAcceleration={scrollAcceleration()}
-          verticalScrollbarOptions={{
-            trackOptions: {
-              backgroundColor: theme.background,
-              foregroundColor: theme.borderActive,
-            },
-          }}
-        >
-          <diff
-            diff={diff()}
-            view={view()}
-            filetype={ft()}
-            syntaxStyle={syntax()}
-            showLineNumbers={true}
-            width="100%"
-            wrapMode="word"
-            fg={theme.text}
-            addedBg={theme.diffAddedBg}
-            removedBg={theme.diffRemovedBg}
-            contextBg={theme.diffContextBg}
-            addedSignColor={theme.diffHighlightAdded}
-            removedSignColor={theme.diffHighlightRemoved}
-            lineNumberFg={theme.diffLineNumber}
-            lineNumberBg={theme.diffContextBg}
-            addedLineNumberBg={theme.diffAddedLineNumberBg}
-            removedLineNumberBg={theme.diffRemovedLineNumberBg}
-          />
-        </scrollbox>
+        <diff
+          diff={diff()}
+          view={view()}
+          filetype={ft()}
+          syntaxStyle={syntax()}
+          showLineNumbers={true}
+          width="100%"
+          wrapMode="word"
+          fg={theme.text}
+          addedBg={theme.diffAddedBg}
+          removedBg={theme.diffRemovedBg}
+          contextBg={theme.diffContextBg}
+          addedSignColor={theme.diffHighlightAdded}
+          removedSignColor={theme.diffHighlightRemoved}
+          lineNumberFg={theme.diffLineNumber}
+          lineNumberBg={theme.diffContextBg}
+          addedLineNumberBg={theme.diffAddedLineNumberBg}
+          removedLineNumberBg={theme.diffRemovedLineNumberBg}
+        />
       </Show>
       <Show when={!diff()}>
         <box paddingLeft={1}>
@@ -678,6 +666,7 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
   const { theme } = useTheme()
   const tuiConfig = useTuiConfig()
   const dimensions = useTerminalDimensions()
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(tuiConfig))
   const keys = createMemo(() =>
     (Object.keys(props.options) as (keyof T)[]).filter((k) => props.options[k] !== undefined),
   )
@@ -695,6 +684,30 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
     ),
   )
   const fullscreenHint = useCommandShortcut("permission.prompt.fullscreen")
+
+  // What is asked is shown whole when the window has the room, and scrolls when it has not.
+  let scroll: ScrollBoxRenderable | undefined
+  const [size, setSize] = createSignal({ content: 0, view: 0, top: 0 })
+  const overflows = createMemo(() => size().content > size().view)
+  const below = createMemo(() => Math.max(0, size().content - size().view - size().top))
+  const bindScroll = (area: ScrollBoxRenderable) => {
+    scroll = area
+    const measure = () => {
+      if (scroll !== area || area.isDestroyed) return
+      setSize({ content: area.content.height, view: area.viewport.height, top: area.scrollTop })
+    }
+    area.content.on("resize", measure)
+    area.viewport.on("resize", measure)
+    area.verticalScrollBar.on("change", measure)
+  }
+  const scrollKeys: [string, string, () => void][] = [
+    ["up", "Scroll up", () => scroll?.scrollBy(-1)],
+    ["down", "Scroll down", () => scroll?.scrollBy(1)],
+    ["pageup", "Scroll a page up", () => scroll?.scrollBy(-Math.max(1, size().view - 1))],
+    ["pagedown", "Scroll a page down", () => scroll?.scrollBy(Math.max(1, size().view - 1))],
+    ["home", "Scroll to the start", () => scroll?.scrollTo(0)],
+    ["end", "Scroll to the end", () => scroll?.scrollTo(size().content)],
+  ]
 
   useBindings(() => {
     const optionKeys = keys()
@@ -791,6 +804,9 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
           : optionKeys.includes("cancel" as keyof T)
             ? [{ key: "n", desc: "Cancel", group: "Permission", cmd: () => props.onSelect("cancel" as keyof T) }]
             : []),
+        ...(props.fullscreen && overflows()
+          ? scrollKeys.map(([key, desc, cmd]) => ({ key, desc, group: "Permission", cmd }))
+          : []),
         ...(props.onAmend
           ? [
               {
@@ -839,7 +855,8 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
         ? { top: dimensions().height * -1 + 1, bottom: 1, left: 2, right: 2, position: "absolute" }
         : {
             top: 0,
-            maxHeight: 15,
+            // a few rows of the talk stay visible above it
+            maxHeight: Math.max(15, dimensions().height - 6),
             bottom: 0,
             left: 0,
             right: 0,
@@ -860,7 +877,32 @@ function Prompt<const T extends Record<string, string | undefined>>(props: {
             {props.header}
           </box>
         </Show>
-        {props.body}
+        <Show when={props.fullscreen} fallback={props.body}>
+          <scrollbox
+            ref={bindScroll}
+            // not `height`: with a height it would no longer shrink to the window
+            flexBasis={size().content}
+            flexGrow={store.expanded ? 1 : 0}
+            flexShrink={1}
+            scrollAcceleration={scrollAcceleration()}
+            verticalScrollbarOptions={{
+              trackOptions: {
+                backgroundColor: theme.background,
+                foregroundColor: theme.borderActive,
+              },
+            }}
+          >
+            {props.body}
+          </scrollbox>
+          <Show when={overflows()}>
+            <box paddingLeft={1} flexShrink={0}>
+              <text fg={theme.warning}>
+                {below() ? `↓ ${below()} more ${below() === 1 ? "line" : "lines"}` : "The end"}
+                <span style={{ fg: theme.textMuted }}> · ↑↓ scroll</span>
+              </text>
+            </box>
+          </Show>
+        </Show>
       </box>
       <box
         flexDirection="column"
