@@ -331,7 +331,7 @@
     },
     "packages/desktop": {
       "name": "@opencode-ai/desktop",
-      "version": "0.1.59",
+      "version": "0.1.60",
       "dependencies": {
         "@zip.js/zip.js": "2.27.0",
         "effect": "catalog:",

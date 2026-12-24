@@ -1,5 +1,6 @@
 import { cmd } from "./cmd"
 import * as prompts from "@clack/prompts"
+import { spinner as createSpinner } from "@/cli/spinner"
 import { UI } from "../ui"
 import { Global } from "@opencode-ai/core/global"
 import path from "path"
@@ -126,7 +127,7 @@ const AgentCreateCommand = effectCmd({
       }
 
       // Generate agent
-      const spinner = prompts.spinner()
+      const spinner = createSpinner()
       spinner.start("Generating agent configuration...")
       const model = args.model ? Provider.parseModel(args.model) : undefined
       const generated = await runLocalEffect(agentSvc.generate({ description, model })).catch((error) => {
