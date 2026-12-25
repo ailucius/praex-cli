@@ -119,6 +119,7 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
       repoDir: repo,
       task: "Fix safe_divide in math_mod.py so it divides a/b and raises ValueError when b == 0.",
       branches: 3,
+      plainPrompt: false,
       primaryModel: "praex/faber-iv",
       escalateModel: "praex/lucia-iv",
       verifyCommand: "python3 -m unittest discover -s tests",
@@ -347,5 +348,33 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
     const emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), "praex-hv-empty-"))
     tempDirs.push(emptyRepo)
     expect(detectRepoVerifyCommand(emptyRepo)).toBeUndefined()
+  })
+
+  test("defaults to plain prompt, 3 branches, no critic, and PatchFusion consensus without penalizing added tests", async () => {
+    const repo = makeBuggyRepo()
+    const seenPrompts: string[] = []
+    const report = await runHyperVerify({
+      repoDir: repo,
+      task: "Fix safe_divide cleanly",
+      solveBranch: async ({ branchIndex, worktreeDir, prompt }) => {
+        seenPrompts.push(prompt)
+        if (branchIndex === 0) {
+          fs.writeFileSync(path.join(worktreeDir, "math_mod.py"), "def safe_divide(a, b):\n    return a - b\n")
+        } else {
+          fs.writeFileSync(
+            path.join(worktreeDir, "math_mod.py"),
+            "def safe_divide(a, b):\n    if b == 0:\n        raise ValueError('zero')\n    return a / b\n",
+          )
+          fs.appendFileSync(path.join(worktreeDir, "tests", "test_math.py"), "# added regression case\n")
+        }
+        return { exitCode: 0 }
+      },
+    })
+    expect(report.candidates.length).toBe(3)
+    expect(seenPrompts).toEqual(["Fix safe_divide cleanly", "Fix safe_divide cleanly", "Fix safe_divide cleanly"])
+    expect(report.candidates.every((c) => c.critic === undefined)).toBe(true)
+    expect(report.winner).not.toBeNull()
+    expect([1, 2]).toContain(report.winner!.branchIndex)
+    expect(report.applyOutcome.applied).toBe(true)
   })
 })

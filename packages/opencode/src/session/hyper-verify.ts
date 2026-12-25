@@ -6,17 +6,16 @@ import path from "node:path"
 import { captureWorkspaceSnapshot, listChangedFilesSince, type WorkspaceSnapshot } from "./branch-backtrack"
 
 /**
- * Hyper-Verify Parallel Worktree + Blind Adversarial Critic ("Deep Solve").
+ * Hyper-Verify Parallel Worktree + PatchFusion Consensus ("Deep Solve").
  *
  * Spawns N isolated linked git worktrees from the current repo state (preserving
  * dirty WIP in each candidate sandbox without modifying the user's working tree),
- * runs diversified candidate solver strategies in parallel (with optional frontier
- * model escalation on the final branch), evaluates each candidate with:
- *   1. Deterministic repository verification (--verify-cmd), and
- *   2. A strictly BLIND adversarial critic that sees ONLY the task + git diff
- *      (never the solver's chain-of-thought or transcript),
- * ranks candidates verifier-first, applies the winning patch atomically via
- * `git apply --check` (or writes a recovery patch on conflict), and cleans up
+ * runs parallel candidate solves (default: plain unmodified prompt, 3 branches,
+ * no critic), optionally runs a deterministic repository verification command
+ * (--verify-cmd or opt-in autoVerify) and/or an opt-in blind adversarial critic,
+ * selects the winning patch via Stage-1 PatchFusion diff-atom consensus
+ * (+1.7 points over one try on unused tries, 3x compute), applies it atomically
+ * via `git apply --check` (or writes a recovery patch on conflict), and cleans up
  * temporary worktrees.
  *
  * Opt-in only (--hyper-verify), default off.
@@ -150,7 +149,7 @@ export interface HyperVerifyOptions {
   readonly verifyTimeoutMs?: number
   readonly allowTestEdits?: boolean
   readonly dryRun?: boolean
-  /** Run pure unmodified user task prompts across branches without injecting strategy rules. */
+  /** Run pure unmodified user task prompts across branches without injecting strategy rules (default true). */
   readonly plainPrompt?: boolean
   /** Auto-detect a deterministic repository test command when verifyCommand is omitted (default false). */
   readonly autoVerify?: boolean
@@ -619,6 +618,7 @@ export function rankHyperVerifyCandidates(
 ): CandidateResult[] {
   const allowTests = opts?.allowTestEdits ?? false
   const usePatchFusion = opts?.usePatchFusion ?? true
+  const hasVerifyCmd = candidates.some((c) => Boolean(c.verifyCommand))
   const scores = usePatchFusion ? computePatchFusionScores(candidates) : undefined
   return [...candidates].sort((a, b) => {
     const aHasDiff = a.diff.patch.trim().length > 0 ? 1 : 0
@@ -633,7 +633,9 @@ export function rankHyperVerifyCandidates(
     const bCritic = criticRank(b.critic)
     if (aCritic !== bCritic) return bCritic - aCritic
 
-    if (!allowTests) {
+    // When a deterministic verify command ran, guard against test-tampering before consensus.
+    // In pure PatchFusion mode (no verify command), rank by consensus first so adding unit tests is not penalized.
+    if (!allowTests && hasVerifyCmd) {
       const aCleanTests = a.diff.testFilesChanged.length === 0 ? 1 : 0
       const bCleanTests = b.diff.testFilesChanged.length === 0 ? 1 : 0
       if (aCleanTests !== bCleanTests) return bCleanTests - aCleanTests
@@ -645,6 +647,12 @@ export function rankHyperVerifyCandidates(
       if (Math.abs(aCons - bCons) > 1e-6) {
         return bCons - aCons
       }
+    }
+
+    if (!allowTests && !hasVerifyCmd) {
+      const aCleanTests = a.diff.testFilesChanged.length === 0 ? 1 : 0
+      const bCleanTests = b.diff.testFilesChanged.length === 0 ? 1 : 0
+      if (aCleanTests !== bCleanTests) return bCleanTests - aCleanTests
     }
 
     if (a.diff.filesChanged.length !== b.diff.filesChanged.length) {
@@ -730,7 +738,8 @@ export function applyWinningPatch(
 export async function runHyperVerify(options: HyperVerifyOptions): Promise<HyperVerifyReport> {
   const t0 = Date.now()
   const count = clampBranchCount(options.branches)
-  const strategies = options.plainPrompt
+  const plainPrompt = options.plainPrompt ?? true
+  const strategies = plainPrompt
     ? [PLAIN_STRATEGY]
     : options.strategies && options.strategies.length > 0
       ? options.strategies

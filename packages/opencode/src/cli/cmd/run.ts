@@ -302,7 +302,7 @@ export const RunCommand = effectCmd({
       .option("hyper-verify", {
         type: "boolean",
         default: false,
-        describe: "run parallel isolated worktree candidates with a blind adversarial verifier and apply the best verified patch",
+        describe: "run parallel isolated worktree candidates with PatchFusion consensus (plain prompt, 3 tries, no critic by default) and apply the winning patch",
       })
       .option("branches", {
         type: "number",
@@ -1184,7 +1184,7 @@ export const RunCommand = effectCmd({
           escalateModel: args["escalate-model"],
           verifyCommand: args["verify-cmd"],
           dryRun: args["hyper-verify-dry-run"],
-          plainPrompt: process.env.PRAEX_HYPER_VERIFY_PLAIN === "1",
+          plainPrompt: process.env.PRAEX_HYPER_VERIFY_STRATEGIES !== "1",
           autoVerify: process.env.PRAEX_HYPER_VERIFY_AUTO === "1",
           usePatchFusion: process.env.PRAEX_HYPER_VERIFY_NO_PATCHFUSION !== "1",
           executeAdversarialCommand: false,
@@ -1200,23 +1200,28 @@ export const RunCommand = effectCmd({
               error: res.exitCode !== 0 ? (res.stderr.trim() || `exit ${res.exitCode}`).slice(-400) : undefined,
             }
           },
-          runCritic: async (criticInput, worktreeDir) => {
-            const criticPrompt = buildBlindCriticPrompt(criticInput)
-            const res = await spawnHeadless({
-              cwd: worktreeDir,
-              prompt: criticPrompt,
-              model: args.model,
-              agent: "plan",
-              allowSkipPerms: false,
-            })
-            if (res.exitCode !== 0 || !res.stdout.trim()) {
-              return {
-                verdict: "ERROR",
-                findings: [`Critic subprocess failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(-240)}`],
-              }
-            }
-            return parseCriticVerdict(res.stdout)
-          },
+          runCritic:
+            process.env.PRAEX_HYPER_VERIFY_CRITIC === "1"
+              ? async (criticInput, worktreeDir) => {
+                  const criticPrompt = buildBlindCriticPrompt(criticInput)
+                  const res = await spawnHeadless({
+                    cwd: worktreeDir,
+                    prompt: criticPrompt,
+                    model: args.model,
+                    agent: "plan",
+                    allowSkipPerms: false,
+                  })
+                  if (res.exitCode !== 0 || !res.stdout.trim()) {
+                    return {
+                      verdict: "ERROR",
+                      findings: [
+                        `Critic subprocess failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(-240)}`,
+                      ],
+                    }
+                  }
+                  return parseCriticVerdict(res.stdout)
+                }
+              : undefined,
         })
 
         if (args.format === "json") {
