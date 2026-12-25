@@ -377,4 +377,26 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
     expect([1, 2]).toContain(report.winner!.branchIndex)
     expect(report.applyOutcome.applied).toBe(true)
   })
+
+  test("a removed comment line that starts with two dashes counts as an edit", () => {
+    const patch = [
+      "diff --git a/q.sql b/q.sql",
+      "--- a/q.sql",
+      "+++ b/q.sql",
+      "@@ -1,3 +1,2 @@",
+      "--- old note",
+      "-select 1;",
+      "+++ x;",
+      "+select 2;",
+      "diff --git a/r.sql b/r.sql",
+      "--- a/r.sql",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-select 3;",
+      "",
+    ].join("\n")
+    expect([...extractUnifiedDiffAtoms(patch)].sort()).toEqual(
+      ["q.sql\0--- old note", "q.sql\0-select 1;", "q.sql\0+++ x;", "q.sql\0+select 2;", "r.sql\0-select 3;"].sort(),
+    )
+  })
 })
