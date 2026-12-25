@@ -1184,6 +1184,9 @@ export const RunCommand = effectCmd({
           escalateModel: args["escalate-model"],
           verifyCommand: args["verify-cmd"],
           dryRun: args["hyper-verify-dry-run"],
+          plainPrompt: process.env.PRAEX_HYPER_VERIFY_PLAIN === "1",
+          autoVerify: process.env.PRAEX_HYPER_VERIFY_AUTO === "1",
+          usePatchFusion: process.env.PRAEX_HYPER_VERIFY_NO_PATCHFUSION !== "1",
           executeAdversarialCommand: false,
           solveBranch: async ({ worktreeDir, prompt, model }) => {
             const res = await spawnHeadless({

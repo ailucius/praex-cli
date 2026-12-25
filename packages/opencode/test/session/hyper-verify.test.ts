@@ -5,10 +5,16 @@ import os from "node:os"
 import path from "node:path"
 import {
   buildBlindCriticPrompt,
+  buildBranchPrompt,
   clampBranchCount,
+  computePatchFusionScores,
+  detectRepoVerifyCommand,
+  extractUnifiedDiffAtoms,
   formatHyperVerifyReceipt,
   isTestFilePath,
   parseCriticVerdict,
+  PLAIN_STRATEGY,
+  rankHyperVerifyCandidates,
   runHyperVerify,
 } from "../../src/session/hyper-verify"
 
@@ -224,5 +230,122 @@ describe("hyper-verify (parallel isolated worktrees + blind adversarial critic)"
     expect(report.winner).not.toBeNull()
     expect(report.winner!.critic?.adversarialExitCode).toBeUndefined()
     expect(fs.existsSync(sentinel)).toBe(false)
+  })
+
+  test("PatchFusion diff-atom consensus beats minimal-diff tiebreak when 2 branches corroborate a complete fix over a shorter outlier", async () => {
+    const repo = makeBuggyRepo()
+    const report = await runHyperVerify({
+      repoDir: repo,
+      task: "Fix safe_divide with input validation",
+      branches: 3,
+      plainPrompt: true,
+      verifyCommand: "python3 -m unittest discover -s tests",
+      solveBranch: async ({ branchIndex, worktreeDir, prompt }) => {
+        // plainPrompt: true must pass the unmodified task verbatim (zero injected strategy rules)
+        expect(prompt).toBe("Fix safe_divide with input validation")
+        if (branchIndex === 0) {
+          // Shorter 3-line outlier that passes basic tests but misses type/NaN edge handling
+          fs.writeFileSync(
+            path.join(worktreeDir, "math_mod.py"),
+            "def safe_divide(a, b):\n    if b == 0: raise ValueError('0')\n    return a / b\n",
+          )
+        } else {
+          // Branches 1 and 2 independently converge on the full validated fix (more lines than outlier!)
+          fs.writeFileSync(
+            path.join(worktreeDir, "math_mod.py"),
+            [
+              "import math",
+              "def safe_divide(a, b):",
+              "    if b == 0:",
+              "        raise ValueError('division by zero')",
+              "    if math.isnan(a) or math.isnan(b):",
+              "        raise ValueError('NaN input')",
+              "    return a / b",
+              "",
+            ].join("\n"),
+          )
+        }
+        return { exitCode: 0 }
+      },
+    })
+
+    expect(report.winner).not.toBeNull()
+    expect([1, 2]).toContain(report.winner!.branchIndex)
+    expect(report.winner!.consensusScore).toBeGreaterThan(report.candidates[0]!.consensusScore!)
+    expect(report.applyOutcome.applied).toBe(true)
+    expect(fs.readFileSync(path.join(repo, "math_mod.py"), "utf8")).toContain("math.isnan")
+
+    const receipt = formatHyperVerifyReceipt(report)
+    expect(receipt).toContain("consensus=")
+    expect(receipt).not.toContain("\u2014")
+  })
+
+  test("PatchFusion evidence_pool retains 3rd-branch voting when only 2 branches pass verification", () => {
+    const patchCorroboratedA = [
+      "diff --git a/app.py b/app.py",
+      "--- a/app.py",
+      "+++ b/app.py",
+      "@@ -1,2 +1,4 @@",
+      "-return x + 1",
+      "+if x is None:",
+      "+    return 0",
+      "+return x * 2",
+    ].join("\n")
+    const patchOutlierB = [
+      "diff --git a/app.py b/app.py",
+      "--- a/app.py",
+      "+++ b/app.py",
+      "@@ -1,2 +1,2 @@",
+      "-return x + 1",
+      "+return x * 3",
+    ].join("\n")
+    const patchThirdVoter = [
+      "diff --git a/app.py b/app.py",
+      "--- a/app.py",
+      "+++ b/app.py",
+      "@@ -1,2 +1,4 @@",
+      "-return x + 1",
+      "+if x is None:",
+      "+    return 0",
+      "+return x * 2 + 0",
+    ].join("\n")
+
+    const mk = (idx: number, patch: string, verifyPassed: boolean, linesAdded: number) => ({
+      branchIndex: idx,
+      strategy: PLAIN_STRATEGY,
+      worktreeDir: "/tmp/wt",
+      solverExitCode: 0,
+      diff: { patch, filesChanged: ["app.py"], testFilesChanged: [], linesAdded, linesRemoved: 1 },
+      verifyExitCode: verifyPassed ? 0 : 1,
+      verifyOutput: "",
+      verifyPassed,
+      durationMs: 100,
+    })
+
+    // Candidate 0 (corroborated, 3 lines) vs Candidate 1 (outlier, 1 line); Candidate 2 failed verify but shares Candidate 0's atoms!
+    const cands = [mk(0, patchCorroboratedA, true, 3), mk(1, patchOutlierB, true, 1), mk(2, patchThirdVoter, false, 3)]
+    const scores = computePatchFusionScores(cands)
+    expect(scores.get(0)!).toBeGreaterThan(scores.get(1)!)
+    const ranked = rankHyperVerifyCandidates(cands)
+    expect(ranked[0]!.branchIndex).toBe(0)
+    expect(extractUnifiedDiffAtoms(patchCorroboratedA).size).toBe(4)
+  })
+
+  test("buildBranchPrompt returns verbatim task for PLAIN_STRATEGY and detectRepoVerifyCommand finds test suites", () => {
+    expect(buildBranchPrompt("  Fix bug X  ", PLAIN_STRATEGY)).toBe("Fix bug X")
+
+    const goRepo = fs.mkdtempSync(path.join(os.tmpdir(), "praex-hv-go-"))
+    tempDirs.push(goRepo)
+    fs.writeFileSync(path.join(goRepo, "go.mod"), "module example.com/x\n")
+    expect(detectRepoVerifyCommand(goRepo)).toBe("go test ./...")
+
+    const pyRepo = fs.mkdtempSync(path.join(os.tmpdir(), "praex-hv-py-"))
+    tempDirs.push(pyRepo)
+    fs.writeFileSync(path.join(pyRepo, "pyproject.toml"), "[project]\nname='x'\n")
+    expect(detectRepoVerifyCommand(pyRepo)).toBe("pytest -q")
+
+    const emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), "praex-hv-empty-"))
+    tempDirs.push(emptyRepo)
+    expect(detectRepoVerifyCommand(emptyRepo)).toBeUndefined()
   })
 })
