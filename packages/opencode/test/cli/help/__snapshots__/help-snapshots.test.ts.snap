@@ -132,9 +132,9 @@ Options:
       --branch-backtrack              opt-in CoW workspace + context snapshot backtracking on
                                       dead-end loops (PRAEX_BRANCH_BACKTRACK=1)
                                                                           [boolean] [default: false]
-      --hyper-verify                  run parallel isolated worktree candidates with a blind
-                                      adversarial verifier and apply the best verified patch
-                                                                          [boolean] [default: false]
+      --hyper-verify                  run parallel isolated worktree candidates with PatchFusion
+                                      consensus (plain prompt, 3 tries, no critic by default) and
+                                      apply the winning patch             [boolean] [default: false]
       --branches                      number of parallel worktree candidates for --hyper-verify (1
                                       to 6)                                    [number] [default: 3]
       --verify-cmd                    deterministic shell verification command run inside each
