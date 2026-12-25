@@ -610,8 +610,7 @@ function criticRank(critic: CriticEvaluation | undefined): number {
  * Secondary key: blind adversarial critic verdict + adversarial test pass.
  * Tertiary key: existing test files left untouched (unless allowTestEdits).
  * Quaternary key (default on): PatchFusion cross-candidate diff-atom consensus score
- *   across the full edited evidence pool (empirically +5.21 pp over minimal-diff tiebreak
- *   at k=3 across 384 held-out tasks, p = 0.0001).
+ *   across the full edited evidence pool (+1.7 points over one try on unused tries, 3x compute).
  * Tie-breaker: minimal changed files -> minimal lines touched -> faster duration.
  */
 export function rankHyperVerifyCandidates(
