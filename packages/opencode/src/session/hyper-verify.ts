@@ -257,18 +257,23 @@ export function extractUnifiedDiffAtoms(patch: string): Set<string> {
   const atoms = new Set<string>()
   let currentFile = ""
   let deletedFallback = ""
-  for (const raw of patch.split(/\r?\n/)) {
+  // Inside a hunk "--- x" is a removed line that starts with "-- " (a comment in SQL, Lua or Haskell), not a file header.
+  let inHunk = false
+  const lines = patch.split(/\r?\n/)
+  for (const [i, raw] of lines.entries()) {
     if (raw.startsWith("diff --git ")) {
       currentFile = ""
       deletedFallback = ""
+      inHunk = false
       continue
     }
-    if (raw.startsWith("--- ")) {
+    if (raw.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ") && lines[i + 2]?.startsWith("@@ ")) inHunk = false
+    if (!inHunk && raw.startsWith("--- ")) {
       const p = raw.slice(4).trim()
       deletedFallback = p.startsWith("a/") ? p.slice(2) : p
       continue
     }
-    if (raw.startsWith("+++ ")) {
+    if (!inHunk && raw.startsWith("+++ ")) {
       const p = raw.slice(4).trim()
       if (p === "/dev/null") {
         currentFile = deletedFallback
@@ -277,7 +282,11 @@ export function extractUnifiedDiffAtoms(patch: string): Set<string> {
       }
       continue
     }
-    if (raw.startsWith("@@") || raw.startsWith("\\ No newline")) continue
+    if (raw.startsWith("@@")) {
+      inHunk = true
+      continue
+    }
+    if (raw.startsWith("\\ No newline")) continue
     if (raw.startsWith("+") || raw.startsWith("-")) {
       const norm = raw.slice(1).trim().replace(/\s+/g, " ")
       if (norm.length > 0) {
@@ -508,9 +517,12 @@ export function extractCandidateDiff(wt: CandidateWorktree): CandidateDiff {
 
     let linesAdded = 0
     let linesRemoved = 0
+    let inHunk = false
     for (const line of patch.split("\n")) {
-      if (line.startsWith("+++") || line.startsWith("---")) continue
-      if (line.startsWith("+")) linesAdded++
+      if (line.startsWith("diff --git ")) inHunk = false
+      else if (line.startsWith("@@")) inHunk = true
+      else if (!inHunk) continue
+      else if (line.startsWith("+")) linesAdded++
       else if (line.startsWith("-")) linesRemoved++
     }
 
@@ -907,7 +919,7 @@ export function formatHyperVerifyReceipt(report: HyperVerifyReport): string {
     )
   } else if (report.applyOutcome.applied) {
     lines.push(
-      `Outcome: Applied verified patch from branch #${report.winner.branchIndex + 1} (${report.winner.strategy.name}) cleanly.`,
+      `Outcome: Applied the chosen patch from branch #${report.winner.branchIndex + 1} (${report.winner.strategy.name}) cleanly.`,
     )
   } else {
     lines.push(`Outcome: Winner selected but not applied: ${report.applyOutcome.error}`)
