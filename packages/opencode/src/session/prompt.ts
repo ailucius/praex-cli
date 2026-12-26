@@ -34,6 +34,7 @@ import {
 import * as BlindVerify from "./blind-verify"
 import { deriveSubagentSessionPermission } from "../agent/subagent-permissions"
 import { DoneCheck } from "./done-check"
+import { Advisor } from "./advisor"
 import { Sandbox } from "@/tool/sandbox"
 import { ToolRegistry } from "@/tool/registry"
 import { MCP } from "../mcp"
@@ -174,7 +175,83 @@ export const layer = Layer.effect(
         cancel: (sessionID: SessionID) => cancel(sessionID),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
         prompt: (input: PromptInput) => prompt(input).pipe(Effect.catch(Effect.die)),
+        advise: (input: Parameters<NonNullable<TaskPromptOps["advise"]>>[0]) => advise(input),
       } satisfies TaskPromptOps
+    })
+
+    const advise = Effect.fn("SessionPrompt.advise")(function* (
+      input: Parameters<NonNullable<TaskPromptOps["advise"]>>[0],
+    ) {
+      const name = (yield* config.get()).advisor
+      const ask = Effect.gen(function* () {
+        const picked = Advisor.parseModel(name)
+        const user = input.messages.findLast((m) => m.info.role === "user")?.info
+        if (!picked || user?.role !== "user") return yield* Effect.fail(new Error("no advisor model is set"))
+        const model = yield* provider.getModel(
+          ProviderV2.ID.make(picked.providerID),
+          ModelV2.ID.make(picked.modelID),
+        )
+        let text = ""
+        let cost = 0
+        const tokens = { input: 0, output: 0 }
+        yield* llm
+          .stream({
+            agent: Advisor.AGENT,
+            // the turn's own system text and effort level are for the model that does the work
+            user: { ...user, system: undefined, model: { providerID: model.providerID, modelID: model.id } },
+            system: [],
+            tools: {},
+            model,
+            sessionID: input.sessionID,
+            retries: 1,
+            messages: [
+              {
+                role: "user",
+                content: Advisor.request({
+                  messages: input.messages,
+                  question: input.question,
+                  contextTokens: model.limit.context,
+                }),
+              },
+            ],
+          })
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.suspend(() => {
+                if (LLMEvent.is.textDelta(event)) text += event.text
+                if (LLMEvent.is.providerError(event)) return Effect.fail(new Error(event.message))
+                if (LLMEvent.is.stepFinish(event) && event.usage) {
+                  const usage = Session.getUsage({ model, usage: event.usage, metadata: event.providerMetadata })
+                  cost += usage.cost
+                  tokens.input += usage.tokens.input + usage.tokens.cache.read + usage.tokens.cache.write
+                  tokens.output += usage.tokens.output + usage.tokens.reasoning
+                }
+                return Effect.void
+              }),
+            ),
+          )
+        const answer = text.replace(/<think>[\s\S]*?<\/think>\s*/g, "").trim()
+        if (!answer) return yield* Effect.fail(new Error("it gave no answer"))
+        return { text: answer, model: name, cost, tokens }
+      })
+      const stopped = Effect.callback<never, Error>((resume) => {
+        const stop = () => resume(Effect.fail(new Error("the request was stopped")))
+        if (input.abort.aborted) return stop()
+        input.abort.addEventListener("abort", stop, { once: true })
+        return Effect.sync(() => input.abort.removeEventListener("abort", stop))
+      })
+      return yield* ask.pipe(
+        Effect.timeout(Advisor.TIMEOUT_MS),
+        Effect.raceFirst(stopped),
+        // advice is a help, not a step of the task: without it the model goes on
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause)
+          const reason = error instanceof Error ? error.message : String(error)
+          return Effect.logWarning("advisor failed", { model: name, error: reason }).pipe(
+            Effect.as({ text: `No advice this time (${reason}). Go on without it.`, model: name }),
+          )
+        }),
+      )
     })
 
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID) {

@@ -106,11 +106,11 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid --unshare-ipc true
 
-      - name: Sandbox and permission tests
+      - name: Sandbox, permission and advisor tests
         working-directory: packages/opencode
         run: |
           bun -e 'import { Fence } from "./src/tool/fence"; if (!Fence.ready()) throw new Error("the fence cannot start here")'
-          bun test --timeout 60000 test/tool/fence.test.ts test/tool/sandbox.test.ts test/tool/sandbox-protect.test.ts test/tool/shell.test.ts test/permission test/config/trust.test.ts test/cli/run/run-process.test.ts
+          bun test --timeout 60000 test/tool/fence.test.ts test/tool/sandbox.test.ts test/tool/sandbox-protect.test.ts test/tool/shell.test.ts test/permission test/config/trust.test.ts test/session/advisor.test.ts test/cli/run/run-process.test.ts
 
   # Core suite (packages/core, ~40 s locally), its own job so a core failure is easy to spot.
   core-test:

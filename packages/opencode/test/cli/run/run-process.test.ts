@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import { readFileSync } from "node:fs"
 import { Fence } from "../../../src/tool/fence"
 import { cliIt } from "../../lib/cli-process"
+import { testProviderConfig } from "../../lib/test-provider"
 
 describe("opencode run (non-interactive subprocess)", () => {
   // Happy path: prompt completes, output reaches stdout, process exits 0.
@@ -75,6 +76,64 @@ describe("opencode run (non-interactive subprocess)", () => {
         expect(sent).not.toContain("edit the root cause directly")
       }),
     60_000,
+  )
+
+  // "advisor": the working model asks a second model, which gets the conversation as text and no tools.
+  cliIt.concurrent(
+    "the working model can ask the advisor, three times at most",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        const config = testProviderConfig(llm.url)
+        const models = config.provider.test.models as Record<string, object>
+        models["strong-model"] = { ...models["test-model"], id: "strong-model", name: "Strong Model" }
+        const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, advisor: "test/strong-model" }) }
+        const from = (model: string) => (hit: { body: Record<string, unknown> }) => hit.body.model === model
+        const names = (input: Record<string, unknown>) =>
+          ((input.tools ?? []) as { function: { name: string } }[]).map((item) => item.function.name)
+
+        for (let i = 1; i <= 4; i++) yield* llm.toolMatch(from("test-model"), "advisor", { question: `question ${i}` })
+        for (let i = 1; i <= 3; i++) yield* llm.textMatch(from("strong-model"), `<think>hm</think>advice ${i}`)
+        yield* llm.textMatch(from("test-model"), "all done")
+        const result = yield* opencode.run("fix the parser", { timeoutMs: 40_000, env })
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toContain("all done")
+
+        const inputs = yield* llm.inputs
+        const asked = inputs.filter((input) => input.model === "strong-model")
+        expect(asked).toHaveLength(3)
+        const second = JSON.stringify(asked[1]!.messages)
+        expect(second).toContain("## User\\nfix the parser")
+        expect(second).toContain("The model asks you: question 2")
+        expect(second).toContain("advice 1")
+        for (const input of asked) expect(names(input)).toEqual([])
+
+        const worker = inputs.filter((input) => input.model === "test-model" && names(input).includes("bash"))
+        expect(names(worker[0]!)).toContain("advisor")
+        const last = JSON.stringify(worker.at(-1)!.messages)
+        for (const answer of ["advice 1", "advice 2", "advice 3", "You already asked 3 times"]) expect(last).toContain(answer)
+        expect(last).not.toContain("<think>")
+      }),
+    60_000,
+  )
+
+  cliIt.concurrent(
+    "an advisor that fails does not stop the work, and without one the tool is not there",
+    ({ llm, opencode }) =>
+      Effect.gen(function* () {
+        const env = { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...testProviderConfig(llm.url), advisor: "test/missing" }) }
+        yield* llm.tool("advisor", {})
+        yield* llm.text("done anyway")
+        const failed = yield* opencode.run("fix the parser", { timeoutMs: 40_000, env })
+        opencode.expectExit(failed, 0)
+        expect(failed.stdout).toContain("done anyway")
+        expect(JSON.stringify((yield* llm.inputs).at(-1))).toContain("No advice this time")
+
+        yield* llm.text("plain")
+        const before = (yield* llm.inputs).length
+        opencode.expectExit(yield* opencode.run("fix the parser", { timeoutMs: 40_000 }), 0)
+        expect(JSON.stringify((yield* llm.inputs).slice(before))).not.toContain("advisor")
+      }),
+    90_000,
   )
 
   // "sandbox": "auto": a headless run works inside the fence and cannot leave it, unless the user said it may.
