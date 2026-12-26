@@ -18,6 +18,8 @@ By default Praex does **not** sandbox the agent. The permission system exists as
 
 An optional sandbox (`"sandbox": true` in the config, or `PRAEX_SANDBOX=1`) limits where shell commands can write, using `bwrap` on Linux and `sandbox-exec` on macOS. Commands in it cannot read `~/.ssh`, `~/.aws`, `~/.gnupg` or the Praex sign-in file, and the project's Git hooks and Git config are read-only (those of submodules and nested repositories are not). It does not limit network access, it does not cover MCP servers, and it is not available on Windows.
 
+`"sandbox": "auto"` (or `PRAEX_SANDBOX=auto`, Linux only) also takes away the network, the other processes and the sockets of other programs (the session bus, Docker, the display, tmux), hides the sign-ins of common tools (`gh`, `gcloud`, `kubectl`, npm, Git and others) and the Praex data folder, and gives build caches a folder of their own. In return, shell commands in it run without asking. The destructive-action check, your own `deny` rules and `ask` rules for certain commands still apply. A command that needs more has to say so and is then asked about as usual; a `praex run` cannot leave the sandbox at all, except with `--dangerously-skip-permissions`. A project's own config cannot turn this on for you. Known limits: a socket another program opens while a command is running, and files in the project that another tool runs later (an editor task, a direnv file). Where the system does not allow the isolation, commands ask as before.
+
 If you need true isolation, run Praex inside a Docker container or VM.
 
 ### Server Mode

@@ -10,6 +10,7 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Database } from "@opencode-ai/core/database/database"
 import { PermissionSaved } from "@opencode-ai/core/permission/saved"
 import { Permission } from "../../src/permission"
+import { headlessRules } from "../../src/schedule/rules"
 import { PermissionDiff } from "../../src/permission/diff"
 import { InstanceBootstrap } from "../../src/project/bootstrap-service"
 import { InstanceStore } from "../../src/project/instance-store"
@@ -1937,6 +1938,72 @@ it.instance(
       expect(items[0]?.permission).toBe("browser_act")
       yield* rejectAll()
       yield* Fiber.await(click)
+    }),
+  { git: true },
+)
+
+it.instance(
+  "a fenced command skips the mode's question and nothing else",
+  () =>
+    Effect.gen(function* () {
+      const manual: PermissionV1.Ruleset = [{ permission: "*", pattern: "*", action: "allow" }, ...PERMISSION_MODE_RULES.manual]
+      const request = {
+        sessionID: SessionID.make("session_fenced"),
+        permission: "bash",
+        patterns: ["npm test"],
+        always: ["npm test *"],
+        metadata: { command: "npm test", cwd: "/work/app" },
+        fenced: true,
+      }
+      const asks = (input: Partial<typeof request> & { ruleset: PermissionV1.Ruleset }) =>
+        Effect.gen(function* () {
+          const fiber = yield* ask({ ...request, ...input }).pipe(Effect.forkScoped)
+          const [pending] = yield* waitForPending(1)
+          yield* rejectAll()
+          yield* Fiber.await(fiber)
+          return pending!
+        })
+
+      yield* ask({ ...request, ruleset: manual })
+      yield* ask({ ...request, ruleset: [] })
+      expect(yield* list()).toEqual([])
+
+      // the same command outside the fence asks, and the published request does not carry the flag
+      expect(yield* asks({ fenced: false, ruleset: manual })).not.toHaveProperty("fenced")
+      // a question the user wrote for this command stays, and so does the guard's
+      yield* asks({ ruleset: [...manual, { permission: "bash", pattern: "npm *", action: "ask" }] })
+      const risky = yield* asks({
+        patterns: ["rm -rf /home/me/x"],
+        metadata: { command: "rm -rf /home/me/x", cwd: "/work/app" },
+        ruleset: manual,
+      })
+      expect(risky.metadata.guard).toBeString()
+      // a deny stays a deny
+      const denied: PermissionV1.Ruleset = [...manual, { permission: "bash", pattern: "npm *", action: "deny" }]
+      expect(yield* fail(ask({ ...request, ruleset: denied }))).toBeInstanceOf(PermissionV1.DeniedError)
+    }),
+  { git: true },
+)
+
+it.instance(
+  "a run with nobody to ask cannot leave the fence",
+  () =>
+    Effect.gen(function* () {
+      const everything: PermissionV1.Rule = { permission: "*", pattern: "*", action: "allow" }
+      const request = {
+        sessionID: SessionID.make("session_outside"),
+        permission: "bash",
+        patterns: ["npm install"],
+        always: [],
+        metadata: { command: "npm install", outside: true },
+      }
+      yield* ask({ ...request, ruleset: [everything] })
+      expect(yield* fail(ask({ ...request, ruleset: [everything, ...headlessRules()] }))).toBeInstanceOf(PermissionV1.DeniedError)
+      // inside it, or with no fence at all, nothing changes for such a run
+      yield* ask({ ...request, metadata: { command: "npm install" }, ruleset: [everything, ...headlessRules()] })
+      // --dangerously-skip-permissions is the user's word that it may
+      yield* ask({ ...request, ruleset: [everything, ...headlessRules({ mayLeave: true })] })
+      expect(yield* list()).toEqual([])
     }),
   { git: true },
 )

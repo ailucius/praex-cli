@@ -5,6 +5,8 @@
 // `OPENCODE_CONFIG_CONTENT` providing the test provider config inline.
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
+import { readFileSync } from "node:fs"
+import { Fence } from "../../../src/tool/fence"
 import { cliIt } from "../../lib/cli-process"
 
 describe("opencode run (non-interactive subprocess)", () => {
@@ -74,6 +76,44 @@ describe("opencode run (non-interactive subprocess)", () => {
       }),
     60_000,
   )
+
+  // "sandbox": "auto": a headless run works inside the fence and cannot leave it, unless the user said it may.
+  if (Fence.ready())
+    cliIt.concurrent(
+      "with PRAEX_SANDBOX=auto commands run fenced and a way out is refused",
+      ({ llm, opencode }) =>
+        Effect.gen(function* () {
+          const devices = "echo devices=$(grep -c : /proc/net/dev)"
+          const ask = (extra: object) => llm.tool("bash", { command: devices, description: "Count network devices", ...extra })
+          const results = (input: unknown) =>
+            JSON.stringify(input).match(/devices=\d+|prevents you from using this specific tool call/g) ?? []
+
+          yield* ask({})
+          yield* ask({ outside: true })
+          yield* ask({ background: true })
+          yield* llm.text("done")
+          const kept = yield* opencode.run("count the devices", { timeoutMs: 40_000, env: { PRAEX_SANDBOX: "auto" } })
+          opencode.expectExit(kept, 0)
+          expect(kept.stdout).toContain("done")
+          expect(results((yield* llm.inputs).at(-1))).toEqual([
+            "devices=1",
+            "prevents you from using this specific tool call",
+            "prevents you from using this specific tool call",
+          ])
+
+          yield* ask({ outside: true })
+          yield* llm.text("done")
+          const free = yield* opencode.run("count the devices", {
+            timeoutMs: 40_000,
+            env: { PRAEX_SANDBOX: "auto" },
+            extraArgs: ["--dangerously-skip-permissions"],
+          })
+          opencode.expectExit(free, 0)
+          const devicesHere = readFileSync("/proc/net/dev", "utf8").split("\n").filter((line) => line.includes(":")).length
+          expect(results((yield* llm.inputs).at(-1))).toEqual([`devices=${devicesHere}`])
+        }),
+      90_000,
+    )
 
   // Locks in the current behavior: when the LLM stream errors mid-response
   // (the prompt was accepted, then the upstream provider failed), opencode

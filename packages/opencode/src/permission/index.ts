@@ -10,11 +10,12 @@ import { EventV2 } from "@opencode-ai/core/event"
 import { PermissionDiff } from "./diff"
 import { Guard } from "./guard"
 import { ReadOnly } from "./readonly"
+import { Fence } from "@/tool/fence"
 import { PermissionSaved } from "@opencode-ai/core/permission/saved"
 import { Database } from "@opencode-ai/core/database/database"
 
-// A quiet request is never asked, so the asked event has no use for the flag.
-const { quiet: _quiet, ...asked } = PermissionV1.Request.fields
+// Both flags are for this service alone, so the asked event has no use for them.
+const { quiet: _quiet, fenced: _fenced, ...asked } = PermissionV1.Request.fields
 
 export const Event = {
   Asked: EventV2.define({ type: "permission.asked", schema: asked }),
@@ -110,7 +111,7 @@ export const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
       const { approved, pending, saved } = yield* InstanceState.get(state)
-      const { ruleset, quiet, ...request } = input
+      const { ruleset, quiet, fenced, ...request } = input
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -125,6 +126,8 @@ export const layer = Layer.effect(
           })
         }
         if (rule.action === "allow") continue
+        // The fence answers a blanket question (manual mode's); one written for certain commands is the user's own.
+        if (fenced && rule.pattern === "*") continue
         needsAsk = true
       }
 
@@ -132,6 +135,12 @@ export const layer = Layer.effect(
       // outside the machine in any wrapped form, whatever allows them above.
       if (Guard.outward(request, ruleset)) {
         return yield* new PermissionV1.DeniedError({ ruleset: ruleset.filter((rule) => rule.permission === Guard.OUTWARD_ID) })
+      }
+
+      // A run with nobody to ask stays in the fence (see ../tool/fence), whatever allows the command above.
+      if (request.permission === "bash" && request.metadata?.outside === true) {
+        const stay = ruleset.filter((rule) => rule.permission === Fence.STAY.permission && rule.action === "deny")
+        if (stay.length) return yield* new PermissionV1.DeniedError({ ruleset: stay })
       }
 
       // Read-only shell commands (see ./readonly) run without asking when a "readonly" allow rule is set

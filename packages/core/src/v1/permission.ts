@@ -38,6 +38,9 @@ export const Request = Schema.Struct({
   }).pipe(Schema.optional),
   // Set by the caller only: a deny still fails, anything that would ask runs without asking. Never published.
   quiet: Schema.Boolean.pipe(Schema.optional),
+  // Set by the shell tool only, for a command that runs in the fence: the mode's own question is skipped. A deny, a
+  // question the user configured for the command and the destructive-action guard still count. Never published.
+  fenced: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "PermissionRequest" })
 export type Request = typeof Request.Type
 
