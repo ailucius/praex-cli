@@ -188,9 +188,11 @@ export function withCliFixture<A, E>(
     const fs = yield* FSUtil.Service
     const appProc = yield* AppProcess.Service
 
-    // FileSystem.makeTempDirectoryScoped handles both creation and scope-tied
-    // cleanup — replaces the old mkdir + addFinalizer pair.
-    const home = yield* fs.makeTempDirectoryScoped({ prefix: "oc-cli-" })
+    // Removed with the scope. Not makeTempDirectoryScoped: its cleanup fails a test that passed when the
+    // folder is already gone.
+    const home = yield* Effect.acquireRelease(fs.makeTempDirectory({ prefix: "oc-cli-" }), (dir) =>
+      fs.remove(dir, { recursive: true, force: true }).pipe(Effect.orDie),
+    )
 
     const configJson = JSON.stringify(testProviderConfig(llm.url))
     const env = isolatedEnv(home, configJson)
