@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import type { RunRecord } from "../schedule/store"
@@ -36,10 +37,14 @@ export function safeMemorySlug(raw: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48)
-  return cleaned || "memory"
+  if (cleaned) return cleaned
+  // "会議" and "言語" have no letters left; a hash keeps them from sharing one file
+  return /[\p{L}\p{N}]/u.test(raw)
+    ? `memory-${createHash("sha256").update(raw.normalize("NFKC").trim().toLowerCase()).digest("hex").slice(0, 8)}`
+    : "memory"
 }
 
-function isForgotten(raw: string | undefined): boolean {
+export function isForgotten(raw: string | undefined): boolean {
   if (!raw) return true
   return raw.trim().endsWith("(forgotten)")
 }
