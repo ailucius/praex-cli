@@ -94,6 +94,20 @@ const BROWSER_IDS = [
   "browser_type",
   "browser_key",
 ]
+const withAdvisor = testEffect(
+  LayerNode.buildLayer(root, {
+    replacements: [
+      LayerNode.replace(
+        Config.node,
+        TestConfig.layer({
+          directories: () => InstanceState.directory.pipe(Effect.map((dir) => [path.join(dir, ".opencode")])),
+          get: () => Effect.succeed({ advisor: "opencode/strong" }),
+        }),
+      ),
+      LayerNode.replace(RuntimeFlags.node, RuntimeFlags.layer()),
+    ],
+  }),
+)
 const withBrokenPlugin = testEffect(
   LayerNode.buildLayer(root, {
     replacements: [...replacements, LayerNode.replace(Plugin.node, brokenPluginLayer)],
@@ -110,6 +124,31 @@ describe("tool.registry", () => {
     Effect.gen(function* () {
       const ids = yield* (yield* ToolRegistry.Service).ids()
       expect(ids.filter((id) => id.startsWith("browser_"))).toEqual([])
+    }),
+  )
+
+  withAdvisor.instance("the advisor is for the working model of the main session, not for itself or a subagent", () =>
+    Effect.gen(function* () {
+      const registry = yield* ToolRegistry.Service
+      const agents = yield* Agent.Service
+      const has = (modelID: string, agent: string) =>
+        Effect.gen(function* () {
+          const tools = yield* registry.tools({
+            providerID: ProviderV2.ID.opencode,
+            modelID: ModelV2.ID.make(modelID),
+            agent: (yield* agents.get(agent))!,
+          })
+          return tools.some((tool) => tool.id === "advisor")
+        })
+      expect(yield* has("test", "build")).toBe(true)
+      expect(yield* has("strong", "build")).toBe(false)
+      expect(yield* has("test", "general")).toBe(false)
+    }),
+  )
+
+  it.instance("no advisor tool without an advisor model", () =>
+    Effect.gen(function* () {
+      expect(yield* (yield* ToolRegistry.Service).ids()).not.toContain("advisor")
     }),
   )
 
