@@ -12,10 +12,10 @@ import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
 import {
   DOOM_LOOP_HISTORY_LIMIT,
-  DOOM_LOOP_WARNINGS,
   type DoomLoopEntry,
   type LoopCall,
   detectDoomLoop,
+  keepsWarning,
   loopAdvice,
   loopFacts,
   toolCallSignature,
@@ -611,11 +611,9 @@ export const layer = Layer.effect(
 
             const entries: DoomLoopEntry[] = []
             const calls: LoopCall[] = []
-            let warnings = 0
             for (const msg of turnMessages) {
               for (const part of msg.parts) {
                 if (part.type === "tool" && part.state.status !== "pending") {
-                  if (part.state.metadata?.loop === true) warnings++
                   entries.push({
                     tool: part.tool,
                     signature: toolCallSignature(part.tool, part.state.input),
@@ -656,7 +654,7 @@ export const layer = Layer.effect(
                 // This runs on the stream, not inside the tool, so a failure here ends the whole turn. A refusal
                 // with advice goes to the model with the call's result instead, until it has ignored a few.
                 Effect.catchIf(
-                  (error) => error instanceof PermissionV1.CorrectedError && warnings < DOOM_LOOP_WARNINGS,
+                  (error) => error instanceof PermissionV1.CorrectedError && keepsWarning(calls),
                   (error) =>
                     Effect.sync(() => {
                       const call = ctx.toolcalls[value.id]
