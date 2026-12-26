@@ -495,7 +495,9 @@ export const RunCommand = effectCmd({
         process.exit(1)
       }
 
-      const rules: PermissionV1.Ruleset = args.interactive ? [] : headlessRules()
+      const rules: PermissionV1.Ruleset = args.interactive
+        ? []
+        : headlessRules({ mayLeave: Boolean(args["dangerously-skip-permissions"]) })
 
       // 10 Dec: a scheduled run (started by the OS scheduler, env PRAEX_SESSION_SOURCE=schedule:<name>) is local and
       // headless: its session is tagged with the source and the scheduled rules come first, so the headless denies

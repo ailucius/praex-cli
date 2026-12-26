@@ -25,6 +25,9 @@ import * as Background from "./shell/background"
 import * as Oom from "./shell/oom"
 import * as SelfKill from "./shell/self-kill"
 import { Sandbox } from "./sandbox"
+import { Fence } from "./fence"
+import { Global } from "@opencode-ai/core/global"
+import { Hash } from "@opencode-ai/core/util/hash"
 import { EffectBridge } from "@/effect/bridge"
 import type { TaskPromptOps } from "./task"
 
@@ -233,7 +236,9 @@ const ask = Effect.fn("ShellTool.ask")(function* (
   ctx: Tool.Context,
   scan: Scan,
   input: { command: string; description: string; cwd: string },
+  where?: "fenced" | "outside",
 ) {
+  const description = where === "outside" ? `Outside the sandbox: ${input.description}` : input.description
   if (scan.dirs.size > 0) {
     const directories = Array.from(scan.dirs)
     const globs = directories.map((dir) => {
@@ -246,21 +251,24 @@ const ask = Effect.fn("ShellTool.ask")(function* (
       always: globs,
       metadata: {
         command: input.command,
-        description: input.description,
+        description,
         directories,
         patterns: globs,
       },
     })
   }
 
-  if (scan.patterns.size === 0) return
+  const patterns = scan.patterns.size === 0 && where === "outside" ? [input.command] : Array.from(scan.patterns)
+  if (patterns.length === 0) return
   yield* ctx.ask({
     permission: ShellID.ToolID,
-    patterns: Array.from(scan.patterns),
+    patterns,
     always: Array.from(scan.always),
+    ...(where === "fenced" ? { fenced: true } : {}),
     metadata: {
       command: input.command,
-      description: input.description,
+      description,
+      ...(where === "outside" ? { outside: true } : {}),
       // Where it runs: the destructive-action guard resolves relative paths against it.
       cwd: input.cwd,
     },
@@ -272,7 +280,7 @@ function cmd(
   command: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
-  sandbox?: { enabled: boolean; workspace: string },
+  sandbox?: { enabled: boolean; workspace: string; fence?: Fence.Input },
 ): { process: ReturnType<typeof ChildProcess.make>; warning?: string; sandboxed: boolean } {
   if (process.platform === "win32" && Shell.ps(shell)) {
     return {
@@ -302,6 +310,7 @@ function cmd(
       cwd,
       workspace: sandbox.workspace,
       extraWritable: [Truncate.DIR],
+      ...(sandbox.fence ? { fence: sandbox.fence, dataDir: Global.Path.data } : {}),
     })
     if (wrapped.sandboxed) {
       return {
@@ -469,6 +478,7 @@ export const ShellTool = Tool.define(
         description: string
         workspace: string
         sandboxEnabled: boolean
+        fence?: Fence.Input
       },
       ctx: Tool.Context,
     ) {
@@ -521,6 +531,7 @@ export const ShellTool = Tool.define(
           const built = cmd(input.shell, input.command, input.cwd, input.env, {
             enabled: input.sandboxEnabled,
             workspace: input.workspace,
+            fence: input.fence,
           })
           sandboxWarning = built.warning
           sandboxed = built.sandboxed
@@ -609,6 +620,8 @@ export const ShellTool = Tool.define(
       const kept = out.done()
       const gitHint = sandboxed ? Sandbox.gitHint(out.recent()) : undefined
       if (gitHint) meta.push(gitHint)
+      const fenceHint = input.fence && code !== 0 && !gitHint && !aborted ? Fence.hint(out.recent()) : undefined
+      if (fenceHint) meta.push(fenceHint)
       // Other jobs can keep printing after a kill message, so look at all the recent output, not only the kept end.
       // It is the whole output when nothing was cut.
       if (!aborted && !expired && Oom.killed(code, out.recent())) meta.push(Oom.KILLED_HINT)
@@ -697,7 +710,11 @@ export const ShellTool = Tool.define(
         const shell = Shell.acceptable(cfg.shell)
         const name = Shell.name(shell)
         const limits = yield* trunc.limits()
-        const prompt = ShellPrompt.render(name, process.platform, limits, defaultTimeoutMs)
+        const mode = Sandbox.sandboxMode({ configSandbox: cfg.sandbox })
+        const fenced = mode === "fenced" && Fence.ready()
+        if (mode === "fenced" && !fenced)
+          yield* Effect.logWarning("sandbox auto is not available on this system, shell commands ask as usual")
+        const prompt = ShellPrompt.render(name, process.platform, limits, defaultTimeoutMs, fenced)
         yield* Effect.logInfo("shell tool using shell", { shell })
 
         return {
@@ -714,6 +731,7 @@ export const ShellTool = Tool.define(
               }
               const timeout = params.timeout ?? defaultTimeoutMs
               const ps = Shell.ps(shell)
+              const where = !fenced ? undefined : params.outside || params.background ? "outside" : "fenced"
               yield* Effect.scoped(
                 Effect.gen(function* () {
                   const tree = yield* Effect.acquireRelease(parse(params.command, ps), (tree) =>
@@ -728,13 +746,14 @@ export const ShellTool = Tool.define(
                   }
                   const scan = yield* collect(tree.rootNode, cwd, ps, shell, instanceCtx)
                   if (!containsPath(cwd, instanceCtx)) scan.dirs.add(cwd)
-                  yield* ask(ctx, scan, { ...params, cwd })
+                  yield* ask(ctx, scan, { ...params, cwd }, where)
                 }),
               )
 
               const workspace =
                 instanceCtx.worktree && instanceCtx.worktree !== "/" ? instanceCtx.worktree : instanceCtx.directory
-              const sandboxEnabled = Sandbox.isSandboxEnabled({ configSandbox: cfg.sandbox })
+              // With the fence, "outside" means outside all of it; without it, `true` keeps its write limits.
+              const sandboxEnabled = where ? where === "fenced" : mode !== "off"
 
               if (params.background) {
                 return yield* runInBackground(shell, cwd, params, ctx, { workspace, enabled: sandboxEnabled })
@@ -750,6 +769,9 @@ export const ShellTool = Tool.define(
                   description: params.description,
                   workspace,
                   sandboxEnabled,
+                  ...(where === "fenced"
+                    ? { fence: { cache: path.join(Global.Path.cache, "fence", Hash.fast(workspace)) } }
+                    : {}),
                 },
                 ctx,
               )

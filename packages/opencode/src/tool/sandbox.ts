@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { Fence } from "./fence"
 
 export type SandboxRuntime = "bwrap" | "sandbox-exec" | "none"
 
@@ -23,6 +24,8 @@ export type WrapCommandInput = {
   dataDir?: string
   platform?: NodeJS.Platform
   which?: (name: string) => string | null
+  /** Also no network, no other processes and no foreign sockets (see ./fence). Linux only; ignored elsewhere. */
+  fence?: Fence.Input
 }
 
 export type WrappedCommand = {
@@ -33,15 +36,21 @@ export type WrappedCommand = {
   warning?: string
 }
 
-export function isSandboxEnabled(opts: {
-  configSandbox?: boolean
-  env?: Record<string, string | undefined>
-} = {}): boolean {
-  const env = opts.env ?? process.env
-  const raw = env.PRAEX_SANDBOX?.trim().toLowerCase()
-  if (raw === "0" || raw === "false") return false
-  if (raw === "1" || raw === "true") return true
-  return opts.configSandbox === true
+/** off, files (write limits only, `true`) or fenced (`"auto"`: commands run without asking, see ./fence). */
+export type SandboxMode = "off" | "files" | "fenced"
+
+type ModeInput = { configSandbox?: boolean | "auto"; env?: Record<string, string | undefined> }
+
+export function sandboxMode(opts: ModeInput = {}): SandboxMode {
+  const raw = (opts.env ?? process.env).PRAEX_SANDBOX?.trim().toLowerCase()
+  if (raw === "0" || raw === "false") return "off"
+  if (raw === "1" || raw === "true") return "files"
+  if (raw === "auto" || opts.configSandbox === "auto") return "fenced"
+  return opts.configSandbox === true ? "files" : "off"
+}
+
+export function isSandboxEnabled(opts: ModeInput = {}): boolean {
+  return sandboxMode(opts) !== "off"
 }
 
 export function detectSandbox(opts: {
@@ -256,6 +265,7 @@ export function buildBwrapArgs(input: {
   tmpDirs?: readonly string[]
   homeDir?: string
   dataDir?: string
+  fence?: Fence.Input
 }): string[] {
   const { canonicalWorkspace, cwd } = assertSafeSandboxPaths(input.workspace, input.cwd)
   const homeDir = path.resolve(input.homeDir ?? os.homedir())
@@ -280,6 +290,7 @@ export function buildBwrapArgs(input: {
   }
 
   const args: string[] = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/dev/shm"]
+  if (input.fence) args.push(...Fence.before(input.dataDir ?? path.join(homeDir, ".local", "share", "praex")))
   for (const dir of writable) {
     args.push("--bind", dir, dir)
   }
@@ -335,6 +346,8 @@ export function buildBwrapArgs(input: {
   for (const file of hiddenFiles) {
     args.push("--ro-bind", "/dev/null", file)
   }
+
+  if (input.fence) args.push(...Fence.after(input.fence, homeDir))
 
   args.push("--chdir", cwd, "--die-with-parent", "--", input.shell, "-c", input.command)
   return args
@@ -428,6 +441,7 @@ export function wrapCommand(input: WrapCommandInput): WrappedCommand {
         tmpDirs: input.tmpDirs,
         homeDir: input.homeDir,
         dataDir: input.dataDir,
+        fence: input.fence,
       }),
       sandboxed: true,
       runtime: "bwrap",

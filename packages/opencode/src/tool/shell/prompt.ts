@@ -3,6 +3,7 @@ import DESCRIPTION from "./shell.txt"
 import { PositiveInt } from "@opencode-ai/core/schema"
 import { Global } from "@opencode-ai/core/global"
 import { ShellID } from "./id"
+import { Fence } from "../fence"
 
 const PS = new Set(["powershell", "pwsh"])
 const CMD = new Set(["cmd"])
@@ -35,7 +36,17 @@ export function parameterSchema(description: string) {
 }
 
 export const Parameters = parameterSchema(descriptions.bash)
-export type Parameters = Schema.Schema.Type<typeof Parameters>
+// `outside` exists only with "sandbox": "auto" (../fence); without it the tool a model sees does not change.
+export type Parameters = Schema.Schema.Type<typeof Parameters> & { readonly outside?: boolean }
+
+function fencedSchema(description: string) {
+  return Schema.Struct({
+    ...parameterSchema(description).fields,
+    outside: Schema.optional(Schema.Boolean).annotate({
+      description: "Run the command outside the sandbox. Only for one that needs the network, a service on this computer or a path outside the project.",
+    }),
+  })
+}
 
 function renderPrompt(template: string, values: Record<string, string>) {
   return template.replace(/\$\{(\w+)\}/g, (_, key: string) => {
@@ -255,10 +266,15 @@ function profile(name: string, platform: NodeJS.Platform, limits: Limits, defaul
   }
 }
 
-export function render(name: string, platform: NodeJS.Platform, limits: Limits, defaultTimeoutMs: number) {
+export function render(
+  name: string,
+  platform: NodeJS.Platform,
+  limits: Limits,
+  defaultTimeoutMs: number,
+  fenced = false,
+): { description: string; parameters: Schema.Codec<Parameters, any> } {
   const selected = profile(name, platform, limits, defaultTimeoutMs)
-  return {
-    description: renderPrompt(DESCRIPTION, {
+  const description = renderPrompt(DESCRIPTION, {
       intro: selected.intro,
       os: platform,
       shell: name,
@@ -270,9 +286,9 @@ export function render(name: string, platform: NodeJS.Platform, limits: Limits, 
       gitCommandRestriction: selected.gitCommandRestriction,
       createPrInstruction: selected.createPrInstruction,
       createPrExample: selected.createPrExample,
-    }),
-    parameters: parameterSchema(selected.parameterDescription),
-  }
+    })
+  if (!fenced) return { description, parameters: parameterSchema(selected.parameterDescription) }
+  return { description: `${description.trimEnd()}\n\n${Fence.PROMPT}`, parameters: fencedSchema(selected.parameterDescription) }
 }
 
 export * as ShellPrompt from "./prompt"

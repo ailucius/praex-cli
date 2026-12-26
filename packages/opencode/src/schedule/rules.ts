@@ -3,6 +3,7 @@
 // machine (push, PRs, issues, releases, the GitHub API, publish) are denied. Evaluation is last-wins, so the
 // denies come after the auto "*" allow.
 import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
+import { Fence } from "../tool/fence"
 import { PERMISSION_MODE_RULES } from "@opencode-ai/core/permission/mode"
 
 export const OUTWARD: readonly string[] = [
@@ -45,9 +46,15 @@ export function isPermissionDenial(error: string | undefined): boolean {
   return error !== undefined && error.startsWith(DENIAL)
 }
 
-/** The denies a non-interactive `praex run` puts on its session: nobody can answer a question or approve a plan. */
-export function headlessRules(): PermissionV1.Ruleset {
-  return ["question", "plan_enter", "plan_exit"].map((permission) => ({ permission, pattern: "*", action: "deny" as const }))
+/**
+ * The denies a non-interactive `praex run` puts on its session: nobody can answer a question or approve a plan, or a
+ * command that wants out of the fence (only with "sandbox": "auto"). `mayLeave`: --dangerously-skip-permissions.
+ */
+export function headlessRules(input: { mayLeave?: boolean } = {}): PermissionV1.Ruleset {
+  return [
+    ...["question", "plan_enter", "plan_exit"].map((permission) => ({ permission, pattern: "*", action: "deny" as const })),
+    ...(input.mayLeave ? [] : [Fence.STAY]),
+  ]
 }
 
 /**

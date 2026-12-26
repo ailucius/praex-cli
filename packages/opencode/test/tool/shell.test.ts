@@ -12,6 +12,7 @@ import { provideInstance, testInstanceStoreLayer, tmpdirScoped } from "../fixtur
 import type { Permission } from "../../src/permission"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
+import { Fence } from "@/tool/fence"
 import * as Oom from "@/tool/shell/oom"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -19,6 +20,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Plugin } from "../../src/plugin"
 import { testEffect } from "../lib/effect"
 import { Tool } from "@/tool/tool"
+import { ToolJsonSchema } from "@/tool/json-schema"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { InstanceStore } from "@/project/instance-store"
 
@@ -331,6 +333,58 @@ describe("tool.shell", () => {
           expect(fine.output).not.toContain("read-only")
         }),
       )
+    }),
+  )
+
+  if (Fence.ready()) it.live("with sandbox auto a command runs fenced, and outside only when it says so", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped({ git: true, config: { sandbox: "auto" } })
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const seen: Array<Record<string, any>> = []
+          const watch: Tool.Context = { ...ctx, ask: (input) => Effect.sync(() => void seen.push(input)) }
+          const bash = yield* initBash()
+          expect(bash.description).toContain("# Sandbox")
+          expect(JSON.stringify(ToolJsonSchema.fromTool(bash as never))).toContain('"outside"')
+
+          const count = "grep -c : /proc/net/dev"
+          const inside = yield* run({ command: count, description: "Count network devices" }, watch)
+          expect(inside.output.trim()).toBe("1")
+          expect(seen).toHaveLength(1)
+          expect(seen[0]).toMatchObject({ permission: "bash", fenced: true })
+          expect(seen[0]!.metadata).not.toHaveProperty("outside")
+
+          seen.length = 0
+          const outside = yield* run({ command: `${count}; ls -d /run/*`, description: "Count network devices", outside: true }, watch)
+          expect(outside.metadata.exit).toBe(0)
+          expect(seen[0]).toMatchObject({ permission: "bash", metadata: { outside: true, description: "Outside the sandbox: Count network devices" } })
+          expect(seen[0]!.fenced).not.toBe(true)
+
+          seen.length = 0
+          yield* run({ command: "true", description: "Do nothing", background: true }, watch)
+          expect(seen[0]).toMatchObject({ permission: "bash", metadata: { outside: true } })
+
+          const offline = yield* run({ command: "exec 3<>/dev/tcp/127.0.0.1/9", description: "Call a local service" })
+          expect(offline.output).toContain("outside: true")
+        }),
+      )
+    }),
+  )
+
+  it.live("without sandbox auto the shell tool is word for word what it was", () =>
+    Effect.gen(function* () {
+      const plain = yield* tmpdirScoped({ git: true })
+      const files = yield* tmpdirScoped({ git: true, config: { sandbox: true } })
+      for (const dir of [plain, files])
+        yield* runIn(
+          dir,
+          Effect.gen(function* () {
+            const bash = yield* initBash()
+            expect(bash.description).not.toContain("# Sandbox")
+            expect(JSON.stringify(ToolJsonSchema.fromTool(bash as never))).not.toContain("outside")
+          }),
+        )
     }),
   )
 
