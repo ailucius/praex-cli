@@ -13,9 +13,12 @@ export type DesktopActionKind =
   | "scroll"
   | "focus_app"
   | "open_app"
+  | "press"
+  | "fill"
 
 export type DesktopActionParams = {
   action: DesktopActionKind
+  element?: string
   x?: number
   y?: number
   text?: string
@@ -55,6 +58,7 @@ export type CommandRunner = (spec: CommandSpec, signal?: AbortSignal) => Promise
 
 const MAX_COORD = 16384
 const MAX_TEXT_CHARS = 2000
+const MAX_FILL_CHARS = 50_000
 const MIN_RECORD_SECONDS = 1
 const MAX_RECORD_SECONDS = 15
 const DEFAULT_RECORD_SECONDS = 5
@@ -63,11 +67,11 @@ const APP_NAME_RE = /^[a-zA-Z0-9 ._-]{1,80}$/
 
 export const BLOCKED_WINDOW_PATTERNS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /\b(1password|bitwarden|keepass|keychain|lastpass|dashlane|proton\s*pass|gnome-keyring|kwallet)\b/i,
+    pattern: /\b(1password|bitwarden|keepass\w*|keychain|lastpass|dashlane|proton\s*pass|enpass|nordpass|gnome-keyring|seahorse|kwallet\w*)\b/i,
     reason: "password managers and credential vaults are off-limits to desktop control",
   },
   {
-    pattern: /\b(polkit|user account control|securityagent|authentication required|unlock login keyring|sudo)\b/i,
+    pattern: /\b(polkit|user account control|securityagent|authentication required|unlock login keyring|sudo|pinentry\w*|\w*askpass)\b/i,
     reason: "OS privilege and authentication prompts must be handled directly by the user",
   },
   {
@@ -147,6 +151,20 @@ export function validateDesktopAction(
       return { ok: false, error: `Coordinates (${x}, ${y}) must be between 0 and ${MAX_COORD}.` }
     }
     return { ok: true, normalized: { ...params, x, y, expected_window: expectedWindow } }
+  }
+
+  if (action === "press" || action === "fill") {
+    const element = params.element?.trim() ?? ""
+    if (!/^e\d{1,6}$/.test(element)) {
+      return { ok: false, error: `${action} needs an element id from desktop_snapshot, such as "e12".` }
+    }
+    if (action === "press") return { ok: true, normalized: { ...params, element } }
+    if (params.text === undefined) return { ok: false, error: "fill needs text (an empty text clears the field)." }
+    if (params.text.length > MAX_FILL_CHARS) {
+      return { ok: false, error: `fill text exceeds the ${MAX_FILL_CHARS}-character limit.` }
+    }
+    if (params.text.includes("\0")) return { ok: false, error: "fill text must not contain NUL bytes." }
+    return { ok: true, normalized: { ...params, element } }
   }
 
   if (action === "type") {
