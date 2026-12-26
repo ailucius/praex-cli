@@ -48,6 +48,20 @@ const groups = (activity: ReturnType<typeof groupActivity>) => [...new Set(activ
 const lines = (activity: ReturnType<typeof groupActivity>) => groups(activity).map((group) => group.line)
 
 describe("grouped activity lines", () => {
+  // 26 Dec: pressing esc during a search showed "Failed: Tool execution aborted" in red.
+  test("a call the user stopped reads as stopped, not as a failure", () => {
+    const activity = session([
+      call("glob", { pattern: "*" }),
+      call(
+        "glob",
+        { pattern: "**/SCOPE.md" },
+        { status: "error", error: "Tool execution aborted", metadata: { interrupted: true } },
+      ),
+    ])
+    expect(lines(activity)).toEqual(['searched "*", "**/SCOPE.md": stopped'])
+    expect(groups(activity)[0]!.failures).toEqual([])
+  })
+
   test("finished calls that follow each other fold by kind, across steps", () => {
     const first = read("/w/calc.py")
     const second = read("/w/test_calc.py")

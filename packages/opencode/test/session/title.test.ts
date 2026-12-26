@@ -22,3 +22,21 @@ describe("session titles describe the task, not the answer (10-22)", () => {
     )
   })
 })
+
+describe("a greeting does not name the session (26 Dec)", () => {
+  test("small talk is recognised, requests are not", () => {
+    for (const text of ["yo bro", "hi", "Hey there!", "hello again 👋", "good morning", "how are you"])
+      expect(SessionTitle.smallTalk(text)).toBe(true)
+    for (const text of ["fix the tests", "test it", "yo bro fix the build", "help", "why?", "@src/a.ts", "/home/me/a.wav", ""])
+      expect(SessionTitle.smallTalk(text)).toBe(false)
+  })
+
+  test("the first real request is titled, once", () => {
+    expect(SessionTitle.pick(["fix the build"])).toBe(0)
+    expect(SessionTitle.pick(["yo bro"])).toBeUndefined()
+    expect(SessionTitle.pick(["yo bro", "help me finish this recording"])).toBe(1)
+    expect(SessionTitle.pick(["yo bro", "help me finish this recording", "do it"])).toBeUndefined()
+    expect(SessionTitle.pick(["fix the build", "now the docs"])).toBeUndefined()
+    expect(SessionTitle.pick([])).toBeUndefined()
+  })
+})

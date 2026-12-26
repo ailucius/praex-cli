@@ -30,6 +30,30 @@ describe("Ripgrep", () => {
     ),
   )
 
+  // 26 Dec: "*" in a home folder returned 100 hidden files (.claude.json, .ssh keys) and none of the user's own.
+  it.live("a catch-all glob leaves hidden and ignored files out, a pattern that names them finds them", () =>
+    Effect.acquireUseRelease(
+      Effect.promise(() => tmpdir()),
+      (tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => Bun.$`git init -q ${tmp.path}`)
+          for (const file of [".secret/key", "dist/out.js", "src/index.js", "notes.md"]) {
+            yield* Effect.promise(() => fs.mkdir(path.dirname(path.join(tmp.path, file)), { recursive: true }))
+            yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, file), "x\n"))
+          }
+          yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, ".gitignore"), "dist/\n"))
+          const ripgrep = yield* Ripgrep.Service
+          for (const pattern of ["*", "**", "**/*"]) {
+            const files = yield* ripgrep.glob({ cwd: tmp.path, pattern, limit: 100 })
+            expect(files.map((item) => String(item.path)).toSorted()).toEqual(["notes.md", "src/index.js"])
+          }
+          const named = yield* ripgrep.glob({ cwd: tmp.path, pattern: ".secret/**", limit: 100 })
+          expect(named.map((item) => String(item.path))).toEqual([".secret/key"])
+        }),
+      (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+    ),
+  )
+
   it.live("never includes git metadata", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),

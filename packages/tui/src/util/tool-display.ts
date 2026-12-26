@@ -13,7 +13,7 @@ export function toolDisplayMetadata(state: unknown): Record<string, unknown> {
 }
 
 // toolDenied lives in packages/ui, shared with the desktop's run receipt (4 Dec).
-export { toolDenied } from "@opencode-ai/ui/util/tool-text"
+export { toolDenied, toolStopped } from "@opencode-ai/ui/util/tool-text"
 
 /**
  * One plain line for a tool call that failed, shown under its row so a failure is never silent.

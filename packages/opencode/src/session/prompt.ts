@@ -229,9 +229,17 @@ export const layer = Layer.effect(
 
       const real = (m: SessionV1.WithParts) =>
         m.info.role === "user" && !m.parts.every((p) => "synthetic" in p && p.synthetic)
-      const idx = input.history.findIndex(real)
-      if (idx === -1) return
-      if (input.history.filter(real).length !== 1) return
+      const asked = input.history.flatMap((m, index) => (real(m) ? [{ m, index }] : []))
+      // A message with a file or a subtask in it is a request, whatever its words are.
+      const picked = SessionTitle.pick(
+        asked.map(({ m }) =>
+          m.parts.some((p) => p.type !== "text")
+            ? ""
+            : m.parts.flatMap((p) => (p.type === "text" && !p.synthetic ? [p.text] : [])).join(" "),
+        ),
+      )
+      if (picked === undefined) return
+      const idx = asked[picked]!.index
 
       const context = input.history.slice(0, idx + 1)
       const firstUser = context[idx]
@@ -274,7 +282,10 @@ export const layer = Layer.effect(
           Stream.filter(LLMEvent.is.textDelta),
           Stream.map((e) => e.text),
           Stream.mkString,
-          Effect.orDie,
+          // 26 Dec: a title model that cannot be reached left "New session - <date>" for good; the request names it then.
+          Effect.catchCause((cause) =>
+            Effect.logWarning("title model failed, using the request", { error: Cause.squash(cause) }).pipe(Effect.as("")),
+          ),
         )
       const cleaned = text
         .replace(/<think>[\s\S]*?<\/think>\s*/g, "")
@@ -289,9 +300,9 @@ export const layer = Layer.effect(
             .trim(),
         )
         .find((line) => line.length > 0)
-      if (!cleaned) return
       const request = firstUser.parts.flatMap((p) => (p.type === "text" && !p.synthetic ? [p.text] : [])).join(" ")
-      const named = SessionTitle.answered(cleaned, request) ? SessionTitle.fromRequest(request) : cleaned
+      const named = !cleaned || SessionTitle.answered(cleaned, request) ? SessionTitle.fromRequest(request) : cleaned
+      if (!named) return
       const t = named.length > 100 ? named.substring(0, 97) + "..." : named
       yield* sessions
         .setTitle({ sessionID: input.session.id, title: t })

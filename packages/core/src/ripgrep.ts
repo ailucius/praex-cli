@@ -169,10 +169,12 @@ export const layer = Layer.effect(
           args: [
             "--no-config",
             "--files",
-            ...(input.hidden ? ["--hidden"] : []),
+            // a pattern that names a hidden folder (".github/**") looks inside it
+            ...(input.hidden || /(^|\/)\.[^./]/.test(input.pattern) ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             ...depth(input.maxDepth),
-            `--glob=${input.pattern}`,
+            // 26 Dec: ripgrep lets --glob override its hidden and ignore rules, so a catch-all listed ~/.ssh first
+            ...(["*", "**", "**/*"].includes(input.pattern) ? [] : [`--glob=${input.pattern}`]),
             "--glob=!**/.git/**",
             ".",
           ],

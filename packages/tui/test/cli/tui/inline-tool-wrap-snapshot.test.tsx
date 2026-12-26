@@ -422,3 +422,24 @@ describe("TUI inline tool wrapping", () => {
     expect(scroll?.scrollTop).toBe(Math.max(0, scroll!.scrollHeight - scroll!.viewport.height))
   })
 })
+
+// 26 Dec: a call stopped (esc) while the model was still writing it has no input yet; it must not keep the spinner.
+test("a call stopped before its input arrived reads as stopped", async () => {
+  testSetup = await testRender(
+    () => (
+      <box>
+        <InlineToolRow icon="" complete={undefined} pending="Finding files" stopped>
+          searched undefined
+        </InlineToolRow>
+        <InlineToolRow icon="" complete={true} pending="Finding files" stopped>
+          searched "*.ts"
+        </InlineToolRow>
+      </box>
+    ),
+    { width: 60, height: 4 },
+  )
+  await testSetup.renderOnce()
+  const rows = testSetup.captureCharFrame().split("\n").map((row) => row.trim())
+  expect(rows[0]).toBe("Finding files: stopped")
+  expect(rows[1]).toBe('searched "*.ts": stopped')
+})
