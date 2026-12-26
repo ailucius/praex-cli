@@ -23,4 +23,21 @@ export function fromRequest(request: string, max = 50) {
   return short.charAt(0).toUpperCase() + short.slice(1)
 }
 
+// 26 Dec: a session opened with "yo bro" stayed "Casual greeting" for good. A greeting is not titled; the first request is.
+const SMALL_TALK = new Set(
+  "yo hi hey heya hiya hello sup wassup whats what's up bro dude man mate buddy there again ok okay good morning evening afternoon day how are you doing thanks hej bok hola hallo".split(" "),
+)
+
+export function smallTalk(text: string) {
+  if (/[/@\\]/.test(text)) return false
+  const said = text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+  return said.length > 0 && said.length <= 5 && said.every((word) => SMALL_TALK.has(word))
+}
+
+/** Which of the user's messages names the session now: the first request, and only while it is the newest message. */
+export function pick(requests: readonly string[]): number | undefined {
+  const index = requests.findIndex((text) => !smallTalk(text))
+  return index >= 0 && index === requests.length - 1 ? index : undefined
+}
+
 export * as SessionTitle from "./title"

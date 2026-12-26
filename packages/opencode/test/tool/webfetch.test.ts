@@ -38,6 +38,51 @@ const exec = Effect.fn("WebFetchToolTest.exec")(function* (args: Tool.InferParam
 })
 
 describe("tool.webfetch", () => {
+  // 26 Dec: a PDF came back as 27,000 tokens of raw bytes, and the page the user asked about was never read.
+  for (const [name, type] of [
+    ["paper.pdf", "application/pdf"],
+    ["unlabelled", "application/octet-stream"],
+  ] as const)
+    it.instance(`saves a PDF to a file instead of printing its bytes (${type})`, () =>
+      Effect.gen(function* () {
+        const bytes = new Uint8Array([...Buffer.from("%PDF-1.3\n%"), 0, 255, 254, 1, 2, 3, ...new Array(5000).fill(200)])
+        yield* withFetch(
+          () => new Response(bytes, { status: 200, headers: { "content-type": type } }),
+          (url) =>
+            Effect.gen(function* () {
+              const result = yield* exec({ url: new URL("/" + name, url).toString(), format: "markdown" })
+              expect(result.output.length).toBeLessThan(600)
+              expect(result.output).not.toContain("%PDF")
+              const file = /saved to (\S+\.pdf)/.exec(result.output)?.[1]
+              expect(file).toBeDefined()
+              const saved = yield* Effect.promise(() => Bun.file(file!).bytes())
+              expect(Buffer.compare(Buffer.from(saved), Buffer.from(bytes))).toBe(0)
+              yield* Effect.promise(() => Bun.file(file!).delete())
+            }),
+        )
+      }),
+    )
+
+  it.instance("other binary files are named, not printed; text with odd characters still comes through", () =>
+    Effect.gen(function* () {
+      yield* withFetch(
+        (req) =>
+          req.url.endsWith("zip")
+            ? new Response(new Uint8Array([80, 75, 3, 4, 0, 0, 0, 200, 201]), { headers: { "content-type": "application/zip" } })
+            : new Response("naïve café 日本語", { headers: { "content-type": "application/octet-stream" } }),
+        (url) =>
+          Effect.gen(function* () {
+            const zip = yield* exec({ url: new URL("/a.zip", url).toString(), format: "text" })
+            expect(zip.output).toContain("not text")
+            const file = /saved to (\S+)/.exec(zip.output)?.[1]
+            yield* Effect.promise(() => Bun.file(file!.replace(/[.,]$/, "")).delete())
+            const text = yield* exec({ url: new URL("/a.txt", url).toString(), format: "text" })
+            expect(text.output).toBe("naïve café 日本語")
+          }),
+      )
+    }),
+  )
+
   it.instance("returns image responses as file attachments", () =>
     Effect.gen(function* () {
       const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])

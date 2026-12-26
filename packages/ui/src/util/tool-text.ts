@@ -35,6 +35,11 @@ export function lastLine(output: unknown) {
     .findLast((line) => line && !/^<\/?shell_metadata>$/.test(line))
 }
 
+/** A call the user stopped before it finished (esc). */
+export function toolStopped(error: string | undefined, metadata?: Record<string, unknown>): boolean {
+  return metadata?.interrupted === true || error === "Tool execution aborted"
+}
+
 /** A call the user or a permission rule turned down: struck through on screen, not shown as a failure. */
 export function toolDenied(error: string | undefined, metadata?: Record<string, unknown>): boolean {
   // The server marks calls a permission rule denied (the chat folder deny has no "specified a rule" text).

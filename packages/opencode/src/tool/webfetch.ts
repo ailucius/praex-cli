@@ -6,7 +6,11 @@ import { Parser } from "htmlparser2"
 import * as Tool from "./tool"
 import TurndownService from "turndown"
 import DESCRIPTION from "./webfetch.txt"
-import { isImageAttachment } from "@/util/media"
+import { isImageAttachment, sniffAttachmentMime } from "@/util/media"
+import { mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { TRUNCATION_DIR } from "./truncation-dir"
+import { ToolID } from "./schema"
 
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
 const MAX_REDIRECTS = 5
@@ -385,6 +389,25 @@ export const WebFetchTool = Tool.define(
             }
           }
 
+          // 26 Dec: a PDF came back as 27,000 tokens of raw bytes. A file that is not text is saved, and its path returned.
+          if (isBinary(bytes)) {
+            const pdf = sniffAttachmentMime(bytes, mime) === "application/pdf"
+            const ending = pdf ? ".pdf" : (/\.[a-z0-9]{1,8}$/i.exec(new URL(params.url).pathname)?.[0] ?? ".bin")
+            const file = path.join(TRUNCATION_DIR, ToolID.ascending() + ending)
+            yield* Effect.promise(async () => {
+              await mkdir(TRUNCATION_DIR, { recursive: true })
+              await writeFile(file, bytes)
+            })
+            const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`
+            return {
+              title,
+              output: pdf
+                ? `This page is a PDF (${size}), saved to ${file}\nIts text is not shown here. To read it, turn it into text with a tool on this machine, for example: pdftotext -layout "${file}" -\nIf no such tool is installed, look for an HTML version of the page.`
+                : `This is a ${mime || "binary"} file (${size}), not text. It was saved to ${file}`,
+              metadata: {},
+            }
+          }
+
           const content = new TextDecoder().decode(bytes)
 
           // Handle content based on requested format and actual content type
@@ -416,6 +439,13 @@ export const WebFetchTool = Tool.define(
     }
   }),
 )
+
+// A PDF, or a NUL byte near the start of something that is not UTF-16 text.
+function isBinary(bytes: Uint8Array) {
+  if (sniffAttachmentMime(bytes, "") === "application/pdf") return true
+  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff)) return false
+  return bytes.subarray(0, 8192).includes(0)
+}
 
 function extractTextFromHTML(html: string) {
   let text = ""

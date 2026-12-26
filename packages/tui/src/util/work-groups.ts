@@ -1,6 +1,6 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2"
 import { fileLabels, lastLine, short } from "@opencode-ai/ui/util/tool-text"
-import { toolDenied, toolFailureLine } from "./tool-display"
+import { toolDenied, toolFailureLine, toolStopped } from "./tool-display"
 
 // The pure helpers and the thinking threshold live in packages/ui, shared with the desktop (4 Dec).
 export { fileLabels, lastLine, short }
@@ -101,6 +101,13 @@ function count(n: number, one: string, many: string) {
 }
 
 function describe(part: Tool): Call[] {
+  const calls = describeCall(part)
+  // A call the user stopped is named as stopped, in the muted colour of the line.
+  if (part.state.status !== "error" || !toolStopped(part.state.error, part.state.metadata)) return calls
+  return calls.map((call) => ({ ...call, label: `${call.label}: stopped`, path: undefined, failed: false, failure: undefined }))
+}
+
+function describeCall(part: Tool): Call[] {
   const state = part.state
   if (state.status !== "completed" && state.status !== "error") return []
   const input = (state.input ?? {}) as Record<string, unknown>

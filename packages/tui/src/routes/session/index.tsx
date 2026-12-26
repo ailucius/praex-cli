@@ -28,7 +28,7 @@ import { HairlineGutter, PromptGutter, SplitBorder } from "../../ui/border"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, TIDE_GLYPH } from "../../component/spinner"
 import { createSyntaxStyleMemo, generateSubtleSyntax, tint, useTheme } from "../../context/theme"
-import { BoxRenderable, ScrollBoxRenderable, addDefaultParsers, TextAttributes, RGBA } from "@opentui/core"
+import { BoxRenderable, ScrollBoxRenderable, addDefaultParsers, TextAttributes, RGBA, type MouseEvent } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
 import type {
   AssistantMessage,
@@ -61,6 +61,7 @@ import {
   fetchedHost,
   shellRow,
   toolDenied,
+  toolStopped,
   toolFailureLine,
   shellPending,
   latestPlanPart,
@@ -98,6 +99,7 @@ import * as Model from "../../util/model"
 import { formatTranscript } from "../../util/transcript"
 import { sessionEpilogue } from "../../util/presentation"
 import { setPreLayoutSiblingMargin } from "../../util/layout"
+import { foldMessage, messageRows } from "../../util/fold-message"
 import { useTuiConfig } from "../../config"
 import { useClipboard } from "../../context/clipboard"
 import {
@@ -1610,6 +1612,73 @@ const MIME_BADGE: Record<string, string> = {
   "application/x-directory": "dir",
 }
 
+// The user's text on a faint tint with a slim accent bar. A short message hugs its text. A longer one gets its width as a
+// number: with a width still to be found, the renderer measures a text no taller than the window (@opentui/core 0.3.4), so
+// a paste longer than the screen counted as one screen and the rows after it were squeezed onto each other.
+export function UserBubble(props: {
+  text: string
+  /** cells the text may take */
+  width: number
+  open: boolean
+  shortcut: string
+  color: RGBA
+  background: RGBA
+  textColor: RGBA
+  mutedColor: RGBA
+  onToggle?: () => void
+  onMouseOver?: () => void
+  onMouseOut?: () => void
+  onMouseUp?: () => void
+  children?: JSX.Element
+}) {
+  const fold = createMemo(() => foldMessage(props.text, props.width))
+  const folded = createMemo(() => fold().hidden > 0 && !props.open)
+  const full = createMemo(() => props.text.replace(/^(?:[ \t]*\n)+/, "").trimEnd())
+  const label = createMemo(() => {
+    const key = props.shortcut ? ` · ${props.shortcut} to ${props.open ? "fold" : "expand"}` : ""
+    return props.open ? `▾ ${messageRows(full(), props.width)} lines${key}` : `… ${fold().hidden} more ${fold().hidden === 1 ? "line" : "lines"}${key}`
+  })
+  const width = createMemo(() => {
+    const shown = folded() ? `${fold().head}\n${label()}\n${fold().tail}` : full()
+    if (messageRows(shown, props.width) <= 3) return undefined
+    const longest = Math.max(...shown.split("\n").map((line) => Bun.stringWidth(line)), MIN_BUBBLE_WIDTH)
+    return Math.min(longest, props.width) + 3
+  })
+  const toggle = (evt: MouseEvent) => {
+    evt.stopPropagation()
+    props.onToggle?.()
+  }
+
+  return (
+    <box
+      onMouseOver={props.onMouseOver}
+      onMouseOut={props.onMouseOut}
+      onMouseUp={props.onMouseUp}
+      flexShrink={0}
+      alignSelf="flex-start"
+      width={width()}
+      marginLeft={1}
+      border={["left"]}
+      customBorderChars={PromptGutter}
+      borderColor={props.color}
+      backgroundColor={props.background}
+      paddingLeft={1}
+      paddingRight={1}
+    >
+      <text fg={props.textColor}>{folded() ? fold().head : full()}</text>
+      <Show when={fold().hidden > 0}>
+        <text fg={props.mutedColor} wrapMode="none" onMouseUp={toggle}>
+          {label()}
+        </text>
+      </Show>
+      <Show when={folded() && fold().tail}>
+        <text fg={props.textColor}>{fold().tail}</text>
+      </Show>
+      {props.children}
+    </box>
+  )
+}
+
 function UserMessage(props: {
   message: UserMessage
   parts: Part[]
@@ -1650,6 +1719,9 @@ function UserMessage(props: {
   const historyShortcut = useCommandShortcut("prompt.history.previous")
   const color = createMemo(() => local.agent.color(props.message.agent))
   const metadataVisible = createMemo(() => queued() || ctx.showTimestamps())
+  const renderer = useRenderer()
+  const foldShortcut = useCommandShortcut("session.toggle.activity")
+  const [open, setOpen] = createSignal<boolean>()
 
   return (
     <>
@@ -1666,28 +1738,26 @@ function UserMessage(props: {
         )}
       </Show>
       <Show when={text()}>
-        <box id={props.message.id} marginTop={props.index === 0 ? 0 : 1}>
+        <box id={props.message.id} marginTop={props.index === 0 ? 0 : 1} flexShrink={0}>
           {/* A slim accent bar in the agent colour on a faint tint that hugs the text, instead of
               a full-width slab. The text lands on the reply's column, so a turn reads as one block. */}
-          <box
-            onMouseOver={() => {
-              setHover(true)
+          <UserBubble
+            text={text()}
+            width={Math.max(20, ctx.width - 4)}
+            open={open() ?? ctx.activityOpen()}
+            shortcut={foldShortcut()}
+            color={color()}
+            background={tint(theme.backgroundPanel, color(), hover() ? 0.16 : 0.08)}
+            textColor={theme.text}
+            mutedColor={theme.textMuted}
+            onToggle={() => {
+              if (renderer.getSelection()?.getSelectedText()) return
+              setOpen(!(open() ?? ctx.activityOpen()))
             }}
-            onMouseOut={() => {
-              setHover(false)
-            }}
+            onMouseOver={() => setHover(true)}
+            onMouseOut={() => setHover(false)}
             onMouseUp={props.onMouseUp}
-            flexShrink={0}
-            alignSelf="flex-start"
-            marginLeft={1}
-            border={["left"]}
-            customBorderChars={PromptGutter}
-            borderColor={color()}
-            backgroundColor={tint(theme.backgroundPanel, color(), hover() ? 0.16 : 0.08)}
-            paddingLeft={1}
-            paddingRight={1}
           >
-            <text fg={theme.text}>{text()}</text>
             <Show when={files().length}>
               <box flexDirection="row" paddingBottom={metadataVisible() ? 1 : 0} paddingTop={1} gap={1} flexWrap="wrap">
                 <For each={files()}>
@@ -1727,7 +1797,7 @@ function UserMessage(props: {
                 </Show>
               </text>
             </Show>
-          </box>
+          </UserBubble>
         </box>
       </Show>
     </>
@@ -2081,6 +2151,7 @@ const PART_MAPPING = {
 }
 
 const INLINE_TOOL_ICON_WIDTH = 2
+const MIN_BUBBLE_WIDTH = 40
 
 function ReasoningPart(props: { last: boolean; part: ReasoningPart; message: AssistantMessage }) {
   const { theme } = useTheme()
@@ -2741,7 +2812,11 @@ function InlineTool(props: {
     toolDenied(error(), props.part.state.status === "error" ? props.part.state.metadata : undefined),
   )
 
-  const failed = createMemo(() => Boolean(error() && !denied()))
+  // 26 Dec: a call the user stopped (esc) is not a failure: it stays muted and says "stopped".
+  const stopped = createMemo(
+    () => props.part.state.status === "error" && toolStopped(props.part.state.error, props.part.state.metadata),
+  )
+  const failed = createMemo(() => Boolean(error() && !denied() && !stopped()))
   const clickable = createMemo(() => Boolean(props.onClick || failed()))
   // Only what is working right now is at full strength: a finished row steps back to muted.
   const active = createMemo(() => props.part.state.status === "running" || props.part.state.status === "pending")
@@ -2784,6 +2859,7 @@ function InlineTool(props: {
       }}
     >
       {props.children}
+      {stopped() ? ": stopped" : ""}
     </InlineToolRow>
   )
 }
