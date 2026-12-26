@@ -85,6 +85,33 @@ jobs:
             (cd "packages/$pkg" && bun run test)
           done
 
+  # 27 Dec: real commands inside bwrap on Linux: the write limits, and the fence of "sandbox": "auto" (no network, no other
+  # processes or sockets). These tests skip themselves where bwrap cannot run, so the first step fails the job instead.
+  linux-sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq bubblewrap
+          # Ubuntu 24.04 keeps unprivileged programs from making user namespaces, which bwrap needs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid --unshare-ipc true
+
+      - name: Sandbox, permission and advisor tests
+        working-directory: packages/opencode
+        run: |
+          bun -e 'import { Fence } from "./src/tool/fence"; if (!Fence.ready()) throw new Error("the fence cannot start here")'
+          bun test --timeout 60000 test/tool/fence.test.ts test/tool/sandbox.test.ts test/tool/sandbox-protect.test.ts test/tool/shell.test.ts test/permission test/config/trust.test.ts test/session/advisor.test.ts test/cli/run/run-process.test.ts
+
   # Core suite (packages/core, ~40 s locally), its own job so a core failure is easy to spot.
   core-test:
     runs-on: ubuntu-24.04 # 10-27: ubuntu-latest moved to 26.04, which has no node-gyp for the tree-sitter-powershell install script

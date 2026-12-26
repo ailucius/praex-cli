@@ -2,6 +2,8 @@ import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Memory } from "../session/memory"
+import { forgetMemory, getMemory, listMemories, safeMemorySlug, upsertMemory } from "@/pulse/memory"
+import { duplicateOf, similarTo, tidyMemories } from "@/pulse/memory-tidy"
 
 export const Parameters = Schema.Struct({
   action: Schema.Union([Schema.Literal("remember"), Schema.Literal("recall"), Schema.Literal("forget")]).annotate({
@@ -24,25 +26,6 @@ export const Parameters = Schema.Struct({
 })
 
 type Metadata = { action: string; slug?: string; title?: string; overwritten?: boolean }
-
-function slugify(s: string): string {
-  return (
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48) || "memory"
-  )
-}
-
-function safeSlug(s: string): string {
-  return slugify(s.replace(/\.md$/i, ""))
-}
-
-function isForgotten(raw: string | undefined): boolean {
-  if (!raw) return true
-  return raw.trim().endsWith("(forgotten)")
-}
 
 const DESCRIPTION = [
   "Your persistent memory across sessions — this is how you remember the user between conversations.",
@@ -74,17 +57,24 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
                 metadata: { action: "remember" },
               }
             }
-            const slug = safeSlug(params.slug ?? title)
-            const targetPath = Memory.fileFor(slug)
-            const existing = yield* fs.readFileStringSafe(targetPath)
-            const hasExisting = !isForgotten(existing)
+            const slug = safeMemorySlug(params.slug ?? title)
+            const existing = getMemory(slug)
 
-            if (hasExisting && !params.overwrite) {
+            const same = duplicateOf(listMemories(), content)
+            if (same && same.slug !== slug) {
+              return {
+                title: `Already saved: ${same.title}`,
+                output: `Already saved as "${same.title}" (${same.slug}.md). Nothing to add.`,
+                metadata: { action: "remember", slug: same.slug, title: same.title },
+              }
+            }
+
+            if (existing && !params.overwrite) {
               return {
                 title: `Memory exists: ${title}`,
                 output: [
                   `Refused to overwrite existing memory "${slug}.md" without overwrite=true.`,
-                  `Existing content:\n${existing!.trim()}`,
+                  `Existing content:\n${existing.content}`,
                   `Choose a distinct title/slug for a new fact, or call remember with overwrite=true only if the user asked to replace this memory.`,
                 ].join("\n\n"),
                 metadata: { action: "remember", slug, title },
@@ -93,38 +83,44 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
 
             yield* ctx.ask({
               permission: "memory",
-              patterns: [hasExisting ? `overwrite:${slug}` : `remember:${slug}`],
-              always: hasExisting ? [`overwrite:${slug}`] : ["remember:*"],
+              patterns: [existing ? `overwrite:${slug}` : `remember:${slug}`],
+              always: existing ? [`overwrite:${slug}`] : ["remember:*"],
               metadata: {
-                action: hasExisting ? "overwrite" : "remember",
+                action: existing ? "overwrite" : "remember",
                 slug,
                 title,
                 content,
-                ...(hasExisting && existing ? { existing } : {}),
+                ...(existing ? { existing: existing.content } : {}),
               },
             })
 
-            const body = `---\nname: ${slug}\ntitle: ${title}\n---\n\n${content}\n`
-            yield* fs.writeWithDirs(targetPath, body)
-
-            // Add a pointer to the index (idempotent on slug).
-            const index = (yield* fs.readFileStringSafe(Memory.indexPath)) ?? "# Memory\n"
-            let next = index
-            if (!index.includes(`(${slug}.md)`)) {
-              next = index.replace(/\s*$/, "") + `\n- [${title}](${slug}.md)\n`
-            }
-            yield* fs.writeWithDirs(Memory.indexPath, next)
+            upsertMemory({ slug, title, content, ...(existing ? {} : { source: "learned" }) })
+            // the fact is saved by now, so a folder that cannot be tidied is only worth a log line
+            yield* Effect.try({ try: () => tidyMemories(), catch: (error) => error }).pipe(
+              Effect.catch((error) => Effect.logWarning("memory folder not tidied", { error: String(error) })),
+            )
+            const similar = similarTo(listMemories(), { slug, title, content })
 
             return {
-              title: hasExisting ? `Updated memory: ${title}` : `Remembered: ${title}`,
-              output: `${hasExisting ? "Updated" : "Saved"} memory "${title}" → ${slug}.md`,
-              metadata: { action: "remember", slug, title, overwritten: hasExisting },
+              title: existing ? `Updated memory: ${title}` : `Remembered: ${title}`,
+              output: [
+                `${existing ? "Updated" : "Saved"} memory "${title}" → ${slug}.md`,
+                ...(similar.length
+                  ? [
+                      "",
+                      "Saved earlier about something close:",
+                      ...similar.map((item) => `- ${item.slug}: ${item.content.replace(/\s+/g, " ").slice(0, 300)}`),
+                      'If the new one makes any of these wrong, call memory with action "forget" and its slug. Otherwise leave them.',
+                    ]
+                  : []),
+              ].join("\n"),
+              metadata: { action: "remember", slug, title, overwritten: !!existing },
             }
           }
 
           if (params.action === "recall") {
             if (params.slug) {
-              const slug = safeSlug(params.slug)
+              const slug = safeMemorySlug(params.slug)
               const c = yield* fs.readFileStringSafe(Memory.fileFor(slug))
               return {
                 title: `recall ${slug}`,
@@ -140,25 +136,22 @@ export const MemoryTool = Tool.define<typeof Parameters, Metadata, FSUtil.Servic
             }
           }
 
-          // forget — no hard delete via FSUtil; drop the index pointer and tombstone the file.
+          // forget: the index line goes and the file stays as "(forgotten)"
           const rawSlug = (params.slug ?? "").trim()
           if (!rawSlug) {
             return { title: "memory", output: 'forget needs a "slug".', metadata: { action: "forget" } }
           }
-          const slug = safeSlug(rawSlug)
+          const slug = safeMemorySlug(rawSlug)
+          if (!getMemory(slug)) {
+            return { title: `forget ${slug}`, output: `No memory found: ${slug}`, metadata: { action: "forget", slug } }
+          }
           yield* ctx.ask({
             permission: "memory",
             patterns: [`forget:${slug}`],
             always: ["forget:*"],
             metadata: { action: "forget", slug },
           })
-          const index = (yield* fs.readFileStringSafe(Memory.indexPath)) ?? ""
-          const pruned = index
-            .split("\n")
-            .filter((line) => !line.includes(`(${slug}.md)`))
-            .join("\n")
-          yield* fs.writeWithDirs(Memory.indexPath, pruned)
-          yield* fs.writeWithDirs(Memory.fileFor(slug), `---\nname: ${slug}\n---\n\n(forgotten)\n`)
+          forgetMemory(slug)
           return { title: `Forgot ${slug}`, output: `Forgot memory: ${slug}`, metadata: { action: "forget", slug } }
         }).pipe(Effect.orDie),
     } satisfies Tool.DefWithoutID<typeof Parameters, Metadata>

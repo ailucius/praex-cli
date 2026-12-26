@@ -24,6 +24,13 @@ export interface TaskPromptOps {
   cancel(sessionID: SessionID): Effect.Effect<void>
   resolvePromptParts(template: string): Effect.Effect<SessionPrompt.PromptInput["parts"]>
   prompt(input: SessionPrompt.PromptInput): Effect.Effect<SessionV1.WithParts>
+  /** Asks the configured advisor model (see session/advisor). Never fails: a problem comes back as the text. */
+  advise?(input: {
+    sessionID: SessionID
+    messages: SessionV1.WithParts[]
+    question?: string
+    abort: AbortSignal
+  }): Effect.Effect<{ text: string; model?: string; cost?: number; tokens?: { input: number; output: number } }>
 }
 
 const id = "task"

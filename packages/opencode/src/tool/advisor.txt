@@ -1,0 +1,8 @@
+Ask a stronger model for advice. It reads this whole conversation, with your tool calls and their results, and answers in a few sentences. It cannot use tools and knows only what is in the conversation, so read the relevant files first.
+
+Use it on a hard task:
+- after you have looked at the code and before you commit to an approach
+- when two attempts at the same problem have failed
+- before you say the task is done, when you are not sure that every requirement is met
+
+Do not use it for simple tasks or for facts you can check yourself. At most 3 calls per request. The advice can be wrong: files, tests and the user's words win over it.

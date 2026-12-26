@@ -208,6 +208,13 @@ describe("ConfigTrust.scan and strip", () => {
     expect(items).toEqual([])
   })
 
+  test("a project cannot turn off the questions with sandbox: auto; the write limits stay", () => {
+    expect(ConfigTrust.scan({ sandbox: "auto" } as unknown as ConfigV1.Info, "/repo/praex.json")).toEqual([
+      { kind: "permission", text: "Run sandboxed shell commands without asking", source: "/repo/praex.json" },
+    ])
+    expect(ConfigTrust.strip({ sandbox: "auto", model: "a/b" } as unknown as ConfigV1.Info).sandbox).toBe(true)
+  })
+
   test("flags and strips sandbox: false while keeping sandbox: true", () => {
     const items = ConfigTrust.scan({ sandbox: false } as unknown as ConfigV1.Info, "/repo/praex.json")
     expect(items).toEqual([

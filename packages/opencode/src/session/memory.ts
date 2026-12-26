@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import * as path from "path"
 import fsp from "fs/promises"
 import { Global } from "@opencode-ai/core/global"
+import { indexForPrompt } from "@/pulse/memory-tidy"
 
 // Persistent, per-user memory that carries across sessions ("like Claude has it").
 // Stored as one markdown file per fact under Global data dir, with a MEMORY.md index.
@@ -38,7 +39,7 @@ export namespace Memory {
       "entry unless the user asked to update it. Never store secrets or credentials.",
       "",
       "<memory-index>",
-      index.trim(),
+      indexForPrompt(index),
       "</memory-index>",
     ].join("\n")
   })

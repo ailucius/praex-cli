@@ -81,9 +81,13 @@ export const Info = Schema.Struct({
     description:
       "Model to use for subagents in the format of provider/model when the subagent has no explicit agent model configured",
   }),
-  sandbox: Schema.optional(Schema.Boolean).annotate({
+  advisor: Schema.optional(Schema.String).annotate({
     description:
-      "Run shell commands inside an OS filesystem sandbox (bwrap on Linux, sandbox-exec on macOS) with workspace read-write and system read-only access. Off by default.",
+      "A stronger model in the format of provider/model that the working model can ask for advice, up to 3 times per request. It gets the text of the conversation, tool results included. Off by default.",
+  }),
+  sandbox: Schema.optional(Schema.Union([Schema.Boolean, Schema.Literal("auto")])).annotate({
+    description:
+      "Run shell commands inside an OS filesystem sandbox (bwrap on Linux, sandbox-exec on macOS) with workspace read-write and system read-only access. \"auto\" (Linux) also cuts off the network and other programs, and runs those commands without asking. Off by default.",
   }),
   done_check: Schema.optional(
     Schema.Struct({

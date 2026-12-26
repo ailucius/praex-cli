@@ -22,6 +22,7 @@ import {
   setMemoryPinned,
   upsertMemory,
 } from "../../pulse/memory"
+import { tidyMemories } from "../../pulse/memory-tidy"
 import {
   isPulseMiniScope,
   isPulseTriggerType,
@@ -433,13 +434,17 @@ const MemoryRejectCommand = cmd({
 
 const MemoryDreamCommand = cmd({
   command: "dream",
-  describe: "scan recent runs and queue recurring observations in pending memory",
+  describe: "tidy saved memory, then queue recurring observations from recent runs in pending memory",
   builder: (yargs: Argv) =>
     yargs
       .option("limit", { type: "number", default: 200, describe: "number of recent runs to inspect" })
       .option("min-occurrences", { type: "number", default: 2, describe: "minimum recurring runs required" }),
   handler: async (args) => {
     await guard(() => {
+      const tidied = tidyMemories()
+      for (const item of tidied.archived) console.log(`Archived ${item.slug}.md, the same as ${item.keeps}.md.`)
+      if (tidied.indexed.length) console.log(`Added to the index: ${tidied.indexed.join(", ")}`)
+      if (tidied.dropped.length) console.log(`Removed from the index: ${tidied.dropped.join(", ")}`)
       const runs = readRuns({ limit: Number(args.limit) || 200 })
       const queued = dreamPendingMemories(runs, { minOccurrences: Number(args.minOccurrences) || 2 })
       if (queued.length === 0) {

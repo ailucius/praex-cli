@@ -7,6 +7,7 @@ import { Global } from "@opencode-ai/core/global"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { isGuestAuth, trustedGateway } from "@/plugin/praex-cloud"
 import { Sandbox } from "@/tool/sandbox"
+import { Fence } from "@/tool/fence"
 import { cmd } from "./cmd"
 import { UI } from "../ui"
 
@@ -234,7 +235,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   const invalidFiles: { file: string; error: string }[] = []
   const mergedMcp: Record<string, Record<string, unknown>> = {}
   const configProviders = new Set<string>()
-  let configSandbox: boolean | undefined
+  let configSandbox: boolean | "auto" | undefined
 
   for (const file of files) {
     if (LEGACY_CONFIG_BASENAMES.has(path.basename(file))) {
@@ -261,7 +262,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
         if (providerID !== "praex-cloud") configProviders.add(providerID)
       }
     }
-    if (typeof parsed.sandbox === "boolean") {
+    if (typeof parsed.sandbox === "boolean" || parsed.sandbox === "auto") {
       configSandbox = parsed.sandbox
     }
   }
@@ -468,9 +469,18 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
 
   // 6. OS shell sandbox availability (info/pass line)
   const sandboxDetection = Sandbox.detectSandbox({ which })
-  const sandboxEnabled = Sandbox.isSandboxEnabled({ configSandbox, env })
+  const sandboxMode = Sandbox.sandboxMode({ configSandbox, env })
+  const sandboxEnabled = sandboxMode !== "off"
+  const sandboxState =
+    sandboxMode === "off"
+      ? "; opt-in via sandbox: true or PRAEX_SANDBOX=1"
+      : sandboxMode === "files"
+        ? "; enabled"
+        : Fence.ready()
+          ? "; enabled, sandboxed commands run without asking"
+          : "; enabled, but this system cannot cut off the network, so commands still ask"
   const sandboxSummary = sandboxDetection.available
-    ? `${sandboxDetection.runtime} available (${sandboxDetection.path})${sandboxEnabled ? "; enabled" : "; opt-in via sandbox: true or PRAEX_SANDBOX=1"}`
+    ? `${sandboxDetection.runtime} available (${sandboxDetection.path})${sandboxState}`
     : `Not installed (${sandboxDetection.reason ?? "unavailable"}); shell commands run directly`
   checks.push({
     id: "sandbox",

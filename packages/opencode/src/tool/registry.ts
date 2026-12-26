@@ -16,6 +16,8 @@ import { TodoWriteTool } from "./todo"
 import { WebFetchTool } from "./webfetch"
 import { WriteTool } from "./write"
 import { MemoryTool } from "./memory"
+import { AdvisorTool } from "./advisor"
+import { Advisor } from "@/session/advisor"
 import { InvalidTool } from "./invalid"
 import { SkillTool } from "./skill"
 import { BrowserTabsTool } from "./browser/tabs"
@@ -121,6 +123,7 @@ export const layer = Layer.effect(
     const globtool = yield* GlobTool
     const writetool = yield* WriteTool
     const memorytool = yield* MemoryTool
+    const advisortool = yield* AdvisorTool
     const edit = yield* EditTool
     const greptool = yield* GrepTool
     const patchtool = yield* ApplyPatchTool
@@ -240,6 +243,7 @@ export const layer = Layer.effect(
           edit: Tool.init(edit),
           write: Tool.init(writetool),
           memory: Tool.init(memorytool),
+          advisor: Tool.init(advisortool),
           task: Tool.init(task),
           cancel: Tool.init(canceltool),
           fetch: Tool.init(webfetch),
@@ -291,6 +295,8 @@ export const layer = Layer.effect(
             tool.edit,
             tool.write,
             tool.memory,
+            // 27 Dec: only with an advisor model in the config (see session/advisor)
+            ...(Advisor.parseModel(cfg.advisor) ? [tool.advisor] : []),
             tool.task,
             // 6 Dec: stops background subagents and background commands this session started
             tool.cancel,
@@ -337,9 +343,17 @@ export const layer = Layer.effect(
 
     const tools: Interface["tools"] = Effect.fn("ToolRegistry.tools")(function* (input) {
       const headless = isHeadless()
+      const advisor = Advisor.parseModel((yield* config.get()).advisor)
       const filtered = (yield* all()).filter((tool) => {
         if (tool.id === QuestionTool.id && headless) return false
         if (tool.id === MemoryTool.id && input.agent.mode === "subagent") return false
+        // the session that owns the task asks, and a model does not advise itself
+        if (
+          tool.id === AdvisorTool.id &&
+          (input.agent.mode === "subagent" ||
+            (advisor?.providerID === input.providerID && advisor?.modelID === input.modelID))
+        )
+          return false
         if (
           (tool.id === DesktopSnapshotTool.id || tool.id === DesktopActionTool.id || tool.id === DesktopRecordTool.id) &&
           (headless || input.agent.mode === "subagent")
