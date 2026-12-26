@@ -2838,6 +2838,7 @@ function InlineTool(props: {
       errorColor={theme.error}
       failed={failed()}
       denied={Boolean(denied())}
+      stopped={stopped()}
       error={error()}
       errorBrief={toolFailureLine(error())}
       errorExpanded={errorExpanded()}
@@ -2859,7 +2860,6 @@ function InlineTool(props: {
       }}
     >
       {props.children}
-      {stopped() ? ": stopped" : ""}
     </InlineToolRow>
   )
 }
@@ -2872,6 +2872,8 @@ export function InlineToolRow(props: {
   errorColor?: RGBA
   failed?: boolean
   denied?: boolean
+  /** the user stopped the call; it may not have its input yet, so it can be neither complete nor failed */
+  stopped?: boolean
   error?: string
   /** one plain line shown under a failed row while the full error is closed */
   errorBrief?: string
@@ -2919,7 +2921,7 @@ export function InlineToolRow(props: {
               // The model is still writing this call: the tide, then what it is about to do.
               <Spinner color={props.color}>{props.pending}</Spinner>
             }
-            when={props.complete || props.failed}
+            when={props.complete || props.failed || props.stopped}
           >
             <box flexDirection="row">
               {/* 15 Dec design: plain-word rows carry no glyph and start on the reply's column. */}
@@ -2937,7 +2939,12 @@ export function InlineToolRow(props: {
                 fg={props.failed ? props.errorColor : props.color}
                 attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
               >
-                {props.failed && !props.complete ? (props.failure ?? props.children) : props.children}
+                {props.stopped && !props.complete
+                  ? props.pending
+                  : props.failed && !props.complete
+                    ? (props.failure ?? props.children)
+                    : props.children}
+                {props.stopped ? ": stopped" : ""}
               </text>
             </box>
           </Show>
