@@ -35,4 +35,13 @@ describe("run startup deadline (10-22)", () => {
       delete process.env.PRAEX_RUN_START_TIMEOUT
     }
   })
+
+  test("stops the parent StartupWatch before entering --hyper-verify", async () => {
+    const src = await Bun.file(new URL("../../../src/cli/cmd/run.ts", import.meta.url)).text()
+    const hvIdx = src.indexOf('if (args["hyper-verify"]) {')
+    const runIdx = src.indexOf("await runHyperVerify(", hvIdx)
+    expect(hvIdx).toBeGreaterThan(0)
+    expect(runIdx).toBeGreaterThan(hvIdx)
+    expect(src.slice(hvIdx, runIdx)).toContain("StartupWatch.stop()")
+  })
 })

@@ -1126,6 +1126,8 @@ export const RunCommand = effectCmd({
       }
 
       if (args["hyper-verify"]) {
+        // Parent startup is complete; child branches run their own StartupWatch deadlines.
+        StartupWatch.stop()
         if (!message.trim()) {
           die("You must provide a prompt message when using --hyper-verify")
         }
