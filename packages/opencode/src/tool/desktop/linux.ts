@@ -99,6 +99,12 @@ def text_of(node):
     count = Atspi.Text.get_character_count(iface)
     return Atspi.Text.get_text(iface, 0, min(count, TEXT)) + ("..." if count > TEXT else "")
 
+def secret(node):
+    # GTK 4 shows a masked entry as a plain text field that reads as dots
+    if node.get_role_name() == "password text": return True
+    value = text_of(node)
+    return bool(value) and set(value.rstrip(".")) <= {"\u2022", "\u25cf", "*"} and has(node, S.EDITABLE)
+
 def name_of(node):
     name = (node.get_name() or "").strip()
     if not name:
@@ -114,28 +120,30 @@ def actions_of(node):
     return [Atspi.Action.get_action_name(iface, i) or "" for i in range(Atspi.Action.get_n_actions(iface))]
 
 def describe(node, path):
-    role, name = node.get_role_name(), name_of(node)
-    secret = role == "password text"
-    value = None if secret else text_of(node)
+    hide = secret(node)
+    role, name = "password text" if hide else node.get_role_name(), name_of(node)
+    value = None if hide else text_of(node)
     states = [label for state, label in ((S.FOCUSED, "focused"), (S.CHECKED, "checked"), (S.SELECTED, "selected"), (S.EXPANDED, "expanded")) if has(node, state)]
     if not has(node, S.SENSITIVE) and not has(node, S.ENABLED): states.append("disabled")
-    item = {"path": path, "role": role, "name": name, "states": states, "editable": not secret and has(node, S.EDITABLE)}
+    item = {"path": path, "role": role, "name": name, "states": states, "editable": not hide and has(node, S.EDITABLE)}
     if value and value.strip() and value.strip() != name: item["value"] = value
     return item
 
 def read(window):
-    found, stack, until = [], [(window["node"], window["path"])], time.time() + 5
+    found, stack, until = [], [(window["node"], window["path"], "")], time.time() + 5
     while stack:
-        node, path = stack.pop()
+        node, path, above = stack.pop()
         try:
             if node is not window["node"]:
                 if not has(node, S.SHOWING): continue
                 item = describe(node, path)
+                if item["role"] == "label" and item["name"] == above: continue
+                above = item["name"] or above
                 if item["role"] not in SKIP and (item["name"] or item.get("value") or item["editable"] or item["role"] == "password text"):
                     if len(found) >= LIMIT or time.time() > until: return found, True
                     found.append(item)
                 if item["role"] in MENU: continue
-            stack.extend(reversed([(child, "%s/%d" % (path, i)) for i, child in kids(node)]))
+            stack.extend(reversed([(child, "%s/%d" % (path, i), above) for i, child in kids(node)]))
         except Exception:
             continue
     return found, False
@@ -190,8 +198,8 @@ try:
     for index in parts[1:]:
         node = node.get_child_at_index(index)
     role = node.get_role_name()
+    if secret(node): out({"error": "password"})
     if role != want["role"] or name_of(node) != want["name"]: out({"error": "gone"})
-    if role == "password text": out({"error": "password"})
     if not has(node, S.SHOWING) and role not in MENU: out({"error": "hidden"})
     if not has(node, S.SENSITIVE) and not has(node, S.ENABLED): out({"error": "disabled"})
 except Exception:
@@ -244,7 +252,7 @@ const ERRORS: Record<string, string> = {
   password: "Password fields are for the user to fill in.",
   readonly: "That element does not take text.",
   disabled: "That element is disabled.",
-  noaction: "That element cannot be pressed.",
+  noaction: "The application offers no way to press that element without the mouse.",
   refused: "The application did not accept it.",
   unchanged: "The field did not take the text.",
   noapp: "No installed application has that name.",
