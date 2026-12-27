@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  answerAfter,
   applyPilotSseEvent,
   buildPilotPromptParts,
   buildSidecarUrl,
@@ -317,5 +318,59 @@ describe("Pilot HUD formatting helpers", () => {
     expect(getPilotAssistantText(hydrated)).toBe("All tests green; 2 PRs ready.")
     expect(hydrated.tools).toHaveLength(1)
     expect(hydrated.tools[0]?.label).toBe("Checked git log")
+  })
+})
+
+describe("Pilot calls", () => {
+  const text = (messageID: string, id: string, value: string, ended = false) => ({
+    type: "message.part.updated",
+    properties: {
+      part: { type: "text", id, messageID, sessionID: "s1", text: value, time: { start: 1, ...(ended ? { end: 2 } : {}) } },
+    },
+  })
+  const message = (id: string) => ({
+    type: "message.updated",
+    properties: { info: { id, sessionID: "s1", role: "assistant" } },
+  })
+  const after = (...events: Parameters<typeof applyPilotSseEvent>[1][]) =>
+    events.reduce(applyPilotSseEvent, createInitialPilotRunState("s1"))
+
+  test("reads only answers that came after what was said", () => {
+    const state = after(message("m1"), text("m1", "p1", "Old answer."), message("m2"), text("m2", "p2", "New"))
+    expect(answerAfter(state, new Set(["m1"]))).toBe("New")
+    expect(answerAfter(state, new Set())).toBe("Old answer.\nNew")
+    expect(answerAfter(state, new Set(["m1", "m2"]))).toBe("")
+  })
+
+  test("a finished text ends its last sentence, so it is read before the next command runs", () => {
+    expect(answerAfter(after(message("m1"), text("m1", "p1", "I run the tests.")), new Set())).toBe("I run the tests.")
+    expect(answerAfter(after(message("m1"), text("m1", "p1", "I run the tests.", true)), new Set())).toBe(
+      "I run the tests.\n",
+    )
+  })
+
+  test("text that arrives in small pieces belongs to its message too", () => {
+    const delta = {
+      type: "message.part.delta",
+      properties: { sessionID: "s1", messageID: "m1", partID: "p1", field: "text", delta: "Hello" },
+    }
+    expect(answerAfter(after(message("m1"), delta), new Set())).toBe("Hello")
+    expect(answerAfter(after(message("m1"), delta), new Set(["m1"]))).toBe("")
+  })
+
+  test("an answer from before the window was opened is never read", () => {
+    const state = hydratePilotMessages("s1", [
+      { info: { id: "m1", role: "assistant" }, parts: [{ id: "p1", type: "text", text: "Yesterday." }] },
+    ])
+    expect(answerAfter(state, new Set())).toBe("")
+  })
+
+  test("a spoken message tells the model that its answer is heard, without showing that as the user's words", () => {
+    const none = { attachScreen: null, attachWindow: null, attachClipboardText: null, attachClipboardImage: null }
+    const parts = buildPilotPromptParts({ text: "Run the tests", spoken: true, ...none })
+    expect(parts).toHaveLength(2)
+    expect(parts[0]).toEqual({ type: "text", text: "Run the tests" })
+    expect(parts[1]).toMatchObject({ type: "text", synthetic: true })
+    expect(buildPilotPromptParts({ text: "Run the tests", ...none })).toHaveLength(1)
   })
 })

@@ -1,10 +1,6 @@
-// Downloads a speech model once, keeps it on this computer, and turns audio into text. Runs outside the page, so the
-// window stays responsive, and ending it gives all its memory back.
-import * as ort from "onnxruntime-web/wasm"
-import engine from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url&no-inline"
-import engineWasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url"
+// Turns audio into text. Runs outside the page, so the window stays responsive, and ending it gives all its memory back.
 import { best, parseVocab, readTokens, transduce, writeUntilEnd } from "./decode"
-import { downloadBytes, type VoiceFile, type VoiceModel } from "./models"
+import { download, floats, json, open, ort } from "./engine"
 import { RATE } from "./segments"
 import type { WorkerReply, WorkerRequest } from "./voice"
 
@@ -13,58 +9,6 @@ const scope = self as unknown as {
   onmessage: ((event: MessageEvent<WorkerRequest>) => void) | null
 }
 
-ort.env.wasm.wasmPaths = { mjs: engine, wasm: engineWasm }
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, Math.ceil(navigator.hardwareConcurrency / 2)) : 1
-ort.env.logLevel = "error"
-
-const STORE = "praex-voice"
-
-async function read(file: VoiceFile, onBytes: (count: number) => void) {
-  const store = await caches.open(STORE)
-  const saved = await store.match(file.url)
-  if (saved) {
-    const data = new Uint8Array(await saved.arrayBuffer())
-    if (data.length === file.bytes) {
-      onBytes(data.length)
-      return data
-    }
-  }
-  const response = await fetch(file.url).catch(() => undefined)
-  if (!response?.ok || !response.body) throw new Error("The speech model could not be downloaded. Check the connection.")
-  const data = new Uint8Array(file.bytes)
-  let at = 0
-  for (const reader = response.body.getReader(); ; ) {
-    const { done, value } = await reader.read().catch(() => ({ done: true, value: undefined }))
-    if (done || !value || at + value.length > data.length) break
-    data.set(value, at)
-    at += value.length
-    onBytes(value.length)
-  }
-  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", data))
-  if (at !== file.bytes || Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("") !== file.sha256)
-    throw new Error("The download of the speech model was incomplete. Try again.")
-  // a full disk only means that the next start downloads it again
-  await store.put(file.url, new Response(data)).catch(() => undefined)
-  return data
-}
-
-async function download(model: VoiceModel) {
-  const total = downloadBytes(model)
-  let done = 0
-  let told = 0
-  const files: Record<string, Uint8Array> = {}
-  for (const [name, file] of Object.entries(model.files))
-    files[name] = await read(file, (count) => {
-      done += count
-      if (done - told < total / 200) return
-      told = done
-      scope.postMessage({ type: "progress", done, total })
-    })
-  return files
-}
-
-const open = (data: Uint8Array) => ort.InferenceSession.create(data, { executionProviders: ["wasm"] })
-const floats = (data: Float32Array, dims: number[]) => new ort.Tensor("float32", data, dims)
 const int64 = (value: number, dims: number[]) => new ort.Tensor("int64", BigInt64Array.of(BigInt(value)), dims)
 const int32 = (value: number, dims: number[]) => new ort.Tensor("int32", Int32Array.of(value), dims)
 
@@ -73,7 +17,7 @@ type Reader = (audio: Float32Array) => Promise<string>
 async function moonshine(files: Record<string, Uint8Array>): Promise<Reader> {
   const encoder = await open(files.encoder!)
   const decoder = await open(files.decoder!)
-  const vocab = (JSON.parse(new TextDecoder().decode(files.words)) as { model: { vocab: Record<string, number> } }).model
+  const vocab = (json(files.words!) as { model: { vocab: Record<string, number> } }).model
   const words: string[] = []
   for (const [word, id] of Object.entries(vocab.vocab)) words[id] = word
   const HEADS = 8
@@ -146,7 +90,9 @@ scope.onmessage = ({ data: request }) => {
   queue = queue
     .then(async () => {
       if (request.type === "load") {
-        const files = await download(request.model)
+        const files = await download(request.model, (progress) =>
+          scope.postMessage({ type: "progress", ...progress }),
+        )
         // audio may come now; it waits in the queue until the model is open
         scope.postMessage({ type: "stored" })
         reader = request.model.kind === "moonshine" ? moonshine(files) : parakeet(files)

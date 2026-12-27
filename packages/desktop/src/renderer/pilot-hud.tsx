@@ -18,7 +18,9 @@ import type {
   PulseTriggerType,
   ServerReadyData,
 } from "../preload/types"
+import { followEvents } from "./pilot-events"
 import {
+  answerAfter,
   applyPilotSseEvent,
   buildPilotPromptParts,
   buildSidecarUrl,
@@ -38,11 +40,14 @@ import {
   type PilotPermissionCard,
   type PilotRunState,
 } from "./pilot-hud-state"
-import { openMicrophone, openWorker } from "./voice/browser"
-import { downloadSize, VOICE_MODELS, voiceModel, type VoiceModel } from "./voice/models"
+import { openMicrophone, openOutput, openSpeechWorker, openWorker } from "./voice/browser"
+import { createCall, type CallState } from "./voice/call"
+import { downloadSize, SPEECH_MODEL, VOICE_MODELS, voiceModel, type VoiceModel } from "./voice/models"
+import { createSpeaker } from "./voice/speaker"
 import { createVoice, type VoiceState } from "./voice/voice"
 
 const VOICE_CHOICE = "praex.voice.model"
+const VOICE_ANSWERS = "praex.voice.answers" // set once someone agreed to download the voice for calls
 const VOICE_IDLE_MS = 5 * 60_000
 
 const SCHEDULE_PRESETS = ["weekdays 08:30", "weekdays 09:00", "daily 09:00", "every 4h", "every 6h"] as const
@@ -116,10 +121,19 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   const [capturing, setCapturing] = createSignal(false)
 
   const [voiceState, setVoiceState] = createSignal<VoiceState>({ kind: "off" })
-  const [voiceChoiceOpen, setVoiceChoiceOpen] = createSignal(false)
+  const [voiceChoiceOpen, setVoiceChoiceOpen] = createSignal<"mic" | "call">()
   const [voiceChoice, setVoiceChoice] = createSignal(voiceModel(localStorage.getItem(VOICE_CHOICE)))
-  const listening = createMemo(() => voiceState().kind === "listening")
+  const [voiceAnswers, setVoiceAnswers] = createSignal(localStorage.getItem(VOICE_ANSWERS) !== null)
+  const [callState, setCallState] = createSignal<CallState>({ kind: "off" })
+  const [heard, setHeard] = createSignal("")
+  const [knownAnswers, setKnownAnswers] = createSignal<ReadonlySet<string>>(new Set())
+  const onCall = createMemo(() => callState().kind !== "off")
+  const listening = createMemo(() => !onCall() && voiceState().kind === "listening")
   const voiceNote = createMemo(() => {
+    const calling = callState()
+    if (calling.kind === "loading") return `Getting the call ready: ${calling.percent}%`
+    if (calling.kind === "on") return heard() ? `Heard: ${heard()}` : "On a call. Talk when you want, also over the answer."
+    if (calling.problem) return calling.problem
     const state = voiceState()
     if (state.kind === "loading") return `Getting the speech model ready: ${state.percent}%`
     if (state.kind === "finishing") return "Reading your last words..."
@@ -127,11 +141,31 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     return state.problem
   })
   const voice = createVoice({
-    onText: (text) => setPrompt([prompt().trim(), text].filter(Boolean).join(" ")),
-    onState: setVoiceState,
+    onText(text) {
+      if (call.active()) return call.heard(text)
+      if (text) setPrompt([prompt().trim(), text].filter(Boolean).join(" "))
+    },
+    onTalking: () => call.talking(),
+    onState(state) {
+      setVoiceState(state)
+      call.voiceState(state)
+    },
     openWorker,
     openMicrophone,
     idleMs: VOICE_IDLE_MS,
+  })
+  const call = createCall({
+    voice,
+    speaker: createSpeaker({
+      model: SPEECH_MODEL,
+      openWorker: openSpeechWorker,
+      openOutput,
+      onProblem: (problem) => call.end(problem),
+      idleMs: VOICE_IDLE_MS,
+    }),
+    onState: setCallState,
+    send: (text) => void sendSpoken(text),
+    stop: () => isRunning() && void abortRun(),
   })
 
   const [run, setRun] = createSignal<PilotRunState>(createInitialPilotRunState())
@@ -245,22 +279,59 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
     const model = voiceChoice()
     if (!model) {
-      setVoiceChoiceOpen(!voiceChoiceOpen())
+      setVoiceChoiceOpen(voiceChoiceOpen() === "mic" ? undefined : "mic")
       return
     }
     voice.start(model)
   }
 
+  function toggleCall() {
+    if (call.active()) {
+      call.end()
+      return
+    }
+    const model = voiceChoice()
+    if (!model || !voiceAnswers()) {
+      setVoiceChoiceOpen(voiceChoiceOpen() === "call" ? undefined : "call")
+      return
+    }
+    startCall(model)
+  }
+
+  function startCall(model: VoiceModel) {
+    voice.cancel()
+    setHeard("")
+    setKnownAnswers(new Set(run().assistantMessageIDs))
+    call.start(model)
+  }
+
   function chooseVoice(model: VoiceModel) {
+    const calling = voiceChoiceOpen() === "call"
     localStorage.setItem(VOICE_CHOICE, model.id)
     setVoiceChoice(model)
-    setVoiceChoiceOpen(false)
-    voice.start(model)
+    setVoiceChoiceOpen(undefined)
+    if (!calling) {
+      voice.start(model)
+      return
+    }
+    localStorage.setItem(VOICE_ANSWERS, "yes")
+    setVoiceAnswers(true)
+    startCall(model)
   }
 
   function changeVoice() {
+    const calling = call.active()
+    call.end()
     voice.cancel()
-    setVoiceChoiceOpen(true)
+    setVoiceChoiceOpen(calling ? "call" : "mic")
+  }
+
+  function voiceDownload(model: VoiceModel) {
+    const missing = [
+      ...(voiceChoice()?.id === model.id ? [] : [model]),
+      ...(voiceChoiceOpen() === "call" && !voiceAnswers() ? [SPEECH_MODEL] : []),
+    ]
+    return missing.length > 0 ? `${model.label} (${downloadSize(...missing)})` : model.label
   }
 
   async function refreshPulse() {
@@ -401,51 +472,17 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
   }
 
-  async function connectSse(server: ServerReadyData, dir: string) {
+  function connectSse(server: ServerReadyData, dir: string) {
     closeSse()
     const controller = new AbortController()
     sseController = controller
-    const headers: Record<string, string> = { Accept: "text/event-stream" }
     const auth = sidecarAuthHeader(server.username, server.password)
-    if (auth) headers.Authorization = auth
-
-    try {
-      const res = await fetch(buildSidecarUrl(server.url, "/event", dir), {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      })
-      if (!res.ok || !res.body) return
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-
-      while (!controller.signal.aborted) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const frames = buffer.split(/\r?\n\r?\n/)
-        buffer = frames.pop() ?? ""
-        for (const frame of frames) {
-          const dataLines = frame
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-          if (dataLines.length === 0) continue
-          try {
-            const parsed = JSON.parse(dataLines.join("\n")) as {
-              type?: string
-              properties?: Record<string, unknown>
-            }
-            setRun((prev) => applyPilotSseEvent(prev, parsed))
-          } catch {
-            // Ignore heartbeat or non-JSON frames
-          }
-        }
-      }
-    } catch {
-      // Aborted on stop/reset/close
-    }
+    return followEvents({
+      url: buildSidecarUrl(server.url, "/event", dir),
+      headers: auth ? { Authorization: auth } : {},
+      signal: controller.signal,
+      onEvent: (event) => setRun((prev) => applyPilotSseEvent(prev, event)),
+    })
   }
 
   async function submitPrompt(override?: {
@@ -455,17 +492,18 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     scope?: PilotMiniScope
     model?: string
     forceFresh?: boolean
-  }) {
+  }, spoken?: string) {
     const server = props.sidecar()
     if (!server) {
       setActionNotice({ ok: false, text: "Praex local server is still starting. Try again in a moment." })
       return
     }
     // the last words may still be on their way to the prompt
-    if (!override) await voice.finish()
-    const text = (override?.text ?? prompt()).trim()
+    if (!override && !call.active()) await voice.finish()
+    const text = (override?.text ?? spoken ?? prompt()).trim()
     const parts = buildPilotPromptParts({
       text,
+      spoken: spoken !== undefined,
       attachScreen: override ? null : attachScreen(),
       attachWindow: override ? null : attachWindow(),
       attachClipboardText: override ? null : attachClipboardText(),
@@ -473,7 +511,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     })
     if (parts.length === 0) return
 
-    voice.cancel()
+    if (!call.active()) voice.cancel()
     setWindowPickerOpen(false)
     setActivePanel("none")
     setDrawer("none")
@@ -531,8 +569,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         assistantMessageIDs: prev.sessionID === sessionID ? prev.assistantMessageIDs : [],
       }))
 
-      // Connect SSE stream before posting prompt_async so early deltas and permission prompts are never missed.
-      void connectSse(server, dir)
+      // events first: without the start of the answer nothing of it is shown
+      await connectSse(server, dir)
 
       const payload = JSON.stringify({ parts, ...(modelRef ? { model: modelRef } : {}) })
       let promptRes = await fetch(
@@ -569,7 +607,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       }
 
       if (!override) {
-        setPrompt("")
+        if (spoken === undefined) setPrompt("")
         setAttachScreen(null)
         setAttachWindow(null)
         setAttachClipboardText(null)
@@ -583,6 +621,39 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         error: error instanceof Error ? error.message : String(error),
       }))
     }
+  }
+
+  /** Something said in a call. While Praex is working it is added to that work. */
+  async function sendSpoken(text: string) {
+    setHeard(text)
+    setKnownAnswers(new Set(run().assistantMessageIDs))
+    const server = props.sidecar()
+    const sessionID = run().sessionID
+    if (!server || !sessionID || !isRunning()) return submitPrompt(undefined, text)
+    const headers: Record<string, string> = { "Content-Type": "application/json" }
+    const auth = sidecarAuthHeader(server.username, server.password)
+    if (auth) headers.Authorization = auth
+    const parts = buildPilotPromptParts({
+      text,
+      spoken: true,
+      attachScreen: attachScreen(),
+      attachWindow: attachWindow(),
+      attachClipboardText: attachClipboardText(),
+      attachClipboardImage: attachClipboardImage(),
+    })
+    const sent = await fetch(
+      buildSidecarUrl(server.url, `/session/${encodeURIComponent(sessionID)}/prompt_async`, directory()),
+      { method: "POST", headers, body: JSON.stringify({ parts }) },
+    ).catch(() => null)
+    if (!sent?.ok) {
+      setActionNotice({ ok: false, text: "Praex did not get your last words. Say them again." })
+      call.chime()
+      return
+    }
+    setAttachScreen(null)
+    setAttachWindow(null)
+    setAttachClipboardText(null)
+    setAttachClipboardImage(null)
   }
 
   async function abortRun() {
@@ -1010,8 +1081,9 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
 
   function resetHud() {
     closeSse()
+    call.end()
     voice.cancel()
-    setVoiceChoiceOpen(false)
+    setVoiceChoiceOpen(undefined)
     setRun(createInitialPilotRunState())
     setDrawer("none")
     setActivePanel("none")
@@ -1067,6 +1139,10 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       setDrawer("none")
       return
     }
+    if (call.speaking()) {
+      call.hush()
+      return
+    }
     if (isRunning()) {
       void abortRun()
       return
@@ -1093,10 +1169,19 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       hasError: Boolean(run().error || actionNotice()),
       showPostActions: showPostActions(),
       drawerOpen: drawer(),
-      voiceChoiceOpen: voiceChoiceOpen(),
+      voiceChoiceOpen: voiceChoiceOpen() !== undefined,
     })
     void window.api.pilot.resize(targetHeight).catch(() => undefined)
   })
+
+  createEffect(() => call.answer(answerAfter(run(), knownAnswers()), !isRunning()))
+
+  // someone on a call may not be looking at the screen
+  createEffect((waiting: number) => {
+    const now = run().permissions.length + (run().status === "error" ? 1 : 0)
+    if (now > waiting) call.chime()
+    return now
+  }, 0)
 
   createEffect(() => {
     assistantText()
@@ -1125,8 +1210,12 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       focusInput()
     })
     window.addEventListener("keydown", handleGlobalKeyDown)
-    // a hidden Pilot does not listen
-    const onVisibility = () => document.hidden && voice.cancel()
+    // a hidden Pilot does not listen; for a screenshot it is hidden only for a moment
+    const onVisibility = () => {
+      if (!document.hidden || capturing()) return
+      call.end()
+      voice.cancel()
+    }
     document.addEventListener("visibilitychange", onVisibility)
 
     onCleanup(() => {
@@ -1134,6 +1223,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       window.removeEventListener("keydown", handleGlobalKeyDown)
       document.removeEventListener("visibilitychange", onVisibility)
       closeSse()
+      call.end()
       voice.cancel()
     })
   })
@@ -1389,19 +1479,36 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           }}
         />
 
+        <Show when={!onCall()}>
+          <button
+            type="button"
+            aria-pressed={listening()}
+            onClick={toggleVoice}
+            title={listening() ? "Stop listening" : "Talk instead of typing. Your voice stays on this computer."}
+            class="px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1"
+            style={{
+              background: listening() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
+              color: listening() ? "#ffffff" : "var(--text-base, #d8d3d0)",
+              border: "1px solid var(--border-weak-base, #252128)",
+            }}
+          >
+            {listening() ? "Listening..." : "Mic"}
+          </button>
+        </Show>
+
         <button
           type="button"
-          aria-pressed={listening()}
-          onClick={toggleVoice}
-          title={listening() ? "Stop listening" : "Talk instead of typing. Your voice stays on this computer."}
+          aria-pressed={onCall()}
+          onClick={toggleCall}
+          title={onCall() ? "End the call" : "Talk with Praex: it answers out loud. Your voice stays on this computer."}
           class="px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
-            background: listening() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
-            color: listening() ? "#ffffff" : "var(--text-base, #d8d3d0)",
+            background: onCall() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
+            color: onCall() ? "#ffffff" : "var(--text-base, #d8d3d0)",
             border: "1px solid var(--border-weak-base, #252128)",
           }}
         >
-          {listening() ? "Listening..." : "Mic"}
+          {onCall() ? "End call" : "Call"}
         </button>
 
         <Show
@@ -1510,15 +1617,15 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
 
         <Show when={voiceNote()}>
           <span
-            class="text-[11px] ml-1"
+            class="text-[11px] ml-1 truncate max-w-[300px]"
             style={{ color: "var(--text-base, #d8d3d0)" }}
-            title={voiceChoice()?.about}
+            title={[voiceChoice()?.about, onCall() ? SPEECH_MODEL.about : ""].filter(Boolean).join("\n")}
             aria-live="polite"
           >
             {voiceNote()}
           </span>
         </Show>
-        <Show when={voiceState().kind === "loading" || listening()}>
+        <Show when={onCall() || voiceState().kind === "loading" || listening()}>
           <button
             type="button"
             onClick={changeVoice}
@@ -1540,7 +1647,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
               <button
                 type="button"
                 onClick={() => chooseVoice(model)}
-                title={model.about}
+                title={voiceChoiceOpen() === "call" ? `${model.about}\n${SPEECH_MODEL.about}` : model.about}
                 class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                 style={{
                   background: "var(--surface-base, rgba(255,255,255,0.04))",
@@ -1548,13 +1655,13 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   border: "1px solid var(--border-weak-base, #252128)",
                 }}
               >
-                {`${model.label} (${downloadSize(model)})`}
+                {voiceDownload(model)}
               </button>
             )}
           </For>
           <button
             type="button"
-            onClick={() => setVoiceChoiceOpen(false)}
+            onClick={() => setVoiceChoiceOpen(undefined)}
             class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
             style={{ color: "var(--text-weak, #9d9599)" }}
           >

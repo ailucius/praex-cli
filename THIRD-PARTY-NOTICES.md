@@ -49,14 +49,17 @@ published by Fontsource. Upstream: https://fonts.google.com/specimen/Marcellus
 
 ## Speech models
 
-The desktop app can turn speech into text on the user's own computer. It downloads the chosen model from Hugging Face the
-first time; the models are not part of this repository or of the installers.
+The desktop app can turn speech into text, and read answers aloud, on the user's own computer. It downloads the chosen
+models from Hugging Face the first time; they are not part of this repository or of the installers.
 
 - Moonshine base by Useful Sensors, MIT license. Upstream: https://huggingface.co/UsefulSensors/moonshine-base,
   files from https://huggingface.co/onnx-community/moonshine-base-ONNX
 - Parakeet TDT 0.6B v3 by NVIDIA, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), converted to
   ONNX and quantized to 8 bits. Upstream: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3, files from
   https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
+- Supertonic 3 by Supertone, the voice for answers, licensed under the OpenRAIL-M license. Its use restrictions
+  (Attachment A of the license) also apply to everyone who uses the voice in Praex. Upstream and license:
+  https://huggingface.co/Supertone/supertonic-3
 
 They run on ONNX Runtime Web by Microsoft, MIT license (https://github.com/microsoft/onnxruntime).
 

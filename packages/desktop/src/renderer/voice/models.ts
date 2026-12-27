@@ -1,4 +1,5 @@
-// The speech models someone can choose from. Both run on this computer; nothing that is said leaves it.
+// The speech models: two to choose from that listen, one that answers. All run on this computer; nothing that is said
+// leaves it.
 // Files are pinned to one version of the model and checked before use.
 
 export type VoiceFile = { url: string; bytes: number; sha256: string }
@@ -72,9 +73,58 @@ export const VOICE_MODELS: readonly VoiceModel[] = [
   },
 ]
 
+const SUPERTONIC =
+  "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/"
+
+export type SpeechModel = typeof SPEECH_MODEL
+export const SPEECH_MODEL = {
+  about:
+    "Supertonic 3 by Supertone, OpenRAIL-M license. Its use restrictions apply to you too, for example no imitating " +
+    "a person without their consent: huggingface.co/Supertone/supertonic-3",
+  files: {
+    settings: {
+      url: SUPERTONIC + "onnx/tts.json",
+      bytes: 8_253,
+      sha256: "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+    },
+    letters: {
+      url: SUPERTONIC + "onnx/unicode_indexer.json",
+      bytes: 277_676,
+      sha256: "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f",
+    },
+    speaker: {
+      url: SUPERTONIC + "voice_styles/F1.json",
+      bytes: 292_046,
+      sha256: "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2",
+    },
+    length: {
+      url: SUPERTONIC + "onnx/duration_predictor.onnx",
+      bytes: 3_700_147,
+      sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+    },
+    text: {
+      url: SUPERTONIC + "onnx/text_encoder.onnx",
+      bytes: 36_416_150,
+      sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
+    },
+    sound: {
+      url: SUPERTONIC + "onnx/vector_estimator.onnx",
+      bytes: 256_534_781,
+      sha256: "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c",
+    },
+    wave: {
+      url: SUPERTONIC + "onnx/vocoder.onnx",
+      bytes: 101_424_195,
+      sha256: "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba",
+    },
+  } satisfies Record<string, VoiceFile>,
+}
+
 export const voiceModel = (id: string | null) => VOICE_MODELS.find((model) => model.id === id)
 
-export const downloadBytes = (model: VoiceModel) =>
-  Object.values(model.files).reduce((sum, file) => sum + file.bytes, 0)
+type Download = { files: Record<string, VoiceFile> }
 
-export const downloadSize = (model: VoiceModel) => `${Math.round(downloadBytes(model) / 1e6)} MB`
+export const downloadBytes = (...models: Download[]) =>
+  models.flatMap((model) => Object.values(model.files)).reduce((sum, file) => sum + file.bytes, 0)
+
+export const downloadSize = (...models: Download[]) => `${Math.round(downloadBytes(...models) / 1e6)} MB`

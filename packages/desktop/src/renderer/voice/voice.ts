@@ -19,7 +19,10 @@ export type VoiceState =
 type Worker = { send: (request: WorkerRequest) => void; stop: () => void }
 
 export function createVoice(input: {
+  /** Called for every sentence, with an empty text when nothing could be understood. */
   onText: (text: string) => void
+  /** Called when someone starts to talk; a call of `onText` always follows. */
+  onTalking?: () => void
   onState: (state: VoiceState) => void
   openWorker: (onReply: (reply: WorkerReply) => void) => Worker
   openMicrophone: (onAudio: (audio: Float32Array) => void) => Promise<() => void>
@@ -28,7 +31,13 @@ export function createVoice(input: {
   let worker: Worker | undefined
   let loaded: string | undefined // the model in `worker`, once its files are here
   let session:
-    | { segmenter: ReturnType<typeof createSegmenter>; close?: () => void; finished?: Promise<void>; done?: () => void }
+    | {
+        segmenter: ReturnType<typeof createSegmenter>
+        talking?: boolean
+        close?: () => void
+        finished?: Promise<void>
+        done?: () => void
+      }
     | undefined
   let idle: ReturnType<typeof setTimeout> | undefined
   let lastId = 0
@@ -62,7 +71,11 @@ export function createVoice(input: {
     if (!current) return
     const close = await input
       .openMicrophone((audio) => {
-        if (session === current && !current.done) current.segmenter.push(audio).forEach(read)
+        if (session !== current || current.done) return
+        current.segmenter.push(audio).forEach(read)
+        const talking = current.segmenter.talking()
+        if (talking && !current.talking) input.onTalking?.()
+        current.talking = talking
       })
       .catch((error: unknown) => {
         if (session === current) end(microphoneProblem(error))
@@ -80,7 +93,7 @@ export function createVoice(input: {
     }
     if (reply.type === "text") {
       if (!waiting.delete(reply.id)) return
-      if (reply.text) input.onText(reply.text)
+      input.onText(reply.text)
       if (session?.done && waiting.size === 0) end()
       return
     }
@@ -92,10 +105,12 @@ export function createVoice(input: {
 
   return {
     active: () => session !== undefined,
-    start(model: VoiceModel) {
+    /** Whether more words are on their way: someone is talking, or the last sentence is still being read. */
+    hearing: () => waiting.size > 0 || session?.segmenter.talking() === true,
+    start(model: VoiceModel, pause?: number) {
       if (session) return
       clearTimeout(idle)
-      session = { segmenter: createSegmenter() }
+      session = { segmenter: createSegmenter(pause) }
       if (loaded === model.id) return void listen()
       unload()
       let current: Worker | undefined

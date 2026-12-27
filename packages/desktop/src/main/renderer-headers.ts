@@ -58,7 +58,7 @@ export function isolationHeaders(url: string, devUrl = process.env.ELECTRON_REND
   if (!isRendererUrl(url, false, devUrl)) return {}
   const { pathname, searchParams } = new URL(url)
   const page = pathname.endsWith(".html") && searchParams.get("pilot") === "1"
-  if (!page && !/\/(voice-worker|ort-wasm)[^/]*$/.test(pathname)) return {}
+  if (!page && !/\/((voice|speech)-worker|ort-wasm)[^/]*$/.test(pathname)) return {}
   return {
     ...(page ? { "Cross-Origin-Opener-Policy": "same-origin" } : {}),
     "Cross-Origin-Embedder-Policy": "credentialless",
