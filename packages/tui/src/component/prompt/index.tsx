@@ -1324,8 +1324,10 @@ export function Prompt(props: PromptProps) {
         console.log("Creating a session failed:", res.error)
 
         toast.show({
-          message: "Creating a session failed. Open console for more details.",
+          title: "Couldn't start the session",
+          message: errorMessage(res.error),
           variant: "error",
+          duration: 10_000,
         })
 
         return true

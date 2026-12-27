@@ -52,6 +52,9 @@ export function FormatError(input: unknown): string | undefined {
   if (databaseBusy(input))
     return "The Praex database is busy: another Praex process (a TUI, the desktop app or another run) is writing to it. Try again in a moment."
 
+  // by name: the server module is not loaded just to print an error
+  if (input instanceof Error && input.name === "PortError") return input.message
+
   // CliError: domain failure surfaced from an effectCmd handler via fail("...")
   if (isTaggedError(input, "CliError")) {
     if (typeof input.exitCode === "number") process.exitCode = input.exitCode
