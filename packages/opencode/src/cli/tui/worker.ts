@@ -19,6 +19,17 @@ import { exitTestBrowsers } from "@/hands/local/backend"
 
 Heap.start()
 
+// Bun ends a worker thread at the first failure nobody handles, and the screen would wait for its answers for ever. A
+// background task (a plugin's, say) must not take the whole engine with it.
+const failed = (error: unknown) =>
+  void AppRuntime.runPromise(
+    Effect.logError("background task failed", {
+      error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    }),
+  ).catch(() => {})
+process.on("unhandledRejection", failed)
+process.on("uncaughtException", failed)
+
 // This worker is a terminal's, also when it opens a listener (`--port`, `--mdns`): label its sessions before
 // Server.listen would claim them for an app (the first label stays).
 SessionLive.start("terminal")

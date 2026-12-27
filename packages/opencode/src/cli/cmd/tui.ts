@@ -150,6 +150,10 @@ export const TuiThreadCommand = cmd({
       process.on("SIGUSR2", reload)
 
       let stopped = false
+      worker.addEventListener("close", () => {
+        if (!stopped)
+          client.close(new Error("Praex's engine stopped. Close Praex and run praex -c to go on from here."))
+      })
       const stop = async () => {
         if (stopped) return
         stopped = true
@@ -170,9 +174,17 @@ export const TuiThreadCommand = cmd({
         network.port !== 0 ||
         network.hostname !== "127.0.0.1"
 
-      const transport = external
+      const address = external
+        ? await client.call("server", network).catch((error) => {
+            UI.error(errorMessage(error))
+            process.exitCode = 1
+          })
+        : undefined
+      if (external && !address) return await stop()
+
+      const transport = address
         ? {
-            url: (await client.call("server", network)).url,
+            url: address.url,
             fetch: undefined,
             events: undefined,
           }

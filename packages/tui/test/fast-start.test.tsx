@@ -38,8 +38,10 @@ setDefaultTimeout(40_000)
 const folders: string[] = []
 let ask = false
 let talks = [session]
+let refuse = ""
 afterEach(async () => {
   ask = false
+  refuse = ""
   talks = [session]
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true })
 })
@@ -105,6 +107,7 @@ async function app(
     sent.push(`${request.method} ${at}`)
     if (request.method === "POST") {
       const body = await request.text()
+      if (refuse && at === "/session") throw new Error(refuse)
       if (at.startsWith("/session")) sent.push(body)
       return json(at === "/session" ? session : {})
     }
@@ -229,6 +232,18 @@ test("a message sent too early waits, then goes out once", () =>
     expect(await screen.until(() => screen.sent.some((x) => x.includes("fix the bug")))).toBe(true)
     await Bun.sleep(100)
     expect(prompts(screen.sent)).toBe(1)
+  }))
+
+test("when a session cannot be made, the screen says why and keeps the message", () =>
+  app({}, async (screen) => {
+    screen.answer()
+    expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
+    refuse = "The engine stopped."
+    await screen.keys.typeText("hello there")
+    screen.keys.pressEnter()
+    expect(await screen.until((x) => x.includes("The engine stopped."))).toBe(true)
+    expect(await screen.frame()).toContain("hello there")
+    expect(await screen.frame()).not.toContain("console")
   }))
 
 test("a message changed after an early Enter is not sent behind the user's back", () =>

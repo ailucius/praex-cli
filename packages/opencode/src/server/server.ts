@@ -76,13 +76,32 @@ export async function listen(opts: ListenOptions): Promise<Listener> {
   // A listening server (the desktop's, `praex serve`) also shows its app the sessions other processes run.
   SessionLive.start("server")
   SessionLive.watch()
-  const listener = await Effect.runPromise(listenEffect(opts))
+  const listener = await Effect.runPromise(listenEffect(opts)).catch((error) => {
+    throw portError(error, opts.port) ?? error
+  })
   return {
     hostname: listener.hostname,
     port: listener.port,
     url: listener.url,
     stop: (close?: boolean) => Effect.runPromiseExit(listener.stop(close)).then(() => undefined),
   }
+}
+
+/** Praex cannot listen on the port, in words for the user: the raw error is a bare "ServeError". */
+export class PortError extends Error {
+  override name = "PortError"
+}
+
+function portError(error: unknown, port: number) {
+  let at = error as { code?: unknown; cause?: unknown } | undefined
+  for (let depth = 0; at && typeof at === "object" && depth < 8; depth++) {
+    if (at.code === "EADDRINUSE")
+      return new PortError(`Port ${port} is already in use. Stop what uses it, or pick another port with --port.`)
+    if (at.code === "EACCES")
+      return new PortError(`Praex may not use port ${port} on this computer. Pick another port with --port.`)
+    at = at.cause as typeof at
+  }
+  return undefined
 }
 
 const listenEffect: (opts: ListenOptions) => Effect.Effect<EffectListener, unknown> = Effect.fn("Server.listen")(

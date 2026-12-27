@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import net from "node:net"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import { FormatError } from "../../src/cli/error"
 import { Server } from "../../src/server/server"
 import { PtyPaths } from "../../src/server/routes/instance/httpapi/groups/pty"
 import { withTimeout } from "../../src/util/timeout"
@@ -163,6 +164,24 @@ async function openPtySocket(listener: Awaited<ReturnType<typeof startListener>>
     closed: new Promise<void>((resolve) => ws.addEventListener("close", () => resolve(), { once: true })),
   }
 }
+
+test("a port that is in use is named, with the way out", async () => {
+  const other = net.createServer()
+  await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve))
+  const port = (other.address() as net.AddressInfo).port
+  try {
+    const error = await Server.listen({ hostname: "127.0.0.1", port }).then(
+      () => undefined,
+      (error) => error,
+    )
+    const line = `Port ${port} is already in use. Stop what uses it, or pick another port with --port.`
+    expect(error?.message).toBe(line)
+    // no "Unexpected error" in front of it in the terminal
+    expect(FormatError(error)).toBe(line)
+  } finally {
+    other.close()
+  }
+})
 
 describe("HttpApi Server.listen", () => {
   testPty("serves HTTP routes and upgrades PTY websocket through Server.listen", async () => {
