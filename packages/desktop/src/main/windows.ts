@@ -16,6 +16,7 @@ import {
   CONTENT_TYPE_OPTIONS_HEADER,
   CSP_HEADER,
   DOCUMENT_POLICY_HEADER,
+  isolationHeaders,
   JS_CALL_STACKS_DOCUMENT_POLICY,
   rendererCsp,
 } from "./renderer-headers"
@@ -325,7 +326,7 @@ export function registerRendererProtocol() {
           "error",
         )
       }
-      return addDocumentPolicy(response, file)
+      return addDocumentPolicy(response, file, request.url)
     } catch (error) {
       writeLog("protocol", "fetch error", { url: request.url, file, error }, "error")
       return new Response("Not found", { status: 404 })
@@ -466,12 +467,17 @@ function wireWindowRecovery(win: BrowserWindow, name: string) {
   })
 }
 
-function addDocumentPolicy(response: Response, file: string) {
-  if (!file.toLowerCase().endsWith(".html")) return response
+function addDocumentPolicy(response: Response, file: string, url: string) {
+  const html = file.toLowerCase().endsWith(".html")
+  const isolation = Object.entries(isolationHeaders(url))
+  if (!html && isolation.length === 0) return response
   const headers = new Headers(response.headers)
-  headers.set(DOCUMENT_POLICY_HEADER, JS_CALL_STACKS_DOCUMENT_POLICY)
-  headers.set(CSP_HEADER, rendererCsp(undefined))
-  headers.set(CONTENT_TYPE_OPTIONS_HEADER, "nosniff")
+  for (const [name, value] of isolation) headers.set(name, value)
+  if (html) {
+    headers.set(DOCUMENT_POLICY_HEADER, JS_CALL_STACKS_DOCUMENT_POLICY)
+    headers.set(CSP_HEADER, rendererCsp(undefined))
+    headers.set(CONTENT_TYPE_OPTIONS_HEADER, "nosniff")
+  }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
