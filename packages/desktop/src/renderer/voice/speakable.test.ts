@@ -73,3 +73,7 @@ test("web addresses, names with underscores and marks", () => {
     "Set MAX TOKENS first, it matters.",
   ])
 })
+
+test("a tag between two words is a space", () => {
+  expect(sentences("Run it once<br>then look at <b>the log</b>.", true)).toEqual(["Run it once then look at the log."])
+})

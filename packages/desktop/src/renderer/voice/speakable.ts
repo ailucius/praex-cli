@@ -59,7 +59,7 @@ function clean(text: string) {
   return text
     .replace(/\]\([^)\s]*\)/g, "") // the address of a link
     .replace(/https?:\/\/(?:www\.)?([^\s/)]+)[^\s)]*/g, "$1")
-    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    .replace(/<\/?[a-zA-Z][^>]*>/g, " ")
     .replace(/[\w.@~-]*(?:\/[\w.@-]+){2,}/g, (path) => path.slice(path.lastIndexOf("/") + 1))
     .replace(FILE, (_, name: string) => name.replaceAll("-", " "))
     .replace(/\s+[–—]\s+/g, ", ")
@@ -68,5 +68,6 @@ function clean(text: string) {
     .replace(/[[\]*`~#<>\\]/g, "")
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, "")
     .replace(/\s+/g, " ")
+    .replace(/ (?=[.,;:!?])/g, "")
     .trim()
 }
