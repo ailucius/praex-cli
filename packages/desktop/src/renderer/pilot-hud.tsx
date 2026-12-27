@@ -86,10 +86,10 @@ function diffLineStyle(line: string): Record<string, string> {
     return { color: "var(--text-weak, #9d9599)" }
   }
   if (line.startsWith("+")) {
-    return { color: "#5fcf9b", background: "rgba(47, 125, 79, 0.14)" }
+    return { color: "var(--text-diff-add-base, #5fcf9b)", background: "rgba(47, 125, 79, 0.14)" }
   }
   if (line.startsWith("-")) {
-    return { color: "#ef7a86", background: "rgba(194, 65, 79, 0.14)" }
+    return { color: "var(--text-diff-delete-strong, #ef7a86)", background: "rgba(194, 65, 79, 0.14)" }
   }
   if (line.startsWith("@@")) {
     return { color: "var(--text-interactive-base, #e384b4)", background: "rgba(116, 26, 80, 0.14)" }
@@ -1331,7 +1331,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   : "rgba(116, 26, 80, 0.14)",
               color:
                 statusBadge().tone === "active" || statusBadge().tone === "warn"
-                  ? "#f4b8d0"
+                  ? "var(--text-strong, #f4b8d0)"
                   : "var(--text-weak, #9d9599)",
             }}
           >
@@ -1371,7 +1371,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="text-[10px] leading-none px-1 py-0.5 rounded font-medium"
                 style={{
                   background: activePanel() === "pulse" ? "rgba(255,255,255,0.22)" : "rgba(192, 52, 127, 0.28)",
-                  color: activePanel() === "pulse" ? "#ffffff" : "#f7d4e6",
+                  color: activePanel() === "pulse" ? "#ffffff" : "var(--text-strong, #f7d4e6)",
                   "font-family": FONT_MONO,
                 }}
               >
@@ -1546,7 +1546,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
             background: attachScreen() ? "rgba(116, 26, 80, 0.28)" : "var(--surface-base, rgba(255,255,255,0.04))",
-            color: attachScreen() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+            color: attachScreen() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border: attachScreen()
               ? `1px solid ${ACCENT}`
               : "1px solid var(--border-weak-base, #252128)",
@@ -1568,7 +1568,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
             background: attachWindow() ? "rgba(116, 26, 80, 0.28)" : "var(--surface-base, rgba(255,255,255,0.04))",
-            color: attachWindow() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+            color: attachWindow() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border: attachWindow()
               ? `1px solid ${ACCENT}`
               : "1px solid var(--border-weak-base, #252128)",
@@ -1601,7 +1601,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 ? "rgba(116, 26, 80, 0.28)"
                 : "var(--surface-base, rgba(255,255,255,0.04))",
             color:
-              attachClipboardText() || attachClipboardImage() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+              attachClipboardText() || attachClipboardImage() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border:
               attachClipboardText() || attachClipboardImage()
                 ? `1px solid ${ACCENT}`
@@ -1791,7 +1791,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded"
                 style={{
                   background: pulse()?.daemon.running ? "rgba(47, 125, 79, 0.16)" : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                  color: pulse()?.daemon.running ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                  color: pulse()?.daemon.running ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                   border: "1px solid var(--border-weak-base, #252128)",
                 }}
               >
@@ -1809,7 +1809,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   background: pulse()?.today.overBudget
                     ? "rgba(224, 164, 100, 0.18)"
                     : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                  color: pulse()?.today.overBudget ? "#e0a464" : "var(--text-base, #d8d3d0)",
+                  color: pulse()?.today.overBudget ? "var(--text-strong, #e0a464)" : "var(--text-base, #d8d3d0)",
                   border: "1px solid var(--border-weak-base, #252128)",
                   "font-family": FONT_MONO,
                 }}
@@ -1922,7 +1922,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                         style={{
                           background: budgetModelInput() === chip.value ? "rgba(116, 26, 80, 0.3)" : "transparent",
-                          color: budgetModelInput() === chip.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                          color: budgetModelInput() === chip.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                           border: "1px solid var(--border-weak-base, #252128)",
                           "font-family": chip.value ? FONT_MONO : FONT_SANS,
                         }}
@@ -2014,7 +2014,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                 class="text-[10px] px-1.5 py-0.5 rounded"
                                 style={{
                                   background: "rgba(116, 26, 80, 0.18)",
-                                  color: "#f2cde0",
+                                  color: "var(--text-strong, #f2cde0)",
                                   "font-family": FONT_MONO,
                                 }}
                               >
@@ -2049,7 +2049,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           <Show when={item.approvalStatus === "merged"}>
                             <span
                               class="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ background: "rgba(47, 125, 79, 0.18)", color: "#7ccf95" }}
+                              style={{ background: "rgba(47, 125, 79, 0.18)", color: "var(--text-diff-add-base, #7ccf95)" }}
                             >
                               Merged
                             </span>
@@ -2077,7 +2077,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                 background: isDiffOpen()
                                   ? "rgba(116, 26, 80, 0.35)"
                                   : "var(--surface-base, rgba(255,255,255,0.06))",
-                                color: isDiffOpen() ? "#fce8f3" : "var(--text-base, #d8d3d0)",
+                                color: isDiffOpen() ? "var(--text-strong, #fce8f3)" : "var(--text-base, #d8d3d0)",
                                 border: "1px solid var(--border-weak-base, #252128)",
                               }}
                             >
@@ -2101,7 +2101,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1"
                               style={{
                                 background: "rgba(194, 65, 79, 0.16)",
-                                color: "#ef7a86",
+                                color: "var(--text-diff-delete-strong, #ef7a86)",
                                 border: "1px solid rgba(194, 65, 79, 0.35)",
                               }}
                             >
@@ -2141,7 +2141,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         </div>
                       </Show>
                       <Show when={item.reason}>
-                        <div class="text-[10px]" style={{ color: "#e0a464" }}>
+                        <div class="text-[10px]" style={{ color: "var(--text-strong, #e0a464)" }}>
                           {item.reason}
                         </div>
                       </Show>
@@ -2170,7 +2170,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               <Show
                                 when={diffResult().ok}
                                 fallback={
-                                  <div class="p-2 text-[11px]" style={{ color: "#ef7a86" }}>
+                                  <div class="p-2 text-[11px]" style={{ color: "var(--text-diff-delete-strong, #ef7a86)" }}>
                                     {!diffResult().ok ? (diffResult() as { ok: false; error: string }).error : ""}
                                   </div>
                                 }
@@ -2224,7 +2224,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                         <div
                                           class="px-2 py-1 text-[10px]"
                                           style={{
-                                            color: "#e0a464",
+                                            color: "var(--text-strong, #e0a464)",
                                             "border-top": "1px solid var(--border-weak-base, #252128)",
                                           }}
                                         >
@@ -2308,7 +2308,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-2 py-1 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: enabled() ? "rgba(47, 125, 79, 0.2)" : ACCENT,
-                            color: enabled() ? "#7ccf95" : "#ffffff",
+                            color: enabled() ? "var(--text-diff-add-base, #7ccf95)" : "#ffffff",
                           }}
                         >
                           {enabled() ? "Scheduled" : "Enable"}
@@ -2471,7 +2471,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: triggerScope() === opt.value ? "rgba(116, 26, 80, 0.32)" : "transparent",
-                            color: triggerScope() === opt.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                            color: triggerScope() === opt.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                             border: "1px solid var(--border-weak-base, #252128)",
                           }}
                         >
@@ -2549,7 +2549,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded"
                           style={{
                             background: "rgba(116, 26, 80, 0.2)",
-                            color: "#f2cde0",
+                            color: "var(--text-strong, #f2cde0)",
                             "font-family": FONT_MONO,
                           }}
                         >
@@ -2588,7 +2588,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                         style={{
                           background: trig.enabled ? "rgba(47, 125, 79, 0.2)" : "var(--surface-base, rgba(255,255,255,0.05))",
-                          color: trig.enabled ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                          color: trig.enabled ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                           border: "1px solid var(--border-weak-base, #252128)",
                         }}
                       >
@@ -2634,12 +2634,12 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         background: ready()
                           ? "rgba(47, 125, 79, 0.16)"
                           : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                        color: ready() ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                        color: ready() ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                         border: "1px solid var(--border-weak-base, #252128)",
                       }}
                     >
                       <span>{bridgeLabel(bridge.kind)}</span>
-                      <span style={{ color: ready() ? "#7ccf95" : "var(--text-weaker, #736c72)" }}>
+                      <span style={{ color: ready() ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weaker, #736c72)" }}>
                         {ready() ? "Ready" : "Not configured"}
                       </span>
                     </span>
@@ -2772,7 +2772,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           {/* Pending Approval Queue */}
           <Show when={pendingMemoriesCount() > 0}>
             <div class="flex flex-col gap-1.5">
-              <h3 class="text-[11px] font-medium m-0" style={{ color: "#e0a464" }}>
+              <h3 class="text-[11px] font-medium m-0" style={{ color: "var(--text-strong, #e0a464)" }}>
                 Pending approval queue ({pendingMemoriesCount()})
               </h3>
               <For each={pulse()?.pendingMemories ?? []}>
@@ -2817,7 +2817,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: "rgba(194, 65, 79, 0.16)",
-                            color: "#ef7a86",
+                            color: "var(--text-diff-delete-strong, #ef7a86)",
                             border: "1px solid rgba(194, 65, 79, 0.35)",
                           }}
                         >
@@ -2914,7 +2914,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                             <Show when={mem.pinned}>
                               <span
                                 class="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                                style={{ background: "rgba(116, 26, 80, 0.28)", color: "#f7d4e6" }}
+                                style={{ background: "rgba(116, 26, 80, 0.28)", color: "var(--text-strong, #f7d4e6)" }}
                               >
                                 Pinned
                               </span>
@@ -2955,7 +2955,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                               style={{
                                 background: mem.pinned ? "rgba(116, 26, 80, 0.25)" : "transparent",
-                                color: mem.pinned ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+                                color: mem.pinned ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
                                 border: "1px solid var(--border-weak-base, #252128)",
                               }}
                             >
@@ -2966,7 +2966,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               aria-label={`Forget memory ${mem.title}`}
                               onClick={() => void handleForgetMemory(mem)}
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
-                              style={{ color: "#ef7a86" }}
+                              style={{ color: "var(--text-diff-delete-strong, #ef7a86)" }}
                             >
                               Forget
                             </button>
@@ -3027,7 +3027,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-1.5 py-0.5 rounded"
                         style={{
                           background: "rgba(116, 26, 80, 0.22)",
-                          color: "#f2cde0",
+                          color: "var(--text-strong, #f2cde0)",
                         }}
                       >
                         {mini.scope}
@@ -3086,18 +3086,18 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             {(card) => (
               <div class="flex flex-col gap-1.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-semibold" style={{ color: "#fce8f3" }}>
+                  <span class="text-xs font-semibold" style={{ color: "var(--text-strong, #fce8f3)" }}>
                     Approval required: {card.permission}
                   </span>
                   <span
                     class="text-[11px] truncate max-w-[260px]"
-                    style={{ color: "#e5b8d0", "font-family": FONT_MONO }}
+                    style={{ color: "var(--text-base, #e5b8d0)", "font-family": FONT_MONO }}
                   >
                     {card.patterns.join(", ")}
                   </span>
                 </div>
                 <Show when={card.detail || card.risk}>
-                  <div class="text-[11px] leading-4 select-text" style={{ color: "#f6d8e8" }}>
+                  <div class="text-[11px] leading-4 select-text" style={{ color: "var(--text-strong, #f6d8e8)" }}>
                     {card.risk || card.detail}
                   </div>
                 </Show>
@@ -3116,8 +3116,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: "var(--surface-raised-base, rgba(255,255,255,0.08))",
-                      color: "#f8f4fa",
-                      border: "1px solid rgba(255,255,255,0.18)",
+                      color: "var(--text-strong, #f8f4fa)",
+                      border: "1px solid var(--border-base, rgba(255,255,255,0.18))",
                     }}
                   >
                     Allow session
@@ -3128,7 +3128,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: "rgba(194, 65, 79, 0.24)",
-                      color: "#ffd6dd",
+                      color: "var(--text-strong, #ffd6dd)",
                       border: "1px solid rgba(194, 65, 79, 0.5)",
                     }}
                   >
@@ -3200,7 +3200,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="text-xs px-2 py-1.5 rounded flex flex-col gap-1"
                 style={{
                   background: notice().ok ? "rgba(47, 125, 79, 0.16)" : "rgba(194, 65, 79, 0.18)",
-                  color: notice().ok ? "#7ccf95" : "#ffd0d8",
+                  color: notice().ok ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-diff-delete-strong, #ffd0d8)",
                 }}
               >
                 <span>{notice().text}</span>
@@ -3348,7 +3348,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: skillScope() === opt.value ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                      color: skillScope() === opt.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                      color: skillScope() === opt.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                       border: "1px solid var(--border-base, #332d36)",
                     }}
                   >
@@ -3385,7 +3385,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: skillModel() === chip.value ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                      color: skillModel() === chip.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                      color: skillModel() === chip.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                       border: "1px solid var(--border-base, #332d36)",
                       "font-family": chip.value ? FONT_MONO : FONT_SANS,
                     }}
@@ -3431,7 +3431,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                   style={{
                     background: scheduleAt() === preset ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                    color: scheduleAt() === preset ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                    color: scheduleAt() === preset ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                     border: "1px solid var(--border-base, #332d36)",
                     "font-family": FONT_MONO,
                   }}

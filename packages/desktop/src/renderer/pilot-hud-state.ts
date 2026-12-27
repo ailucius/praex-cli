@@ -358,12 +358,9 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
       const assistantMessageIDs = state.assistantMessageIDs.includes(info.id)
         ? state.assistantMessageIDs
         : [...state.assistantMessageIDs, info.id]
-      const error = info.error ? extractErrorMessage(info.error) : state.error
-      return {
-        ...state,
-        assistantMessageIDs,
-        ...(info.error ? { status: "error" as const, error } : {}),
-      }
+      // a stopped run also ends with an error ("Aborted"), which is no news to the one who stopped it
+      if (!info.error || state.status === "aborted") return { ...state, assistantMessageIDs }
+      return { ...state, assistantMessageIDs, status: "error", error: extractErrorMessage(info.error) }
     }
     return state
   }
@@ -478,6 +475,7 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
 
   if (type === "session.error") {
     if (props.sessionID && props.sessionID !== state.sessionID) return state
+    if (state.status === "aborted") return { ...state, desktopControlActive: false }
     return {
       ...state,
       status: "error",

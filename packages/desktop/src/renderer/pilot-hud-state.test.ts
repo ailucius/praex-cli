@@ -374,3 +374,18 @@ describe("Pilot calls", () => {
     expect(buildPilotPromptParts({ text: "Run the tests", ...none })).toHaveLength(1)
   })
 })
+
+describe("stopping a run", () => {
+  test("stays stopped when the server reports the stop as an error", () => {
+    const stopped = { ...createInitialPilotRunState("ses_1"), status: "aborted" as const }
+    const error = { name: "MessageAbortedError", data: { message: "Aborted" } }
+    const events = [
+      { type: "session.error", properties: { sessionID: "ses_1", error } },
+      { type: "message.updated", properties: { info: { id: "msg_1", role: "assistant", sessionID: "ses_1", error } } },
+      { type: "session.status", properties: { sessionID: "ses_1", status: { type: "idle" } } },
+    ]
+    const after = events.reduce(applyPilotSseEvent, stopped)
+    expect(after.status).toBe("aborted")
+    expect(after.error).toBeNull()
+  })
+})
