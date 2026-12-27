@@ -29,6 +29,29 @@ export function readTokens(tokens: number[], words: string[]) {
   return new TextDecoder().decode(Uint8Array.from(bytes)).trim()
 }
 
+const ALPHABETS = [/\p{Script=Latin}/u, /\p{Script=Cyrillic}/u, /\p{Script=Greek}/u]
+const SHORT = 2.5 // seconds; in less than this the model can take one language for another
+
+/**
+ * A model for many languages can write a short sentence in the wrong alphabet: "Da, popravi to" came back as
+ * "Да, поправи то". This remembers the alphabet someone speaks in.
+ */
+export function createAlphabet(words: string[]) {
+  let usual: RegExp | undefined
+  return {
+    /** The tokens to read a sentence again without, when its alphabet is unlikely. */
+    unlikely(text: string, seconds: number) {
+      const found = ALPHABETS.find((alphabet) => alphabet.test(text))
+      if (!found || found === usual) return
+      if (!usual || seconds >= SHORT) {
+        usual = found
+        return
+      }
+      return words.flatMap((word, token) => (found.test(word) ? [token] : []))
+    },
+  }
+}
+
 const TOKENS_PER_FRAME = 10
 
 /**

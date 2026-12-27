@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test"
-import { parseVocab, readTokens, transduce, writeUntilEnd } from "./decode"
+import { describe, expect, test } from "bun:test"
+import { createAlphabet, parseVocab, readTokens, transduce, writeUntilEnd } from "./decode"
 
 const words = ["▁Hello", "▁wor", "ld", "<0xC4>", "<0x8D>", "<blk>"]
 
@@ -50,4 +50,35 @@ test("writing stops at the end token or at the limit", async () => {
   const next = [7, 8, 2, 9]
   expect(await writeUntilEnd({ start: 1, end: 2, limit: 10 }, async (_, i) => next[i]!)).toEqual([7, 8])
   expect(await writeUntilEnd({ start: 1, end: 2, limit: 3 }, async () => 5)).toEqual([5, 5, 5])
+})
+
+describe("alphabet", () => {
+  const words = ["\u2581Da", "\u2581Да", ",", "\u2581по"]
+
+  test("a short sentence in another alphabet than the ones before is read again without it", () => {
+    const alphabet = createAlphabet(words)
+    expect(alphabet.unlikely("Možeš li pokrenuti sve testove?", 3.2)).toBeUndefined()
+    expect(alphabet.unlikely("Да, поправи то.", 1.6)).toEqual([1, 3])
+    expect(alphabet.unlikely("Da, popravi to.", 1.6)).toBeUndefined()
+  })
+
+  test("works the other way round too", () => {
+    const alphabet = createAlphabet(words)
+    alphabet.unlikely("Запусти все тесты, пожалуйста.", 3)
+    expect(alphabet.unlikely("Da.", 0.6)).toEqual([0])
+  })
+
+  test("a longer sentence is a change of language", () => {
+    const alphabet = createAlphabet(words)
+    alphabet.unlikely("Run all the tests for me.", 3)
+    expect(alphabet.unlikely("Запусти все тесты, пожалуйста.", 3)).toBeUndefined()
+    expect(alphabet.unlikely("Да.", 0.6)).toBeUndefined()
+  })
+
+  test("the first sentence and numbers decide nothing", () => {
+    const alphabet = createAlphabet(words)
+    expect(alphabet.unlikely("Да.", 0.6)).toBeUndefined()
+    expect(alphabet.unlikely("42", 0.6)).toBeUndefined()
+    expect(alphabet.unlikely("Да.", 0.6)).toBeUndefined()
+  })
 })

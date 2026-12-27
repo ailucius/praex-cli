@@ -1,5 +1,5 @@
 // Turns audio into text. Runs outside the page, so the window stays responsive, and ending it gives all its memory back.
-import { best, parseVocab, readTokens, transduce, writeUntilEnd } from "./decode"
+import { best, createAlphabet, parseVocab, readTokens, transduce, writeUntilEnd } from "./decode"
 import { download, floats, json, open, ort } from "./engine"
 import { RATE } from "./segments"
 import type { WorkerReply, WorkerRequest } from "./voice"
@@ -51,6 +51,7 @@ async function parakeet(files: Record<string, Uint8Array>): Promise<Reader> {
   const encoder = await open(files.encoder!)
   const decoder = await open(files.decoder!)
   const words = parseVocab(new TextDecoder().decode(files.words))
+  const alphabet = createAlphabet(words)
   return async (audio) => {
     const heard = await features.run({ waveforms: floats(audio, [1, audio.length]), waveforms_lens: int64(audio.length, [1]) })
     const encoded = await encoder.run({ audio_signal: heard.features!, length: heard.features_lens! })
@@ -58,28 +59,32 @@ async function parakeet(files: Record<string, Uint8Array>): Promise<Reader> {
     const [, size, stride] = sound.dims as [number, number, number]
     const data = sound.data as Float32Array
     const silent = floats(new Float32Array(1280), [2, 1, 640])
-    let state: [ort.Tensor, ort.Tensor] = [silent, silent]
-    const tokens = await transduce(
-      Number((encoded.encoded_lengths!.data as BigInt64Array)[0]),
-      words.length,
-      async (frame, last) => {
-        const out = await decoder.run({
-          encoder_outputs: floats(
-            Float32Array.from({ length: size }, (_, i) => data[i * stride + frame]!),
-            [1, size, 1],
-          ),
-          targets: int32(last, [1, 1]),
-          target_length: int32(1, [1]),
-          input_states_1: state[0],
-          input_states_2: state[1],
-        })
-        return {
-          scores: out.outputs!.data as Float32Array,
-          keep: () => (state = [out.output_states_1!, out.output_states_2!]),
-        }
-      },
-    )
-    return readTokens(tokens, words)
+    const write = async (without: number[] = []) => {
+      let state: [ort.Tensor, ort.Tensor] = [silent, silent]
+      const tokens = await transduce(
+        Number((encoded.encoded_lengths!.data as BigInt64Array)[0]),
+        words.length,
+        async (frame, last) => {
+          const out = await decoder.run({
+            encoder_outputs: floats(
+              Float32Array.from({ length: size }, (_, i) => data[i * stride + frame]!),
+              [1, size, 1],
+            ),
+            targets: int32(last, [1, 1]),
+            target_length: int32(1, [1]),
+            input_states_1: state[0],
+            input_states_2: state[1],
+          })
+          const scores = out.outputs!.data as Float32Array
+          for (const token of without) scores[token] = -Infinity
+          return { scores, keep: () => (state = [out.output_states_1!, out.output_states_2!]) }
+        },
+      )
+      return readTokens(tokens, words)
+    }
+    const text = await write()
+    const unlikely = alphabet.unlikely(text, audio.length / RATE)
+    return unlikely ? write(unlikely) : text
   }
 }
 
