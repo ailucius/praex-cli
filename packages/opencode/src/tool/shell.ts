@@ -445,7 +445,8 @@ export const ShellTool = Tool.define(
 
         if (tokens.length && (!cmd || !CWD.has(cmd))) {
           scan.patterns.add(source(node))
-          scan.always.add(BashArity.prefix(tokens).join(" ") + " *")
+          const always = BashArity.always(tokens, source(node))
+          if (always) scan.always.add(always)
         }
       }
 

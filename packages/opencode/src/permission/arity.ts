@@ -8,6 +8,38 @@ export function prefix(tokens: string[]) {
   return tokens.slice(0, 1)
 }
 
+// 27 Dec: "Allow always" is saved for the project, and one yes to "python3 -m unittest" used to save "python3 *",
+// which lets any code through. Programs that run what they are given are allowed for that script, module or tool.
+const CODE = /^(python(\d+(\.\d+)?)?|py|node|bun|deno|ruby|perl|php|lua|bash|sh|zsh|dash|ksh|fish|pwsh|powershell)$/
+const RUNS_TOOL = /^(npx|bunx|uvx|pipx run|(uv|poetry|pipenv|deno) run|(npm|pnpm|yarn) (exec|dlx)|bun x)$/
+const RUNS_COMMAND =
+  /^(env|sudo|doas|timeout|time|nice|ionice|nohup|setsid|stdbuf|watch|xargs|parallel|ssh|eval|exec|source|\.|command|builtin)$/
+
+/** The words of a command that one "Allow always" may cover; undefined: only the command exactly as typed. */
+function scope(tokens: string[]): string[] | undefined {
+  const head = (tokens[0] ?? "").split(/[\\/]/).at(-1)!.toLowerCase().replace(/\.exe$/, "")
+  if (RUNS_COMMAND.test(head)) return
+  for (const words of [1, 2]) {
+    if (!RUNS_TOOL.test([head, ...tokens.slice(1, words)].join(" "))) continue
+    const rest = tokens[words]?.startsWith("-") ? undefined : tokens.slice(words)
+    const inner = rest?.length ? scope(rest) : undefined
+    return inner && [...tokens.slice(0, words), ...inner]
+  }
+  if (!CODE.test(head)) return prefix(tokens)
+  if (/^py/.test(head) && tokens[1] === "-m") return tokens[2] && !tokens[2].startsWith("-") ? tokens.slice(0, 3) : undefined
+  if (!tokens[1] || tokens[1].startsWith("-")) return
+  // "bun test", "bun run dev", "deno task dev" are commands of their own; anything else here is a script
+  return head === "bun" || head === "deno" ? prefix([head, ...tokens.slice(1)]) : tokens.slice(0, 2)
+}
+
+/** The pattern "Allow always" saves for a command; undefined when no pattern would mean only this command. */
+export function always(tokens: string[], typed: string): string | undefined {
+  const words = scope(tokens)
+  const text = words ? words.join(" ") : typed
+  if (/[*?]/.test(text)) return
+  return words ? text + " *" : text
+}
+
 /* Generated with following prompt:
 You are generating a dictionary of command-prefix arities for bash-style commands.
 This dictionary is used to identify the "human-understandable command" from an input shell command.### **RULES (follow strictly)**1. Each entry maps a **command prefix string → number**, representing how many **tokens** define the command.
@@ -120,6 +152,7 @@ const ARITY: Record<string, number> = {
   "openssl x509": 3, // openssl x509 -in cert.pem
   pip: 2, // pip install numpy
   pipenv: 2, // pipenv install flask
+  pipx: 2, // pipx install ruff
   pnpm: 2, // pnpm install
   "pnpm dlx": 3, // pnpm dlx create-next-app
   "pnpm exec": 3, // pnpm exec vite
@@ -153,6 +186,8 @@ const ARITY: Record<string, number> = {
   "vault auth": 3, // vault auth list
   "vault kv": 3, // vault kv get secret/api
   vercel: 2, // vercel deploy
+  uv: 2, // uv sync
+  "uv pip": 3, // uv pip install ruff
   volta: 2, // volta install node
   wp: 2, // wp plugin install
   yarn: 2, // yarn add react

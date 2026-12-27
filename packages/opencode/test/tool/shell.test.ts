@@ -1231,6 +1231,25 @@ describe("tool.shell permissions", () => {
       )
     }),
   )
+
+  each("always allows a script or module, never every command of an interpreter", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* runIn(
+        tmp,
+        Effect.gen(function* () {
+          const saved = function* (command: string) {
+            const requests: Array<Omit<PermissionV1.Request, "id" | "sessionID" | "tool">> = []
+            yield* run({ command, description: "Run" }, capture(requests))
+            return requests.find((r) => r.permission === "bash")!.always
+          }
+          expect(yield* saved("node missing.js --fast")).toEqual(["node missing.js *"])
+          expect(yield* saved('node -e "1 + 1"')).toEqual(['node -e "1 + 1"'])
+          expect(yield* saved('node -e "2 * 3"')).toEqual([])
+        }),
+      )
+    }),
+  )
 })
 
 describe("tool.shell abort", () => {
