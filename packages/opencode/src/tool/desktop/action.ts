@@ -11,6 +11,7 @@ import {
   validateDesktopAction,
   type CommandRunner,
 } from "./backend"
+import { actCommand, describeWindow, known, list, offLimits, parseAct, type LinuxDone } from "./linux"
 
 export const Parameters = Schema.Struct({
   action: Schema.Literals([
@@ -22,10 +23,15 @@ export const Parameters = Schema.Struct({
     "scroll",
     "focus_app",
     "open_app",
+    "press",
+    "fill",
   ]).annotate({ description: "Single desktop action to perform." }),
+  element: Schema.optional(Schema.String).annotate({
+    description: 'Element id from desktop_snapshot, e.g. "e12" (for action=press or fill, Linux).',
+  }),
   x: Schema.optional(Schema.Number).annotate({ description: "Screen X coordinate in pixels for click or scroll." }),
   y: Schema.optional(Schema.Number).annotate({ description: "Screen Y coordinate in pixels for click or scroll." }),
-  text: Schema.optional(Schema.String).annotate({ description: "Text to type (for action=type)." }),
+  text: Schema.optional(Schema.String).annotate({ description: "Text to type (for action=type), or the whole new text of a field (for action=fill)." }),
   key: Schema.optional(Schema.String).annotate({
     description: 'Key or shortcut (for action=key), e.g. "Return", "Tab", "cmd+c", "ctrl+l".',
   }),
@@ -52,7 +58,9 @@ export function setDesktopActionHooks(next: DesktopActionHooks) {
   hooks = next
 }
 
-function summarizeAction(params: Schema.Schema.Type<typeof Parameters>): { pattern: string; detail: string; risk: string } {
+type Summary = { pattern: string; detail: string; risk: string }
+
+function summarizeAction(params: Schema.Schema.Type<typeof Parameters>): Summary {
   const target = params.expected_window?.trim() || params.app?.trim() || "active desktop window"
   switch (params.action) {
     case "click":
@@ -105,7 +113,22 @@ function summarizeAction(params: Schema.Schema.Type<typeof Parameters>): { patte
         detail: `Open application ${params.app}`,
         risk: `Launches ${params.app} on your desktop`,
       }
+    case "press":
+    case "fill":
+      return { pattern: target, detail: `${params.action} ${params.element}`, risk: `Acts on ${params.element}` }
   }
+}
+
+/** What the model gets after an action through the accessibility service: the window as it is now. */
+function afterwards(sessionID: string, app: string, done: Extract<LinuxDone, { ok: true }>): string[] {
+  if (done.menu) {
+    const known = { app, title: "" }
+    return ["Its items (nothing opened on the screen):", ...list(sessionID, known, done.menu, true).map((line) => `  ${line}`)]
+  }
+  return [
+    ...(done.slow ? [`${app} has not answered yet, which is normal when a button opens a dialog.`] : []),
+    ...(done.after ? describeWindow(sessionID, done.after) : ["Its window has not appeared yet. Look with desktop_snapshot."]),
+  ]
 }
 
 export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, never>, never>(
@@ -127,6 +150,48 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
 
         const platform = hooks.platform ?? process.platform
         const runner = hooks.runner ?? defaultCommandRunner
+
+        const approve = (summary: Summary) =>
+          ctx.ask({
+            permission: "desktop_act",
+            patterns: [summary.pattern],
+            always: [],
+            metadata: { detail: summary.detail, risk: summary.risk },
+          })
+
+        // press and fill work on the element itself: no cursor, no focus, and the window can stay in the background.
+        // The helper checks again that the same element is still there, so a window that changed is not pressed blindly.
+        if (normalized.action === "press" || normalized.action === "fill") {
+          if (platform !== "linux") {
+            return yield* Effect.fail(new Error(`${normalized.action} works on Linux for now. Use click and type here.`))
+          }
+          const id = normalized.element ?? ""
+          const target = known(ctx.sessionID, id)
+          if (!target) {
+            return yield* Effect.fail(new Error(`${id} is not in the last desktop_snapshot. Take a new one.`))
+          }
+          const blocked = offLimits(target)
+          if (blocked) return yield* Effect.fail(new Error(`Refused: ${blocked}.`))
+          const { path, role, name } = target.item
+          const text = normalized.text ?? ""
+          const what = name ? `"${name}"` : `the ${role}`
+          const preview = text.slice(0, 80).replace(/\s+/g, " ") + (text.length > 80 ? "..." : "")
+          const summary =
+            normalized.action === "press"
+              ? { pattern: target.app, detail: `Press ${role} ${what} in ${target.app}`, risk: `Presses ${what} in ${target.app}` }
+              : { pattern: target.app, detail: `Fill ${what} in ${target.app} with "${preview}"`, risk: `Replaces the text of ${what} in ${target.app}` }
+          yield* approve(summary)
+          const command = actCommand(
+            normalized.action === "press" ? { action: "press", path, role, name } : { action: "fill", path, role, name, text },
+          )
+          const done = parseAct(yield* Effect.promise(() => runner(command, ctx.abort)))
+          if (!done.ok) return yield* Effect.fail(new Error(`${summary.detail} failed: ${done.error}`))
+          return {
+            title: summary.detail,
+            output: [`Completed: ${summary.detail}.`, ...afterwards(ctx.sessionID, target.app, done)].join("\n"),
+            metadata: {},
+          }
+        }
 
         // Before asking or acting on pointer/keyboard input, inspect the live active window so Praex never clicks
         // into a blocked window (password managers, OS auth prompts, CAPTCHAs) or the wrong app after a focus switch.
@@ -150,15 +215,21 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
         }
 
         const summary = summarizeAction(normalized)
-        yield* ctx.ask({
-          permission: "desktop_act",
-          patterns: [summary.pattern],
-          always: [],
-          metadata: {
-            detail: summary.detail,
-            risk: summary.risk,
-          },
-        })
+        yield* approve(summary)
+
+        // Linux: started by the name in the menu, and its window is described. Without the bindings: gtk-launch, below.
+        if (platform === "linux" && normalized.action === "open_app") {
+          const app = normalized.app ?? ""
+          const done = parseAct(yield* Effect.promise(() => runner(actCommand({ action: "open", app }), ctx.abort)))
+          if (done.ok) {
+            return {
+              title: summary.detail,
+              output: [`Completed: ${summary.detail}.`, ...afterwards(ctx.sessionID, app, done)].join("\n"),
+              metadata: {},
+            }
+          }
+          if (!done.missing) return yield* Effect.fail(new Error(`${summary.detail} failed: ${done.error}`))
+        }
 
         // Re-verify expected_window right after user approval in case focus shifted while waiting on the prompt.
         if (normalized.expected_window && normalized.action !== "focus_app" && normalized.action !== "open_app") {
