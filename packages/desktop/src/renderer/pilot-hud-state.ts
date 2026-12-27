@@ -29,6 +29,7 @@ export type PilotRunState = {
   assistantMessageIDs: string[]
   textOrder: string[]
   textByPartID: Record<string, string>
+  textSource: Record<string, { messageID: string; ended: boolean }>
   tools: PilotToolRow[]
   permissions: PilotPermissionCard[]
   desktopControlActive: boolean
@@ -46,7 +47,7 @@ export type PilotSseEnvelope = {
 }
 
 export type PilotPromptPart =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; synthetic?: true }
   | { type: "file"; mime: string; filename: string; url: string }
 
 export type PilotPermissionRule = {
@@ -62,6 +63,7 @@ export function createInitialPilotRunState(sessionID: string | null = null): Pil
     assistantMessageIDs: [],
     textOrder: [],
     textByPartID: {},
+    textSource: {},
     tools: [],
     permissions: [],
     desktopControlActive: false,
@@ -112,8 +114,14 @@ export function permissionRulesForScope(scope: PilotMiniScope = "workspace"): Pi
   ]
 }
 
+const SPOKEN =
+  "The user said this out loud and your answer is read aloud to them. Do the work as thoroughly as always, but answer " +
+  "the way people talk: a few short sentences in the user's language, numbers written as words, and no lists, links or " +
+  "file paths. Fenced code blocks are shown on the screen and not read."
+
 export function buildPilotPromptParts(input: {
   text: string
+  spoken?: boolean
   attachScreen: PilotScreenCapture | null
   attachWindow: PilotWindowCapture | null
   attachClipboardText: string | null
@@ -129,6 +137,7 @@ export function buildPilotPromptParts(input: {
   if (fullText) {
     parts.push({ type: "text", text: fullText })
   }
+  if (input.spoken) parts.push({ type: "text", text: SPOKEN, synthetic: true })
   if (input.attachScreen?.dataUrl) {
     parts.push({
       type: "file",
@@ -212,6 +221,17 @@ export function getPilotAssistantText(state: PilotRunState): string {
     .filter(Boolean)
     .join("\n")
     .trim()
+}
+
+/** The text of answers that are not in `known`. A line break follows every text that is finished. */
+export function answerAfter(state: PilotRunState, known: ReadonlySet<string>): string {
+  const ids = state.textOrder.filter((id) => {
+    const source = state.textSource[id]
+    return source && !known.has(source.messageID)
+  })
+  return ids
+    .map((id, i) => (state.textByPartID[id] ?? "") + (i < ids.length - 1 || state.textSource[id]!.ended ? "\n" : ""))
+    .join("")
 }
 
 /**
@@ -338,12 +358,9 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
       const assistantMessageIDs = state.assistantMessageIDs.includes(info.id)
         ? state.assistantMessageIDs
         : [...state.assistantMessageIDs, info.id]
-      const error = info.error ? extractErrorMessage(info.error) : state.error
-      return {
-        ...state,
-        assistantMessageIDs,
-        ...(info.error ? { status: "error" as const, error } : {}),
-      }
+      // a stopped run also ends with an error ("Aborted"), which is no news to the one who stopped it
+      if (!info.error || state.status === "aborted") return { ...state, assistantMessageIDs }
+      return { ...state, assistantMessageIDs, status: "error", error: extractErrorMessage(info.error) }
     }
     return state
   }
@@ -360,6 +377,10 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
         ...state,
         textOrder,
         textByPartID: { ...state.textByPartID, [part.id]: text },
+        textSource: {
+          ...state.textSource,
+          [part.id]: { messageID: part.messageID, ended: asRecord(part.time)?.end !== undefined },
+        },
       }
     }
 
@@ -401,6 +422,7 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
       ...state,
       textOrder,
       textByPartID: { ...state.textByPartID, [partID]: current + delta },
+      textSource: { ...state.textSource, [partID]: { messageID, ended: false } },
     }
   }
 
@@ -453,6 +475,7 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
 
   if (type === "session.error") {
     if (props.sessionID && props.sessionID !== state.sessionID) return state
+    if (state.status === "aborted") return { ...state, desktopControlActive: false }
     return {
       ...state,
       status: "error",

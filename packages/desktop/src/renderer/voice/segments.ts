@@ -4,16 +4,18 @@
 export const RATE = 16_000
 
 const FRAME = RATE / 50 // 20 ms
-const PAUSE = 50 // frames of quiet that end a sentence: 1 s
 const BEFORE = 15 // frames kept from before the first sound
 const AFTER = 10 // frames kept from the pause
 const MIN_VOICED = 10 // less sound than this is a click, not speech
+const TALKING = 15 // this much sound, 0.3 s, and someone is talking
 const MAX = 1250 // 25 s
 const CUT_WINDOW = 150 // a sentence at MAX is cut at the quietest point of its last 3 s
 
 type Frame = { audio: Float32Array; level: number; voiced: boolean }
 
-export function createSegmenter() {
+/** `pause` is how many seconds of quiet end a sentence. */
+export function createSegmenter(pause = 1) {
+  const PAUSE = Math.round((pause * RATE) / FRAME)
   const block = new Float32Array(FRAME)
   let filled = 0
   let background = Infinity
@@ -21,10 +23,12 @@ export function createSegmenter() {
   let quiet = 0
   let speaking = false
 
+  const voiced = (list: Frame[]) => list.filter((frame) => frame.voiced).length
+
   const join = (list: Frame[]) => {
     const out = new Float32Array(list.length * FRAME)
     list.forEach((frame, i) => out.set(frame.audio, i * FRAME))
-    return list.filter((frame) => frame.voiced).length < MIN_VOICED ? undefined : out
+    return voiced(list) < MIN_VOICED ? undefined : out
   }
 
   const add = (frame: Frame) => {
@@ -69,6 +73,8 @@ export function createSegmenter() {
       }
       return out
     },
+    /** Whether someone is in the middle of a sentence. */
+    talking: () => speaking && voiced(frames) >= TALKING,
     /** What was said since the last pause, when the microphone is switched off. */
     flush() {
       const done = speaking ? join(frames) : undefined

@@ -30,6 +30,7 @@ describe("renderer response headers", () => {
     const script = { "Cross-Origin-Embedder-Policy": "credentialless" }
     expect(isolationHeaders("oc://renderer/index.html?pilot=1")).toEqual(page)
     expect(isolationHeaders("oc://renderer/assets/voice-worker-BvX1.js")).toEqual(script)
+    expect(isolationHeaders("oc://renderer/assets/speech-worker-Cq2.js")).toEqual(script)
     expect(isolationHeaders("oc://renderer/assets/ort-wasm-simd-threaded-C2x.mjs")).toEqual(script)
     expect(isolationHeaders("oc://renderer/index.html")).toEqual({})
     expect(isolationHeaders("oc://renderer/assets/main-A1.js")).toEqual({})

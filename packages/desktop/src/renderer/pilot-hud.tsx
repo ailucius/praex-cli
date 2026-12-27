@@ -18,7 +18,9 @@ import type {
   PulseTriggerType,
   ServerReadyData,
 } from "../preload/types"
+import { followEvents } from "./pilot-events"
 import {
+  answerAfter,
   applyPilotSseEvent,
   buildPilotPromptParts,
   buildSidecarUrl,
@@ -38,11 +40,14 @@ import {
   type PilotPermissionCard,
   type PilotRunState,
 } from "./pilot-hud-state"
-import { openMicrophone, openWorker } from "./voice/browser"
-import { downloadSize, VOICE_MODELS, voiceModel, type VoiceModel } from "./voice/models"
+import { openMicrophone, openOutput, openSpeechWorker, openWorker } from "./voice/browser"
+import { createCall, type CallState } from "./voice/call"
+import { downloadSize, SPEECH_MODEL, VOICE_MODELS, voiceModel, type VoiceModel } from "./voice/models"
+import { createSpeaker } from "./voice/speaker"
 import { createVoice, type VoiceState } from "./voice/voice"
 
 const VOICE_CHOICE = "praex.voice.model"
+const VOICE_ANSWERS = "praex.voice.answers" // set once someone agreed to download the voice for calls
 const VOICE_IDLE_MS = 5 * 60_000
 
 const SCHEDULE_PRESETS = ["weekdays 08:30", "weekdays 09:00", "daily 09:00", "every 4h", "every 6h"] as const
@@ -81,10 +86,10 @@ function diffLineStyle(line: string): Record<string, string> {
     return { color: "var(--text-weak, #9d9599)" }
   }
   if (line.startsWith("+")) {
-    return { color: "#5fcf9b", background: "rgba(47, 125, 79, 0.14)" }
+    return { color: "var(--text-diff-add-base, #5fcf9b)", background: "rgba(47, 125, 79, 0.14)" }
   }
   if (line.startsWith("-")) {
-    return { color: "#ef7a86", background: "rgba(194, 65, 79, 0.14)" }
+    return { color: "var(--text-diff-delete-strong, #ef7a86)", background: "rgba(194, 65, 79, 0.14)" }
   }
   if (line.startsWith("@@")) {
     return { color: "var(--text-interactive-base, #e384b4)", background: "rgba(116, 26, 80, 0.14)" }
@@ -116,10 +121,19 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   const [capturing, setCapturing] = createSignal(false)
 
   const [voiceState, setVoiceState] = createSignal<VoiceState>({ kind: "off" })
-  const [voiceChoiceOpen, setVoiceChoiceOpen] = createSignal(false)
+  const [voiceChoiceOpen, setVoiceChoiceOpen] = createSignal<"mic" | "call">()
   const [voiceChoice, setVoiceChoice] = createSignal(voiceModel(localStorage.getItem(VOICE_CHOICE)))
-  const listening = createMemo(() => voiceState().kind === "listening")
+  const [voiceAnswers, setVoiceAnswers] = createSignal(localStorage.getItem(VOICE_ANSWERS) !== null)
+  const [callState, setCallState] = createSignal<CallState>({ kind: "off" })
+  const [heard, setHeard] = createSignal("")
+  const [knownAnswers, setKnownAnswers] = createSignal<ReadonlySet<string>>(new Set())
+  const onCall = createMemo(() => callState().kind !== "off")
+  const listening = createMemo(() => !onCall() && voiceState().kind === "listening")
   const voiceNote = createMemo(() => {
+    const calling = callState()
+    if (calling.kind === "loading") return `Getting the call ready: ${calling.percent}%`
+    if (calling.kind === "on") return heard() ? `Heard: ${heard()}` : "On a call. Talk when you want, also over the answer."
+    if (calling.problem) return calling.problem
     const state = voiceState()
     if (state.kind === "loading") return `Getting the speech model ready: ${state.percent}%`
     if (state.kind === "finishing") return "Reading your last words..."
@@ -127,11 +141,31 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     return state.problem
   })
   const voice = createVoice({
-    onText: (text) => setPrompt([prompt().trim(), text].filter(Boolean).join(" ")),
-    onState: setVoiceState,
+    onText(text) {
+      if (call.active()) return call.heard(text)
+      if (text) setPrompt([prompt().trim(), text].filter(Boolean).join(" "))
+    },
+    onTalking: () => call.talking(),
+    onState(state) {
+      setVoiceState(state)
+      call.voiceState(state)
+    },
     openWorker,
     openMicrophone,
     idleMs: VOICE_IDLE_MS,
+  })
+  const call = createCall({
+    voice,
+    speaker: createSpeaker({
+      model: SPEECH_MODEL,
+      openWorker: openSpeechWorker,
+      openOutput,
+      onProblem: (problem) => call.end(problem),
+      idleMs: VOICE_IDLE_MS,
+    }),
+    onState: setCallState,
+    send: (text) => void sendSpoken(text),
+    stop: () => isRunning() && void abortRun(),
   })
 
   const [run, setRun] = createSignal<PilotRunState>(createInitialPilotRunState())
@@ -245,22 +279,59 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
     const model = voiceChoice()
     if (!model) {
-      setVoiceChoiceOpen(!voiceChoiceOpen())
+      setVoiceChoiceOpen(voiceChoiceOpen() === "mic" ? undefined : "mic")
       return
     }
     voice.start(model)
   }
 
+  function toggleCall() {
+    if (call.active()) {
+      call.end()
+      return
+    }
+    const model = voiceChoice()
+    if (!model || !voiceAnswers()) {
+      setVoiceChoiceOpen(voiceChoiceOpen() === "call" ? undefined : "call")
+      return
+    }
+    startCall(model)
+  }
+
+  function startCall(model: VoiceModel) {
+    voice.cancel()
+    setHeard("")
+    setKnownAnswers(new Set(run().assistantMessageIDs))
+    call.start(model)
+  }
+
   function chooseVoice(model: VoiceModel) {
+    const calling = voiceChoiceOpen() === "call"
     localStorage.setItem(VOICE_CHOICE, model.id)
     setVoiceChoice(model)
-    setVoiceChoiceOpen(false)
-    voice.start(model)
+    setVoiceChoiceOpen(undefined)
+    if (!calling) {
+      voice.start(model)
+      return
+    }
+    localStorage.setItem(VOICE_ANSWERS, "yes")
+    setVoiceAnswers(true)
+    startCall(model)
   }
 
   function changeVoice() {
+    const calling = call.active()
+    call.end()
     voice.cancel()
-    setVoiceChoiceOpen(true)
+    setVoiceChoiceOpen(calling ? "call" : "mic")
+  }
+
+  function voiceDownload(model: VoiceModel) {
+    const missing = [
+      ...(voiceChoice()?.id === model.id ? [] : [model]),
+      ...(voiceChoiceOpen() === "call" && !voiceAnswers() ? [SPEECH_MODEL] : []),
+    ]
+    return missing.length > 0 ? `${model.label} (${downloadSize(...missing)})` : model.label
   }
 
   async function refreshPulse() {
@@ -401,51 +472,17 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     }
   }
 
-  async function connectSse(server: ServerReadyData, dir: string) {
+  function connectSse(server: ServerReadyData, dir: string) {
     closeSse()
     const controller = new AbortController()
     sseController = controller
-    const headers: Record<string, string> = { Accept: "text/event-stream" }
     const auth = sidecarAuthHeader(server.username, server.password)
-    if (auth) headers.Authorization = auth
-
-    try {
-      const res = await fetch(buildSidecarUrl(server.url, "/event", dir), {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      })
-      if (!res.ok || !res.body) return
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-
-      while (!controller.signal.aborted) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const frames = buffer.split(/\r?\n\r?\n/)
-        buffer = frames.pop() ?? ""
-        for (const frame of frames) {
-          const dataLines = frame
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-          if (dataLines.length === 0) continue
-          try {
-            const parsed = JSON.parse(dataLines.join("\n")) as {
-              type?: string
-              properties?: Record<string, unknown>
-            }
-            setRun((prev) => applyPilotSseEvent(prev, parsed))
-          } catch {
-            // Ignore heartbeat or non-JSON frames
-          }
-        }
-      }
-    } catch {
-      // Aborted on stop/reset/close
-    }
+    return followEvents({
+      url: buildSidecarUrl(server.url, "/event", dir),
+      headers: auth ? { Authorization: auth } : {},
+      signal: controller.signal,
+      onEvent: (event) => setRun((prev) => applyPilotSseEvent(prev, event)),
+    })
   }
 
   async function submitPrompt(override?: {
@@ -455,17 +492,18 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     scope?: PilotMiniScope
     model?: string
     forceFresh?: boolean
-  }) {
+  }, spoken?: string) {
     const server = props.sidecar()
     if (!server) {
       setActionNotice({ ok: false, text: "Praex local server is still starting. Try again in a moment." })
       return
     }
     // the last words may still be on their way to the prompt
-    if (!override) await voice.finish()
-    const text = (override?.text ?? prompt()).trim()
+    if (!override && !call.active()) await voice.finish()
+    const text = (override?.text ?? spoken ?? prompt()).trim()
     const parts = buildPilotPromptParts({
       text,
+      spoken: spoken !== undefined,
       attachScreen: override ? null : attachScreen(),
       attachWindow: override ? null : attachWindow(),
       attachClipboardText: override ? null : attachClipboardText(),
@@ -473,7 +511,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     })
     if (parts.length === 0) return
 
-    voice.cancel()
+    if (!call.active()) voice.cancel()
     setWindowPickerOpen(false)
     setActivePanel("none")
     setDrawer("none")
@@ -531,8 +569,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         assistantMessageIDs: prev.sessionID === sessionID ? prev.assistantMessageIDs : [],
       }))
 
-      // Connect SSE stream before posting prompt_async so early deltas and permission prompts are never missed.
-      void connectSse(server, dir)
+      // events first: without the start of the answer nothing of it is shown
+      await connectSse(server, dir)
 
       const payload = JSON.stringify({ parts, ...(modelRef ? { model: modelRef } : {}) })
       let promptRes = await fetch(
@@ -569,7 +607,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       }
 
       if (!override) {
-        setPrompt("")
+        if (spoken === undefined) setPrompt("")
         setAttachScreen(null)
         setAttachWindow(null)
         setAttachClipboardText(null)
@@ -583,6 +621,39 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         error: error instanceof Error ? error.message : String(error),
       }))
     }
+  }
+
+  /** Something said in a call. While Praex is working it is added to that work. */
+  async function sendSpoken(text: string) {
+    setHeard(text)
+    setKnownAnswers(new Set(run().assistantMessageIDs))
+    const server = props.sidecar()
+    const sessionID = run().sessionID
+    if (!server || !sessionID || !isRunning()) return submitPrompt(undefined, text)
+    const headers: Record<string, string> = { "Content-Type": "application/json" }
+    const auth = sidecarAuthHeader(server.username, server.password)
+    if (auth) headers.Authorization = auth
+    const parts = buildPilotPromptParts({
+      text,
+      spoken: true,
+      attachScreen: attachScreen(),
+      attachWindow: attachWindow(),
+      attachClipboardText: attachClipboardText(),
+      attachClipboardImage: attachClipboardImage(),
+    })
+    const sent = await fetch(
+      buildSidecarUrl(server.url, `/session/${encodeURIComponent(sessionID)}/prompt_async`, directory()),
+      { method: "POST", headers, body: JSON.stringify({ parts }) },
+    ).catch(() => null)
+    if (!sent?.ok) {
+      setActionNotice({ ok: false, text: "Praex did not get your last words. Say them again." })
+      call.chime()
+      return
+    }
+    setAttachScreen(null)
+    setAttachWindow(null)
+    setAttachClipboardText(null)
+    setAttachClipboardImage(null)
   }
 
   async function abortRun() {
@@ -1010,8 +1081,9 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
 
   function resetHud() {
     closeSse()
+    call.end()
     voice.cancel()
-    setVoiceChoiceOpen(false)
+    setVoiceChoiceOpen(undefined)
     setRun(createInitialPilotRunState())
     setDrawer("none")
     setActivePanel("none")
@@ -1067,6 +1139,10 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       setDrawer("none")
       return
     }
+    if (call.speaking()) {
+      call.hush()
+      return
+    }
     if (isRunning()) {
       void abortRun()
       return
@@ -1093,10 +1169,19 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       hasError: Boolean(run().error || actionNotice()),
       showPostActions: showPostActions(),
       drawerOpen: drawer(),
-      voiceChoiceOpen: voiceChoiceOpen(),
+      voiceChoiceOpen: voiceChoiceOpen() !== undefined,
     })
     void window.api.pilot.resize(targetHeight).catch(() => undefined)
   })
+
+  createEffect(() => call.answer(answerAfter(run(), knownAnswers()), !isRunning()))
+
+  // someone on a call may not be looking at the screen
+  createEffect((waiting: number) => {
+    const now = run().permissions.length + (run().status === "error" ? 1 : 0)
+    if (now > waiting) call.chime()
+    return now
+  }, 0)
 
   createEffect(() => {
     assistantText()
@@ -1125,8 +1210,12 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       focusInput()
     })
     window.addEventListener("keydown", handleGlobalKeyDown)
-    // a hidden Pilot does not listen
-    const onVisibility = () => document.hidden && voice.cancel()
+    // a hidden Pilot does not listen; for a screenshot it is hidden only for a moment
+    const onVisibility = () => {
+      if (!document.hidden || capturing()) return
+      call.end()
+      voice.cancel()
+    }
     document.addEventListener("visibilitychange", onVisibility)
 
     onCleanup(() => {
@@ -1134,6 +1223,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       window.removeEventListener("keydown", handleGlobalKeyDown)
       document.removeEventListener("visibilitychange", onVisibility)
       closeSse()
+      call.end()
       voice.cancel()
     })
   })
@@ -1241,7 +1331,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   : "rgba(116, 26, 80, 0.14)",
               color:
                 statusBadge().tone === "active" || statusBadge().tone === "warn"
-                  ? "#f4b8d0"
+                  ? "var(--text-strong, #f4b8d0)"
                   : "var(--text-weak, #9d9599)",
             }}
           >
@@ -1281,7 +1371,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="text-[10px] leading-none px-1 py-0.5 rounded font-medium"
                 style={{
                   background: activePanel() === "pulse" ? "rgba(255,255,255,0.22)" : "rgba(192, 52, 127, 0.28)",
-                  color: activePanel() === "pulse" ? "#ffffff" : "#f7d4e6",
+                  color: activePanel() === "pulse" ? "#ffffff" : "var(--text-strong, #f7d4e6)",
                   "font-family": FONT_MONO,
                 }}
               >
@@ -1389,19 +1479,36 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           }}
         />
 
+        <Show when={!onCall()}>
+          <button
+            type="button"
+            aria-pressed={listening()}
+            onClick={toggleVoice}
+            title={listening() ? "Stop listening" : "Talk instead of typing. Your voice stays on this computer."}
+            class="px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1"
+            style={{
+              background: listening() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
+              color: listening() ? "#ffffff" : "var(--text-base, #d8d3d0)",
+              border: "1px solid var(--border-weak-base, #252128)",
+            }}
+          >
+            {listening() ? "Listening..." : "Mic"}
+          </button>
+        </Show>
+
         <button
           type="button"
-          aria-pressed={listening()}
-          onClick={toggleVoice}
-          title={listening() ? "Stop listening" : "Talk instead of typing. Your voice stays on this computer."}
+          aria-pressed={onCall()}
+          onClick={toggleCall}
+          title={onCall() ? "End the call" : "Talk with Praex: it answers out loud. Your voice stays on this computer."}
           class="px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
-            background: listening() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
-            color: listening() ? "#ffffff" : "var(--text-base, #d8d3d0)",
+            background: onCall() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
+            color: onCall() ? "#ffffff" : "var(--text-base, #d8d3d0)",
             border: "1px solid var(--border-weak-base, #252128)",
           }}
         >
-          {listening() ? "Listening..." : "Mic"}
+          {onCall() ? "End call" : "Call"}
         </button>
 
         <Show
@@ -1439,7 +1546,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
             background: attachScreen() ? "rgba(116, 26, 80, 0.28)" : "var(--surface-base, rgba(255,255,255,0.04))",
-            color: attachScreen() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+            color: attachScreen() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border: attachScreen()
               ? `1px solid ${ACCENT}`
               : "1px solid var(--border-weak-base, #252128)",
@@ -1461,7 +1568,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
             background: attachWindow() ? "rgba(116, 26, 80, 0.28)" : "var(--surface-base, rgba(255,255,255,0.04))",
-            color: attachWindow() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+            color: attachWindow() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border: attachWindow()
               ? `1px solid ${ACCENT}`
               : "1px solid var(--border-weak-base, #252128)",
@@ -1494,7 +1601,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 ? "rgba(116, 26, 80, 0.28)"
                 : "var(--surface-base, rgba(255,255,255,0.04))",
             color:
-              attachClipboardText() || attachClipboardImage() ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+              attachClipboardText() || attachClipboardImage() ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
             border:
               attachClipboardText() || attachClipboardImage()
                 ? `1px solid ${ACCENT}`
@@ -1510,15 +1617,15 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
 
         <Show when={voiceNote()}>
           <span
-            class="text-[11px] ml-1"
+            class="text-[11px] ml-1 truncate max-w-[300px]"
             style={{ color: "var(--text-base, #d8d3d0)" }}
-            title={voiceChoice()?.about}
+            title={[voiceChoice()?.about, onCall() ? SPEECH_MODEL.about : ""].filter(Boolean).join("\n")}
             aria-live="polite"
           >
             {voiceNote()}
           </span>
         </Show>
-        <Show when={voiceState().kind === "loading" || listening()}>
+        <Show when={onCall() || voiceState().kind === "loading" || listening()}>
           <button
             type="button"
             onClick={changeVoice}
@@ -1540,7 +1647,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
               <button
                 type="button"
                 onClick={() => chooseVoice(model)}
-                title={model.about}
+                title={voiceChoiceOpen() === "call" ? `${model.about}\n${SPEECH_MODEL.about}` : model.about}
                 class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                 style={{
                   background: "var(--surface-base, rgba(255,255,255,0.04))",
@@ -1548,13 +1655,13 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   border: "1px solid var(--border-weak-base, #252128)",
                 }}
               >
-                {`${model.label} (${downloadSize(model)})`}
+                {voiceDownload(model)}
               </button>
             )}
           </For>
           <button
             type="button"
-            onClick={() => setVoiceChoiceOpen(false)}
+            onClick={() => setVoiceChoiceOpen(undefined)}
             class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
             style={{ color: "var(--text-weak, #9d9599)" }}
           >
@@ -1684,7 +1791,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded"
                 style={{
                   background: pulse()?.daemon.running ? "rgba(47, 125, 79, 0.16)" : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                  color: pulse()?.daemon.running ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                  color: pulse()?.daemon.running ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                   border: "1px solid var(--border-weak-base, #252128)",
                 }}
               >
@@ -1702,7 +1809,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   background: pulse()?.today.overBudget
                     ? "rgba(224, 164, 100, 0.18)"
                     : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                  color: pulse()?.today.overBudget ? "#e0a464" : "var(--text-base, #d8d3d0)",
+                  color: pulse()?.today.overBudget ? "var(--text-strong, #e0a464)" : "var(--text-base, #d8d3d0)",
                   border: "1px solid var(--border-weak-base, #252128)",
                   "font-family": FONT_MONO,
                 }}
@@ -1815,7 +1922,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                         style={{
                           background: budgetModelInput() === chip.value ? "rgba(116, 26, 80, 0.3)" : "transparent",
-                          color: budgetModelInput() === chip.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                          color: budgetModelInput() === chip.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                           border: "1px solid var(--border-weak-base, #252128)",
                           "font-family": chip.value ? FONT_MONO : FONT_SANS,
                         }}
@@ -1907,7 +2014,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                 class="text-[10px] px-1.5 py-0.5 rounded"
                                 style={{
                                   background: "rgba(116, 26, 80, 0.18)",
-                                  color: "#f2cde0",
+                                  color: "var(--text-strong, #f2cde0)",
                                   "font-family": FONT_MONO,
                                 }}
                               >
@@ -1942,7 +2049,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           <Show when={item.approvalStatus === "merged"}>
                             <span
                               class="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ background: "rgba(47, 125, 79, 0.18)", color: "#7ccf95" }}
+                              style={{ background: "rgba(47, 125, 79, 0.18)", color: "var(--text-diff-add-base, #7ccf95)" }}
                             >
                               Merged
                             </span>
@@ -1970,7 +2077,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                 background: isDiffOpen()
                                   ? "rgba(116, 26, 80, 0.35)"
                                   : "var(--surface-base, rgba(255,255,255,0.06))",
-                                color: isDiffOpen() ? "#fce8f3" : "var(--text-base, #d8d3d0)",
+                                color: isDiffOpen() ? "var(--text-strong, #fce8f3)" : "var(--text-base, #d8d3d0)",
                                 border: "1px solid var(--border-weak-base, #252128)",
                               }}
                             >
@@ -1994,7 +2101,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1"
                               style={{
                                 background: "rgba(194, 65, 79, 0.16)",
-                                color: "#ef7a86",
+                                color: "var(--text-diff-delete-strong, #ef7a86)",
                                 border: "1px solid rgba(194, 65, 79, 0.35)",
                               }}
                             >
@@ -2034,7 +2141,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         </div>
                       </Show>
                       <Show when={item.reason}>
-                        <div class="text-[10px]" style={{ color: "#e0a464" }}>
+                        <div class="text-[10px]" style={{ color: "var(--text-strong, #e0a464)" }}>
                           {item.reason}
                         </div>
                       </Show>
@@ -2063,7 +2170,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               <Show
                                 when={diffResult().ok}
                                 fallback={
-                                  <div class="p-2 text-[11px]" style={{ color: "#ef7a86" }}>
+                                  <div class="p-2 text-[11px]" style={{ color: "var(--text-diff-delete-strong, #ef7a86)" }}>
                                     {!diffResult().ok ? (diffResult() as { ok: false; error: string }).error : ""}
                                   </div>
                                 }
@@ -2117,7 +2224,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                                         <div
                                           class="px-2 py-1 text-[10px]"
                                           style={{
-                                            color: "#e0a464",
+                                            color: "var(--text-strong, #e0a464)",
                                             "border-top": "1px solid var(--border-weak-base, #252128)",
                                           }}
                                         >
@@ -2201,7 +2308,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-2 py-1 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: enabled() ? "rgba(47, 125, 79, 0.2)" : ACCENT,
-                            color: enabled() ? "#7ccf95" : "#ffffff",
+                            color: enabled() ? "var(--text-diff-add-base, #7ccf95)" : "#ffffff",
                           }}
                         >
                           {enabled() ? "Scheduled" : "Enable"}
@@ -2364,7 +2471,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: triggerScope() === opt.value ? "rgba(116, 26, 80, 0.32)" : "transparent",
-                            color: triggerScope() === opt.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                            color: triggerScope() === opt.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                             border: "1px solid var(--border-weak-base, #252128)",
                           }}
                         >
@@ -2442,7 +2549,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded"
                           style={{
                             background: "rgba(116, 26, 80, 0.2)",
-                            color: "#f2cde0",
+                            color: "var(--text-strong, #f2cde0)",
                             "font-family": FONT_MONO,
                           }}
                         >
@@ -2481,7 +2588,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                         style={{
                           background: trig.enabled ? "rgba(47, 125, 79, 0.2)" : "var(--surface-base, rgba(255,255,255,0.05))",
-                          color: trig.enabled ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                          color: trig.enabled ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                           border: "1px solid var(--border-weak-base, #252128)",
                         }}
                       >
@@ -2527,12 +2634,12 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         background: ready()
                           ? "rgba(47, 125, 79, 0.16)"
                           : "var(--surface-raised-base, rgba(255,255,255,0.04))",
-                        color: ready() ? "#7ccf95" : "var(--text-weak, #9d9599)",
+                        color: ready() ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weak, #9d9599)",
                         border: "1px solid var(--border-weak-base, #252128)",
                       }}
                     >
                       <span>{bridgeLabel(bridge.kind)}</span>
-                      <span style={{ color: ready() ? "#7ccf95" : "var(--text-weaker, #736c72)" }}>
+                      <span style={{ color: ready() ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-weaker, #736c72)" }}>
                         {ready() ? "Ready" : "Not configured"}
                       </span>
                     </span>
@@ -2665,7 +2772,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           {/* Pending Approval Queue */}
           <Show when={pendingMemoriesCount() > 0}>
             <div class="flex flex-col gap-1.5">
-              <h3 class="text-[11px] font-medium m-0" style={{ color: "#e0a464" }}>
+              <h3 class="text-[11px] font-medium m-0" style={{ color: "var(--text-strong, #e0a464)" }}>
                 Pending approval queue ({pendingMemoriesCount()})
               </h3>
               <For each={pulse()?.pendingMemories ?? []}>
@@ -2710,7 +2817,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                           class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                           style={{
                             background: "rgba(194, 65, 79, 0.16)",
-                            color: "#ef7a86",
+                            color: "var(--text-diff-delete-strong, #ef7a86)",
                             border: "1px solid rgba(194, 65, 79, 0.35)",
                           }}
                         >
@@ -2807,7 +2914,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                             <Show when={mem.pinned}>
                               <span
                                 class="text-[10px] px-1.5 py-0.5 rounded font-medium"
-                                style={{ background: "rgba(116, 26, 80, 0.28)", color: "#f7d4e6" }}
+                                style={{ background: "rgba(116, 26, 80, 0.28)", color: "var(--text-strong, #f7d4e6)" }}
                               >
                                 Pinned
                               </span>
@@ -2848,7 +2955,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                               style={{
                                 background: mem.pinned ? "rgba(116, 26, 80, 0.25)" : "transparent",
-                                color: mem.pinned ? "#f7d4e6" : "var(--text-weak, #9d9599)",
+                                color: mem.pinned ? "var(--text-strong, #f7d4e6)" : "var(--text-weak, #9d9599)",
                                 border: "1px solid var(--border-weak-base, #252128)",
                               }}
                             >
@@ -2859,7 +2966,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                               aria-label={`Forget memory ${mem.title}`}
                               onClick={() => void handleForgetMemory(mem)}
                               class="text-[10px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
-                              style={{ color: "#ef7a86" }}
+                              style={{ color: "var(--text-diff-delete-strong, #ef7a86)" }}
                             >
                               Forget
                             </button>
@@ -2920,7 +3027,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                         class="text-[10px] px-1.5 py-0.5 rounded"
                         style={{
                           background: "rgba(116, 26, 80, 0.22)",
-                          color: "#f2cde0",
+                          color: "var(--text-strong, #f2cde0)",
                         }}
                       >
                         {mini.scope}
@@ -2979,18 +3086,18 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
             {(card) => (
               <div class="flex flex-col gap-1.5">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-semibold" style={{ color: "#fce8f3" }}>
+                  <span class="text-xs font-semibold" style={{ color: "var(--text-strong, #fce8f3)" }}>
                     Approval required: {card.permission}
                   </span>
                   <span
                     class="text-[11px] truncate max-w-[260px]"
-                    style={{ color: "#e5b8d0", "font-family": FONT_MONO }}
+                    style={{ color: "var(--text-base, #e5b8d0)", "font-family": FONT_MONO }}
                   >
                     {card.patterns.join(", ")}
                   </span>
                 </div>
                 <Show when={card.detail || card.risk}>
-                  <div class="text-[11px] leading-4 select-text" style={{ color: "#f6d8e8" }}>
+                  <div class="text-[11px] leading-4 select-text" style={{ color: "var(--text-strong, #f6d8e8)" }}>
                     {card.risk || card.detail}
                   </div>
                 </Show>
@@ -3009,8 +3116,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: "var(--surface-raised-base, rgba(255,255,255,0.08))",
-                      color: "#f8f4fa",
-                      border: "1px solid rgba(255,255,255,0.18)",
+                      color: "var(--text-strong, #f8f4fa)",
+                      border: "1px solid var(--border-base, rgba(255,255,255,0.18))",
                     }}
                   >
                     Allow session
@@ -3021,7 +3128,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: "rgba(194, 65, 79, 0.24)",
-                      color: "#ffd6dd",
+                      color: "var(--text-strong, #ffd6dd)",
                       border: "1px solid rgba(194, 65, 79, 0.5)",
                     }}
                   >
@@ -3093,7 +3200,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                 class="text-xs px-2 py-1.5 rounded flex flex-col gap-1"
                 style={{
                   background: notice().ok ? "rgba(47, 125, 79, 0.16)" : "rgba(194, 65, 79, 0.18)",
-                  color: notice().ok ? "#7ccf95" : "#ffd0d8",
+                  color: notice().ok ? "var(--text-diff-add-base, #7ccf95)" : "var(--text-diff-delete-strong, #ffd0d8)",
                 }}
               >
                 <span>{notice().text}</span>
@@ -3241,7 +3348,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: skillScope() === opt.value ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                      color: skillScope() === opt.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                      color: skillScope() === opt.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                       border: "1px solid var(--border-base, #332d36)",
                     }}
                   >
@@ -3278,7 +3385,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                     class="text-[10px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                     style={{
                       background: skillModel() === chip.value ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                      color: skillModel() === chip.value ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                      color: skillModel() === chip.value ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                       border: "1px solid var(--border-base, #332d36)",
                       "font-family": chip.value ? FONT_MONO : FONT_SANS,
                     }}
@@ -3324,7 +3431,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
                   style={{
                     background: scheduleAt() === preset ? "rgba(116, 26, 80, 0.35)" : "transparent",
-                    color: scheduleAt() === preset ? "#fce8f3" : "var(--text-weak, #9d9599)",
+                    color: scheduleAt() === preset ? "var(--text-strong, #fce8f3)" : "var(--text-weak, #9d9599)",
                     border: "1px solid var(--border-base, #332d36)",
                     "font-family": FONT_MONO,
                   }}
