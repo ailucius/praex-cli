@@ -45,15 +45,27 @@ afterEach(async () => {
 })
 
 /** The real app against a server that answers the start questions only after `answer()`. */
-async function app(args: Args, use: (screen: Screen) => Promise<void>, first?: (keys: Screen["keys"]) => void) {
+async function app(
+  args: Args,
+  use: (screen: Screen) => Promise<void>,
+  first?: (keys: Screen["keys"]) => void,
+  terminal?: { mode: "dark" | "light" | null; saved?: Record<string, unknown> },
+) {
   const state = await mkdtemp(path.join(os.tmpdir(), "praex-start-"))
   folders.push(state)
   await writeFile(
     path.join(state, "model.json"),
     JSON.stringify({ recent: [{ providerID: "praex-cloud", modelID: "free-id" }], favorite: [], variant: {} }),
   )
-  await writeFile(path.join(state, "kv.json"), "{}")
+  await writeFile(path.join(state, "kv.json"), JSON.stringify(terminal?.saved ?? {}))
   const setup = await createTestRenderer({ width: 120, height: 36, useThread: false })
+  const colors = Promise.withResolvers<never>()
+  if (terminal) {
+    // a terminal that says whether it is dark or light, and has not said its 16 colours yet
+    Object.defineProperty(setup.renderer, "themeMode", { get: () => terminal.mode })
+    setup.renderer.waitForThemeMode = async () => terminal.mode
+    setup.renderer.getPalette = () => colors.promise
+  }
   const core = await import("@opentui/core")
   mock.module("@opentui/core", () => ({
     ...core,
@@ -98,6 +110,7 @@ async function app(args: Args, use: (screen: Screen) => Promise<void>, first?: (
     }
     return calls.fetch(request)
   }) as typeof globalThis.fetch
+  const events = createEventSource()
   const { run } = await import("../src/app")
   const task = Effect.runPromise(
     run({
@@ -105,7 +118,7 @@ async function app(args: Args, use: (screen: Screen) => Promise<void>, first?: (
       directory,
       config: createTuiResolvedConfig({ plugin_enabled: {} }),
       fetch,
-      events: createEventSource().source,
+      events: events.source,
       args,
       pluginHost: {
         async start(input) {
@@ -128,7 +141,19 @@ async function app(args: Args, use: (screen: Screen) => Promise<void>, first?: (
     return false
   }
   try {
-    await use({ frame, until, sent, answer, keys: setup.mockInput })
+    await use({
+      frame,
+      until,
+      sent,
+      answer,
+      keys: setup.mockInput,
+      noColors: () => colors.reject(new Error("timeout")),
+      event: (type, properties) =>
+        events.emit({
+          directory: type.startsWith("installation") ? "global" : directory,
+          payload: { type, properties },
+        } as never),
+    })
     answer()
     await Bun.sleep(100)
     process.emit("SIGHUP")
@@ -143,6 +168,10 @@ type Screen = {
   until: (ok: (frame: string) => boolean, ms?: number) => Promise<boolean>
   sent: string[]
   answer: () => void
+  /** the terminal never said its colours: the wait for them is over */
+  noColors: () => void
+  /** an event from the server */
+  event: (type: string, properties: Record<string, unknown>) => void
   keys: Awaited<ReturnType<typeof createTestRenderer>>["mockInput"]
 }
 const prompts = (sent: string[]) => sent.filter((x) => x === "POST /session").length
@@ -158,6 +187,33 @@ test("the start screen is there, and takes text, before the server has answered"
     expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
     expect(await screen.frame()).toContain("hello there")
   }))
+
+test("the start screen does not wait for the terminal's 16 colours, which only the system theme uses", () =>
+  app(
+    {},
+    async (screen) => {
+      expect(await screen.until((x) => x.includes("P R A E X"), 5000)).toBe(true)
+      screen.noColors()
+    },
+    undefined,
+    { mode: "light" },
+  ))
+
+for (const [name, terminal] of [
+  ["the system theme is chosen", { mode: "dark", saved: { theme: "system" } }],
+  ["the terminal has not said whether it is dark or light", { mode: null }],
+] as const)
+  test(`the start screen waits for the colours when ${name}`, () =>
+    app(
+      {},
+      async (screen) => {
+        expect(await screen.until((x) => x.includes("P R A E X"), 600)).toBe(false)
+        screen.noColors()
+        expect(await screen.until((x) => x.includes("P R A E X"))).toBe(true)
+      },
+      undefined,
+      terminal,
+    ))
 
 test("a message sent too early waits, then goes out once", () =>
   app({}, async (screen) => {
@@ -251,6 +307,40 @@ test("the question about trusting the folder waits until the user stops typing",
     expect(await screen.until((x) => x.includes("Trust this folder?"))).toBe(true)
   })
 })
+
+test("the update window waits until the user stops typing, so an Enter does not install it", () =>
+  app({}, async (screen) => {
+    screen.answer()
+    expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
+    screen.keys.pressKey("a")
+    screen.event("installation.update-available", { version: "99.0.0" })
+    for (let i = 0; i < 12; i++) {
+      screen.keys.pressKey("a")
+      await Bun.sleep(60)
+      expect(await screen.frame()).not.toContain("Update available")
+    }
+    expect(await screen.frame()).toContain("a".repeat(13))
+    expect(await screen.until((x) => x.includes("Update available"))).toBe(true)
+    expect(screen.sent).not.toContain("POST /global/upgrade")
+  }))
+
+for (const kind of ["permission", "question"] as const)
+  test(`the update window does not cover an open ${kind}`, () =>
+    app({}, async (screen) => {
+      screen.answer()
+      expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
+      const open = { id: "ask_1", sessionID: session.id }
+      screen.event(
+        `${kind}.asked`,
+        kind === "permission"
+          ? { ...open, permission: "bash", patterns: ["ls"], always: [], metadata: {} }
+          : { ...open, questions: [] },
+      )
+      screen.event("installation.update-available", { version: "99.0.0" })
+      expect(await screen.until((x) => x.includes("Update available"), 1800)).toBe(false)
+      screen.event(`${kind}.replied`, { sessionID: session.id, requestID: open.id, reply: "once", answers: [] })
+      expect(await screen.until((x) => x.includes("Update available"))).toBe(true)
+    }))
 
 test("the model and agent from the command line are used, also for a message sent too early", () =>
   app({ agent: "plan", model: "praex-cloud/other-id" }, async (screen) => {

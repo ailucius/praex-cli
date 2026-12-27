@@ -202,6 +202,11 @@ for (const item of targets) {
     external: ["node-gyp"],
     format: "esm",
     minify: true,
+    // Compiled ahead of time, which takes about 0.35 s off every start (27 Dec, linux-x64). Depth 2 is as fast as
+    // compiling everything (the default) at 225 MB instead of 256 MB; without bytecode the program is 182 MB.
+    bytecode: true,
+    // @ts-expect-error Bun 1.4.5 has it, the bun-types version here does not yet
+    bytecodeDepth: 2,
     sourcemap: sourcemapsFlag ? "linked" : "none",
     splitting: true,
     compile: {

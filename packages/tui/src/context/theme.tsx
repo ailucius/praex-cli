@@ -147,7 +147,11 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
     }
 
     onMount(() => {
-      void Promise.allSettled([resolveSystemTheme(store.mode), syncCustomThemes()]).finally(() => {
+      // Few terminals answer every question about their colours, so this ends in a timeout of about 0.3 s. Only the
+      // system theme is made of them; the others need dark or light, which the terminal has mostly said by now.
+      const colors = resolveSystemTheme(store.mode)
+      const needed = store.active === "system" || !(store.lock ?? pick(renderer.themeMode))
+      void Promise.allSettled([needed ? colors : undefined, syncCustomThemes()]).finally(() => {
         setStore("ready", true)
       })
     })
