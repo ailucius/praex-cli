@@ -3110,18 +3110,20 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
                   >
                     Allow once
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void replyPermission(card, "always")}
-                    class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
-                    style={{
-                      background: "var(--surface-raised-base, rgba(255,255,255,0.08))",
-                      color: "var(--text-strong, #f8f4fa)",
-                      border: "1px solid var(--border-base, rgba(255,255,255,0.18))",
-                    }}
-                  >
-                    Allow session
-                  </button>
+                  <Show when={card.always.length}>
+                    <button
+                      type="button"
+                      onClick={() => void replyPermission(card, "always")}
+                      class="px-2.5 py-1 rounded text-[11px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
+                      style={{
+                        background: "var(--surface-raised-base, rgba(255,255,255,0.08))",
+                        color: "var(--text-strong, #f8f4fa)",
+                        border: "1px solid var(--border-base, rgba(255,255,255,0.18))",
+                      }}
+                    >
+                      {card.permission === "desktop_act" ? `Allow ${card.always[0]}` : "Allow session"}
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     onClick={() => void replyPermission(card, "reject")}

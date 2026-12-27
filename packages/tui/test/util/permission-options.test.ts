@@ -33,4 +33,16 @@ describe("buildPermissionOptions", () => {
       reject: "2 Reject / tell Praex",
     })
   })
+
+  test("an app on the desktop can be allowed until restart, although the prompt is guarded", () => {
+    expect(buildPermissionOptions({ permission: "desktop_act", always: ["kwrite"] }, true)).toEqual({
+      once: "1 Allow once",
+      always: '2 Allow "kwrite" (until restart)',
+      reject: "3 Reject / tell Praex",
+    })
+    expect(buildPermissionOptions({ permission: "desktop", always: ["windows"] }, true).always).toBe(
+      "2 Allow reading windows (until restart)",
+    )
+    expect(buildPermissionOptions({ permission: "desktop_act", always: [] }, true).always).toBeUndefined()
+  })
 })

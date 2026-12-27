@@ -21,6 +21,8 @@ export type PilotPermissionCard = {
   patterns: string[]
   detail?: string
   risk?: string
+  /** What "always" would allow; empty when this has to be asked about every time. */
+  always: string[]
 }
 
 export type PilotRunState = {
@@ -436,6 +438,7 @@ export function applyPilotSseEvent(state: PilotRunState, envelope: PilotSseEnvel
       patterns: Array.isArray(props.patterns) ? props.patterns.filter((p): p is string => typeof p === "string") : [],
       detail: typeof metadata?.detail === "string" ? metadata.detail : undefined,
       risk: typeof metadata?.risk === "string" ? metadata.risk : undefined,
+      always: Array.isArray(props.always) ? props.always.filter((p): p is string => typeof p === "string") : [],
     }
     const exists = state.permissions.some((item) => item.id === card.id)
     const permissions = exists

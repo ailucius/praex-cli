@@ -132,11 +132,13 @@ describe("Pilot HUD SSE reducer", () => {
         sessionID: "ses_1",
         permission: "desktop_act",
         patterns: ["Figma"],
+        always: ["Figma"],
         metadata: { detail: "Click Export button", risk: 'Clicks "Export" in Figma' },
       },
     })
     expect(state.permissions).toHaveLength(1)
     expect(state.permissions[0]?.risk).toBe('Clicks "Export" in Figma')
+    expect(state.permissions[0]?.always).toEqual(["Figma"])
 
     state = applyPilotSseEvent(state, {
       type: "permission.replied",

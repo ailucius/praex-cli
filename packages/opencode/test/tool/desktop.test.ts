@@ -292,6 +292,44 @@ describe("desktop tools execution contract", () => {
     }),
   )
 
+  it.instance("an app can be allowed for typing and shortcuts, not for what reaches past it", () =>
+    Effect.gen(function* () {
+      let active: { app: string; title: string } | null = { app: "Figma", title: "Landing Page" }
+      setDesktopActionHooks({
+        platform: "darwin",
+        runner: async (spec) =>
+          spec.env?.PRAEX_DESKTOP_ACTION
+            ? { code: 0, stdout: "ok", stderr: "" }
+            : { code: 0, stdout: JSON.stringify({ active, windows: [], elements: [] }), stderr: "" },
+      })
+      const def = yield* DesktopActionTool.pipe(Effect.flatMap((info) => Tool.init(info)))
+      const offered = (params: any) =>
+        Effect.gen(function* () {
+          const asks: Array<Record<string, any>> = []
+          yield* def.execute(params, makeToolCtx(asks))
+          expect(asks).toHaveLength(1)
+          return asks[0]!.always.length ? asks[0]!.patterns : []
+        })
+      // the real application, not the words the model gave for it
+      expect(yield* offered({ action: "type", text: "Hello", expected_window: "landing" })).toEqual(["Figma"])
+      expect(yield* offered({ action: "key", key: "cmd+c" })).toEqual(["Figma"])
+      expect(yield* offered({ action: "scroll", delta_y: 3 })).toEqual(["Figma"])
+      // Enter can send, Delete deletes, and these shortcuts belong to the desktop
+      for (const key of ["Return", "ctrl+Enter", "Delete", "cmd+BackSpace", "cmd+space", "cmd+tab", "super+r", "alt+F2", "ctrl+alt+t", "cmd+q"])
+        expect(yield* offered({ action: "key", key })).toEqual([])
+      expect(yield* offered({ action: "type", text: "rm notes\n" })).toEqual([])
+      // a click lands on whatever window is at that place
+      expect(yield* offered({ action: "click", x: 5, y: 5 })).toEqual([])
+      expect(yield* offered({ action: "scroll", x: 5, y: 5, delta_y: 3 })).toEqual([])
+      for (const app of ["Terminal", "iTerm2", "konsole", "gnome-terminal-server", "WindowsTerminal", "Alacritty", "a*"]) {
+        active = { app, title: "" }
+        expect(yield* offered({ action: "type", text: "Hello" })).toEqual([])
+      }
+      active = null
+      expect(yield* offered({ action: "type", text: "Hello" })).toEqual([])
+    }),
+  )
+
   it.instance("desktop_record clamps duration, asks permission with risk, and reports clip path", () =>
     Effect.gen(function* () {
       const asks: Array<Record<string, unknown>> = []

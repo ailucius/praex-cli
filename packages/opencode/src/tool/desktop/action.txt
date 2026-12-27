@@ -7,4 +7,4 @@ On Linux use press and fill with an element id from desktop_snapshot: they leave
 Safety rules:
 - Always inspect with desktop_snapshot first. For click, type, key and scroll pass expected_window so Praex aborts safely if the user switched windows.
 - Never interact with password managers, OS authentication/privilege dialogs, CAPTCHAs, or Praex's own approval prompts.
-- Every call asks for user approval before touching mouse or keyboard.
+- The user approves each call before it touches the desktop, or allows an app until Praex restarts. Buttons that send or delete, Enter, and clicks by position are asked about every time.

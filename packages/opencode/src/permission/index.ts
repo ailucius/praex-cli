@@ -57,6 +57,10 @@ interface State {
   projectID: string
 }
 
+// 27 Dec: desktop control asks in every mode. Here "Allow always" means one application until Praex restarts, and a
+// request that offers none (a Send button, a screenshot) is asked about even in an application the user has allowed.
+const DESKTOP = new Set(["desktop", "desktop_act"])
+
 const NOT_SAVED = new Set(["edit", "browser", "browser_act", "desktop", "desktop_act", Guard.ID, ReadOnly.ID])
 
 export function evaluate(permission: string, pattern: string, ...rulesets: PermissionV1.Ruleset[]): PermissionV1.Rule {
@@ -110,8 +114,15 @@ export const layer = Layer.effect(
     )
 
     const ask = Effect.fn("Permission.ask")(function* (input: PermissionV1.AskInput) {
-      const { approved, pending, saved } = yield* InstanceState.get(state)
+      const { approved: all, pending, saved } = yield* InstanceState.get(state)
       const { ruleset, quiet, fenced, ...request } = input
+      const desktop = DESKTOP.has(request.permission)
+      const approved = desktop && !request.always.length ? [] : all
+      const allowed =
+        desktop &&
+        request.patterns.every((pattern) =>
+          approved.some((rule) => rule.permission === request.permission && rule.pattern === pattern),
+        )
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -159,7 +170,7 @@ export const layer = Layer.effect(
         request.permission === "edit" && typeof request.metadata?.guard === "string" && request.metadata.guard
           ? request.metadata.guard
           : undefined
-      if (guarded?.action === "ask") needsAsk = true
+      if (guarded?.action === "ask") needsAsk ||= !allowed
       else if (explicitEditGuard && guarded?.action !== "allow") needsAsk = true
 
       if (!needsAsk) return

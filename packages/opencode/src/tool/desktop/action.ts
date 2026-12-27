@@ -3,6 +3,7 @@ import * as Tool from "../tool"
 import { isHeadless } from "@/session/nudge"
 import DESCRIPTION from "./action.txt"
 import {
+  allowableApp,
   buildActionCommand,
   defaultCommandRunner,
   isBlockedTargetWindow,
@@ -151,11 +152,11 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
         const platform = hooks.platform ?? process.platform
         const runner = hooks.runner ?? defaultCommandRunner
 
-        const approve = (summary: Summary) =>
+        const approve = (summary: Summary, always: string[]) =>
           ctx.ask({
             permission: "desktop_act",
-            patterns: [summary.pattern],
-            always: [],
+            patterns: always.length ? always : [summary.pattern],
+            always,
             metadata: { detail: summary.detail, risk: summary.risk },
           })
 
@@ -180,7 +181,7 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
             normalized.action === "press"
               ? { pattern: target.app, detail: `Press ${role} ${what} in ${target.app}`, risk: `Presses ${what} in ${target.app}` }
               : { pattern: target.app, detail: `Fill ${what} in ${target.app} with "${preview}"`, risk: `Replaces the text of ${what} in ${target.app}` }
-          yield* approve(summary)
+          yield* approve(summary, allowableApp(target.app, { ...normalized, button: name }))
           const command = actCommand(
             normalized.action === "press" ? { action: "press", path, role, name } : { action: "fill", path, role, name, text },
           )
@@ -195,8 +196,10 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
 
         // Before asking or acting on pointer/keyboard input, inspect the live active window so Praex never clicks
         // into a blocked window (password managers, OS auth prompts, CAPTCHAs) or the wrong app after a focus switch.
+        let active: string | undefined
         if (normalized.action !== "focus_app" && normalized.action !== "open_app") {
           const snap = yield* Effect.promise(() => readDesktopSnapshot(platform, runner, ctx.abort))
+          active = snap.active?.app
           if (snap.active) {
             const label = `${snap.active.app} ${snap.active.title}`.trim()
             const blocked = isBlockedTargetWindow(label)
@@ -215,7 +218,7 @@ export const DesktopActionTool = Tool.define<typeof Parameters, Record<string, n
         }
 
         const summary = summarizeAction(normalized)
-        yield* approve(summary)
+        yield* approve(summary, allowableApp(active, normalized))
 
         // Linux: started by the name in the menu, and its window is described. Without the bindings: gtk-launch, below.
         if (platform === "linux" && normalized.action === "open_app") {

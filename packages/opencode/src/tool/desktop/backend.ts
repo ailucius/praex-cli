@@ -101,6 +101,42 @@ export function isBlockedTargetWindow(label: string): string | null {
   return null
 }
 
+// Buttons that send, spend or destroy something, in the languages Praex is used in most.
+const FINAL =
+  /(?<!\p{L})(send|submit|post|publish|share|buy|pay|order|purchase|checkout|transfer|confirm|delete|remove|erase|discard|don['’]t save|empty|format|reset|uninstall|overwrite|replace|pošalji|objavi|podijeli|kupi|plati|naruči|potvrdi|izbriši|obriši|briši|ukloni|odbaci|isprazni|zamijeni|senden|absenden|veröffentlichen|teilen|kaufen|bezahlen|bestellen|bestätigen|löschen|entfernen|verwerfen|ersetzen|enviar|publicar|compartir|comprar|pagar|confirmar|eliminar|borrar|quitar|descartar|reemplazar|envoyer|publier|partager|acheter|payer|commander|confirmer|supprimer|effacer|retirer|remplacer|invia|pubblica|condividi|acquista|paga|ordina|conferma|elimina|cancella|rimuovi|sostituisci|apagar|excluir|remover|substituir|wyślij|opublikuj|kup|zapłać|zamów|potwierdź|usuń|odrzuć|zastąp|verzenden|verstuur|plaatsen|kopen|betalen|bestellen|bevestigen|verwijderen|wissen|vervangen)(?!\p{L})/iu
+// Enter can send, Delete deletes, and these shortcuts close the application or belong to the desktop.
+const FAR_KEY =
+  /(^|\+)(return|enter|kp_enter|delete|kp_delete|print)$|cmd\+(\w+\+)*(backspace|space|tab|q)$|super|meta|win|logo|ctrl\+alt|alt\+ctrl|alt\+(shift\+)?(tab|space|f\d+)$/i
+const TERMINAL =
+  /term|konsole|kitty|alacritty|tabby|contour|blackbox|^st$|^rio$|ptyxis|^kgx$|^console$|^foot|yakuake|guake|tilix|ghostty|^warp|^hyper$|powershell|pwsh|^cmd|conhost|krunner/i
+
+/**
+ * The application the user can allow until Praex restarts, or nothing when this action has to be asked about each time:
+ * it can send or delete something, it can reach another window, or the application runs commands, which have their own
+ * approvals. `app` is the application's own name, never the one the model gave.
+ */
+export function allowableApp(
+  app: string | undefined,
+  action: Pick<DesktopActionParams, "action" | "key" | "text" | "x" | "y"> & { button?: string },
+): string[] {
+  // * and ? are wildcards in permission rules
+  if (!app?.trim() || /[*?]/.test(app) || TERMINAL.test(app)) return []
+  switch (action.action) {
+    case "press":
+      return action.button && !FINAL.test(action.button) ? [app] : []
+    case "fill":
+      return [app]
+    case "type":
+      return /[\r\n]/.test(action.text ?? "") ? [] : [app]
+    case "key":
+      return FAR_KEY.test(action.key ?? "") ? [] : [app]
+    case "scroll":
+      return action.x === undefined && action.y === undefined ? [app] : []
+    default:
+      return []
+  }
+}
+
 export function parseActiveWindowMatch(active: ActiveWindowInfo | null, expectedWindow: string): boolean {
   const needle = expectedWindow.trim().toLowerCase()
   if (!needle) return true
