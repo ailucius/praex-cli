@@ -110,6 +110,7 @@ async function app(
     }
     return calls.fetch(request)
   }) as typeof globalThis.fetch
+  const events = createEventSource()
   const { run } = await import("../src/app")
   const task = Effect.runPromise(
     run({
@@ -117,7 +118,7 @@ async function app(
       directory,
       config: createTuiResolvedConfig({ plugin_enabled: {} }),
       fetch,
-      events: createEventSource().source,
+      events: events.source,
       args,
       pluginHost: {
         async start(input) {
@@ -140,7 +141,19 @@ async function app(
     return false
   }
   try {
-    await use({ frame, until, sent, answer, keys: setup.mockInput, noColors: () => colors.reject(new Error("timeout")) })
+    await use({
+      frame,
+      until,
+      sent,
+      answer,
+      keys: setup.mockInput,
+      noColors: () => colors.reject(new Error("timeout")),
+      event: (type, properties) =>
+        events.emit({
+          directory: type.startsWith("installation") ? "global" : directory,
+          payload: { type, properties },
+        } as never),
+    })
     answer()
     await Bun.sleep(100)
     process.emit("SIGHUP")
@@ -157,6 +170,8 @@ type Screen = {
   answer: () => void
   /** the terminal never said its colours: the wait for them is over */
   noColors: () => void
+  /** an event from the server */
+  event: (type: string, properties: Record<string, unknown>) => void
   keys: Awaited<ReturnType<typeof createTestRenderer>>["mockInput"]
 }
 const prompts = (sent: string[]) => sent.filter((x) => x === "POST /session").length
@@ -292,6 +307,40 @@ test("the question about trusting the folder waits until the user stops typing",
     expect(await screen.until((x) => x.includes("Trust this folder?"))).toBe(true)
   })
 })
+
+test("the update window waits until the user stops typing, so an Enter does not install it", () =>
+  app({}, async (screen) => {
+    screen.answer()
+    expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
+    screen.keys.pressKey("a")
+    screen.event("installation.update-available", { version: "99.0.0" })
+    for (let i = 0; i < 12; i++) {
+      screen.keys.pressKey("a")
+      await Bun.sleep(60)
+      expect(await screen.frame()).not.toContain("Update available")
+    }
+    expect(await screen.frame()).toContain("a".repeat(13))
+    expect(await screen.until((x) => x.includes("Update available"))).toBe(true)
+    expect(screen.sent).not.toContain("POST /global/upgrade")
+  }))
+
+for (const kind of ["permission", "question"] as const)
+  test(`the update window does not cover an open ${kind}`, () =>
+    app({}, async (screen) => {
+      screen.answer()
+      expect(await screen.until((x) => x.includes("Velox IV"))).toBe(true)
+      const open = { id: "ask_1", sessionID: session.id }
+      screen.event(
+        `${kind}.asked`,
+        kind === "permission"
+          ? { ...open, permission: "bash", patterns: ["ls"], always: [], metadata: {} }
+          : { ...open, questions: [] },
+      )
+      screen.event("installation.update-available", { version: "99.0.0" })
+      expect(await screen.until((x) => x.includes("Update available"), 1800)).toBe(false)
+      screen.event(`${kind}.replied`, { sessionID: session.id, requestID: open.id, reply: "once", answers: [] })
+      expect(await screen.until((x) => x.includes("Update available"))).toBe(true)
+    }))
 
 test("the model and agent from the command line are used, also for a message sent too early", () =>
   app({ agent: "plan", model: "praex-cloud/other-id" }, async (screen) => {

@@ -652,6 +652,16 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
   const praex = usePraex()
   const praexLogin = usePraexLogin()
   const permissionsDialog = usePermissionsDialog()
+  // For windows that open by themselves: they take the keys, and an Enter answers them. So not while someone types, and
+  // not over something else that waits for an answer.
+  const whenFree = (show: () => void) => {
+    if (renderer.isDestroyed) return
+    const asked = [sync.data.permission, sync.data.question].some((all) => Object.values(all).some((x) => x?.length))
+    if (asked || dialog.stack.length > 0 || earlyKeys(renderer).idle() < 1000)
+      return void setTimeout(() => whenFree(show), 200).unref()
+    show()
+  }
+
   // 29 Nov: workspace trust. Once the app is loaded and a model is connected (the provider list goes first),
   // ask about a project whose own config wants to run code or change permission rules. Asked once per start.
   const workspaceTrust = useWorkspaceTrust()
@@ -659,13 +669,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
   createEffect(() => {
     if (trustChecked || sync.status !== "complete" || sync.data.provider.length === 0) return
     trustChecked = true
-    // not while someone types: the question would take their keys, and an Enter would answer it
-    const ask = () => {
-      if (renderer.isDestroyed) return
-      if (earlyKeys(renderer).idle() < 1000) return void setTimeout(ask, 200).unref()
-      void workspaceTrust.check()
-    }
-    ask()
+    whenFree(() => void workspaceTrust.check())
   })
   const currentWorktreeWorkspace = createMemo(() => {
     const workspaceID = project.workspace.current()
@@ -1280,6 +1284,7 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
     const skipped = kv.get("skipped_version")
     if (skipped && !isVersionGreater(version, skipped)) return
 
+    await new Promise<void>(whenFree)
     const choice = await DialogConfirm.show(
       dialog,
       `Update available`,
