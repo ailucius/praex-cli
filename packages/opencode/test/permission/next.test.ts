@@ -993,6 +993,49 @@ it.instance(
 )
 
 it.instance(
+  "27 Dec: an app allowed on the desktop is not asked about again, other apps and final buttons are",
+  () =>
+    Effect.gen(function* () {
+      const act = (id: string, app: string, always: string[], ruleset: PermissionV1.Rule[] = AUTO) =>
+        ask({
+          id: PermissionV1.ID.make(id),
+          sessionID: SessionID.make("session_desktop"),
+          permission: "desktop_act",
+          patterns: [app],
+          metadata: { detail: `Press "Save" in ${app}`, risk: `Presses "Save" in ${app}` },
+          always,
+          ruleset,
+        })
+      // the first time asks, in auto mode too
+      const first = yield* act("per_d1", "kwrite", ["kwrite"]).pipe(Effect.forkScoped)
+      expect((yield* waitForPending(1))[0]?.metadata.guard).toBe('Presses "Save" in kwrite')
+      yield* reply({ requestID: PermissionV1.ID.make("per_d1"), reply: "always" })
+      yield* Fiber.join(first)
+
+      const manual: PermissionV1.Rule[] = [
+        { permission: "desktop_act", pattern: "*", action: "ask" },
+        { permission: "destructive", pattern: "*", action: "ask" },
+      ]
+      yield* act("per_d2", "kwrite", ["kwrite"])
+      yield* act("per_d3", "kwrite", ["kwrite"], manual)
+      expect(yield* list()).toEqual([])
+
+      const other = yield* act("per_d4", "dolphin", ["dolphin"]).pipe(Effect.forkScoped)
+      const final = yield* act("per_d5", "kwrite", []).pipe(Effect.forkScoped)
+      // also where no destructive rule is set
+      const plain = yield* act("per_d6", "kwrite", [], manual.slice(0, 1)).pipe(Effect.forkScoped)
+      expect((yield* waitForPending(3)).map((item) => String(item.id)).sort()).toEqual(["per_d4", "per_d5", "per_d6"])
+      // one rejection answers everything the session waits for
+      yield* reply({ requestID: PermissionV1.ID.make("per_d4"), reply: "reject" })
+      yield* Effect.all([Fiber.await(other), Fiber.await(final), Fiber.await(plain)])
+
+      const denied = yield* act("per_d7", "kwrite", ["kwrite"], [...manual, { permission: "desktop_act", pattern: "*", action: "deny" }]).pipe(Effect.exit)
+      expect(denied._tag).toBe("Failure")
+    }),
+  { git: true },
+)
+
+it.instance(
   "10-28: a deny in the rules holds after an earlier always reply for the same command",
   () =>
     Effect.gen(function* () {

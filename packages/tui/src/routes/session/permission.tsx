@@ -22,14 +22,19 @@ type PermissionStage = "permission" | "always" | "reject"
 
 export type PermissionOptionKey = "once" | "always" | "reject"
 
+/** Desktop control: every request carries a warning, and allowing it lasts until Praex restarts. */
+const untilRestart = (permission: string) => permission === "desktop" || permission === "desktop_act"
+
 export function buildPermissionOptions(
   request: Pick<PermissionRequest, "permission" | "always">,
   guarded: boolean,
 ): Partial<Record<PermissionOptionKey, string>> & Record<"once" | "reject", string> {
-  if (guarded || !request.always.length) {
+  if ((guarded && !untilRestart(request.permission)) || !request.always.length) {
     return { once: "1 Allow once", reject: "2 Reject / tell Praex" }
   }
   const alwaysLabel = (() => {
+    if (request.permission === "desktop") return "2 Allow reading windows (until restart)"
+    if (request.permission === "desktop_act") return `2 Allow "${request.always[0]}" (until restart)`
     if (request.permission === "edit") return "2 Allow edits (session)"
     if (request.permission === "memory") return "2 Allow memory (project)"
     const first = request.always[0]
@@ -208,7 +213,9 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
               <Match when={true}>
                 <box paddingLeft={1} gap={1}>
                   <text fg={theme.textMuted}>
-                    {props.request.permission === "edit"
+                    {props.request.permission === "desktop_act"
+                      ? "Praex can press, fill and type in this application until it is restarted. It still asks before Enter, sending and deleting."
+                      : props.request.permission === "edit" || untilRestart(props.request.permission)
                       ? "This will allow the following patterns until Praex is restarted"
                       : "This will allow the following in this project from now on (/permissions removes them)"}
                   </text>

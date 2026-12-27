@@ -104,7 +104,9 @@ export function SessionPermissionDock(props: {
   const noteId = createUniqueId()
   const diffs = createMemo(() => permissionDiffs(props.request))
   const guarded = createMemo(() => Boolean(guardReason(props.request)))
-  const canAlways = createMemo(() => !guarded() && props.request.always.length > 0)
+  // desktop control always carries a warning; there "always" is one application until Praex restarts
+  const desktop = createMemo(() => props.request.permission === "desktop" || props.request.permission === "desktop_act")
+  const canAlways = createMemo(() => (!guarded() || desktop()) && props.request.always.length > 0)
   const [expanded, setExpanded] = createSignal<{ id: string; files: string[] }>()
   const [note, setNote] = createSignal("")
   // Every file starts open: the change is what the user is being asked to approve.
@@ -218,7 +220,10 @@ export function SessionPermissionDock(props: {
                 onClick={() => decide("always")}
                 disabled={props.responding}
               >
-                <span>{language.t("ui.permission.allowAlways")}</span>
+                <span>
+                  {language.t("ui.permission.allowAlways")}
+                  {desktop() ? `: ${props.request.always[0]}` : ""}
+                </span>
                 <kbd data-slot="permission-key" aria-hidden="true">
                   2
                 </kbd>

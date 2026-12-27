@@ -54,7 +54,8 @@ export const DesktopSnapshotTool = Tool.define<typeof Parameters, Record<string,
         yield* ctx.ask({
           permission: "desktop",
           patterns: [wantShot ? "screen" : "windows"],
-          always: [],
+          // a picture shows everything on the screen, so it is asked about each time
+          always: wantShot ? [] : ["windows"],
           metadata: {
             detail: wantShot ? "Inspect desktop windows and capture screenshot" : "Inspect active desktop window and UI tree",
             ...(risk ? { risk } : {}),

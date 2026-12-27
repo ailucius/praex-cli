@@ -98,7 +98,7 @@ describe("Linux desktop control through the accessibility service", () => {
       yield* look()
       const result = yield* act({ action: "press", element: "e2" })
       expect(asks).toHaveLength(1)
-      expect(asks[0]).toMatchObject({ permission: "desktop_act", patterns: ["kwrite"], always: [] })
+      expect(asks[0]).toMatchObject({ permission: "desktop_act", patterns: ["kwrite"], always: ["kwrite"] })
       expect(asks[0].metadata.detail).toBe('Press button "Save" in kwrite')
       expect(helper.asked[1]).toEqual({ do: "press", path: "42/0/7", role: "button", name: "Save" })
       expect(result.output).toStartWith('Completed: Press button "Save" in kwrite.')
@@ -108,6 +108,18 @@ describe("Linux desktop control through the accessibility service", () => {
       const old = yield* act({ action: "press", element: "e2" }).pipe(Effect.exit)
       expect(String(old)).toContain("e2 is not in the last desktop_snapshot")
       expect(asks).toEqual([])
+    }),
+  )
+
+  it.instance("a button that sends or deletes is asked about every time, in any app and language", () =>
+    Effect.gen(function* () {
+      for (const name of ["Delete", "Send now", "Izbriši", "Löschen", "Don't Save"]) {
+        use(ok(view([element("button", name)])), ok({ ok: true, after: view([NAME]) }))
+        yield* look()
+        const id = [...Array(500).keys()].map((n) => `e${n}`).find((id) => known(ctx.sessionID, id)?.item.name === name)
+        yield* act({ action: "press", element: id })
+        expect(asks[0]).toMatchObject({ patterns: ["kwrite"], always: [] })
+      }
     }),
   )
 
