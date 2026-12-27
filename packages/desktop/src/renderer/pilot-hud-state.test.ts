@@ -189,6 +189,19 @@ describe("Pilot HUD formatting helpers", () => {
     ).toBe(132)
     expect(
       estimatePilotHudHeight({
+        hasAttachments: false,
+        windowPickerOpen: false,
+        toolCount: 0,
+        answerLength: 0,
+        permissionCount: 0,
+        hasError: false,
+        showPostActions: false,
+        drawerOpen: "none",
+        voiceChoiceOpen: true,
+      }),
+    ).toBeGreaterThan(132)
+    expect(
+      estimatePilotHudHeight({
         hasAttachments: true,
         windowPickerOpen: true,
         panelOpen: "briefs",

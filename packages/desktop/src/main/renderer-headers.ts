@@ -49,6 +49,22 @@ export function rendererCsp(devUrl = process.env.ELECTRON_RENDERER_URL): string 
   ].join("; ")
 }
 
+/**
+ * Cross-origin isolation for the Pilot page and the files of its speech recognition only: Chromium allows threads in
+ * WebAssembly on isolated pages, and with one thread the larger speech model takes three times as long. The other
+ * windows stay as they are.
+ */
+export function isolationHeaders(url: string, devUrl = process.env.ELECTRON_RENDERER_URL): Record<string, string> {
+  if (!isRendererUrl(url, false, devUrl)) return {}
+  const { pathname, searchParams } = new URL(url)
+  const page = pathname.endsWith(".html") && searchParams.get("pilot") === "1"
+  if (!page && !/\/(voice-worker|ort-wasm)[^/]*$/.test(pathname)) return {}
+  return {
+    ...(page ? { "Cross-Origin-Opener-Policy": "same-origin" } : {}),
+    "Cross-Origin-Embedder-Policy": "credentialless",
+  }
+}
+
 export function upsertHeader(headers: Record<string, any>, name: string, value: string[]) {
   const target = name.toLowerCase()
   for (const key of Object.keys(headers)) {
@@ -81,4 +97,5 @@ export function applyResponseHeaders(
     upsertHeader(headers, CSP_HEADER, [rendererCsp(devUrl)])
     upsertHeader(headers, CONTENT_TYPE_OPTIONS_HEADER, ["nosniff"])
   }
+  for (const [name, value] of Object.entries(isolationHeaders(url, devUrl))) upsertHeader(headers, name, [value])
 }

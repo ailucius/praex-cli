@@ -539,8 +539,10 @@ export function estimatePilotHudHeight(input: {
   hasError: boolean
   showPostActions: boolean
   drawerOpen: "none" | "skill" | "schedule"
+  voiceChoiceOpen?: boolean
 }): number {
   let height = 132
+  if (input.voiceChoiceOpen) height += 32
   if (input.hasAttachments) height += 46
   if (input.windowPickerOpen) height += 148
   if (input.panelOpen && input.panelOpen !== "none") {

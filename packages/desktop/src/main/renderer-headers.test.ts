@@ -8,6 +8,7 @@ import {
   CSP_HEADER,
   DOCUMENT_POLICY_HEADER,
   isLocalSidecarUrl,
+  isolationHeaders,
   JS_CALL_STACKS_DOCUMENT_POLICY,
   rendererCsp,
   THEME_PRELOAD_SCRIPT_HASH,
@@ -22,6 +23,21 @@ describe("renderer response headers", () => {
     expect(isLocalSidecarUrl("https://127.0.0.1.evil.example/foo")).toBe(false)
     expect(isLocalSidecarUrl("oc://renderer/index.html")).toBe(false)
     expect(isLocalSidecarUrl("file:///etc/passwd")).toBe(false)
+  })
+
+  test("only the Pilot page and its speech files are isolated, so speech recognition can use several threads", () => {
+    const page = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "credentialless" }
+    const script = { "Cross-Origin-Embedder-Policy": "credentialless" }
+    expect(isolationHeaders("oc://renderer/index.html?pilot=1")).toEqual(page)
+    expect(isolationHeaders("oc://renderer/assets/voice-worker-BvX1.js")).toEqual(script)
+    expect(isolationHeaders("oc://renderer/assets/ort-wasm-simd-threaded-C2x.mjs")).toEqual(script)
+    expect(isolationHeaders("oc://renderer/index.html")).toEqual({})
+    expect(isolationHeaders("oc://renderer/assets/main-A1.js")).toEqual({})
+    expect(isolationHeaders("https://example.com/index.html?pilot=1")).toEqual({})
+
+    const headers: Record<string, string[]> = {}
+    applyResponseHeaders("oc://renderer/index.html?pilot=1", headers, undefined)
+    expect(headers["Cross-Origin-Embedder-Policy"]).toEqual(["credentialless"])
   })
 
   test("scopes CORS headers strictly to local sidecar responses and uses renderer origin", () => {

@@ -38,31 +38,12 @@ import {
   type PilotPermissionCard,
   type PilotRunState,
 } from "./pilot-hud-state"
+import { openMicrophone, openWorker } from "./voice/browser"
+import { downloadSize, VOICE_MODELS, voiceModel, type VoiceModel } from "./voice/models"
+import { createVoice, type VoiceState } from "./voice/voice"
 
-type SpeechRecognitionEventLike = {
-  results: ArrayLike<{
-    isFinal: boolean
-    0?: { transcript?: string }
-  }>
-}
-
-type SpeechRecognitionLike = {
-  continuous: boolean
-  interimResults: boolean
-  lang: string
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null
-  onerror: ((event: { error?: string }) => void) | null
-  onend: (() => void) | null
-  start(): void
-  stop(): void
-}
-
-function getSpeechCtor(): (new () => SpeechRecognitionLike) | undefined {
-  const win = window as unknown as Record<string, unknown>
-  const ctor =
-    typeof win.webkitSpeechRecognition === "function" ? win.webkitSpeechRecognition : win.SpeechRecognition
-  return typeof ctor === "function" ? (ctor as new () => SpeechRecognitionLike) : undefined
-}
+const VOICE_CHOICE = "praex.voice.model"
+const VOICE_IDLE_MS = 5 * 60_000
 
 const SCHEDULE_PRESETS = ["weekdays 08:30", "weekdays 09:00", "daily 09:00", "every 4h", "every 6h"] as const
 const MINI_SCOPES: ReadonlyArray<{ value: PilotMiniScope; label: string }> = [
@@ -134,9 +115,24 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   const [windowPickerOpen, setWindowPickerOpen] = createSignal(false)
   const [capturing, setCapturing] = createSignal(false)
 
-  const [listening, setListening] = createSignal(false)
-  const [voiceNote, setVoiceNote] = createSignal<string | null>(null)
-  const speechAvailable = createMemo(() => Boolean(getSpeechCtor()))
+  const [voiceState, setVoiceState] = createSignal<VoiceState>({ kind: "off" })
+  const [voiceChoiceOpen, setVoiceChoiceOpen] = createSignal(false)
+  const [voiceChoice, setVoiceChoice] = createSignal(voiceModel(localStorage.getItem(VOICE_CHOICE)))
+  const listening = createMemo(() => voiceState().kind === "listening")
+  const voiceNote = createMemo(() => {
+    const state = voiceState()
+    if (state.kind === "loading") return `Getting the speech model ready: ${state.percent}%`
+    if (state.kind === "finishing") return "Reading your last words..."
+    if (state.kind === "listening") return `Voice: ${voiceChoice()?.label}`
+    return state.problem
+  })
+  const voice = createVoice({
+    onText: (text) => setPrompt([prompt().trim(), text].filter(Boolean).join(" ")),
+    onState: setVoiceState,
+    openWorker,
+    openMicrophone,
+    idleMs: VOICE_IDLE_MS,
+  })
 
   const [run, setRun] = createSignal<PilotRunState>(createInitialPilotRunState())
   const [drawer, setDrawer] = createSignal<"none" | "skill" | "schedule">("none")
@@ -187,7 +183,6 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
   let inputRef: HTMLTextAreaElement | undefined
   let outputRef: HTMLDivElement | undefined
   let sseController: AbortController | null = null
-  let recognition: SpeechRecognitionLike | null = null
   let hydratedHomeID: string | null = null
 
   const assistantText = createMemo(() => getPilotAssistantText(run()))
@@ -243,58 +238,29 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     })
   }
 
-  function stopVoice() {
-    if (recognition) {
-      try {
-        recognition.stop()
-      } catch {}
-      recognition = null
+  function toggleVoice() {
+    if (voice.active()) {
+      void voice.finish()
+      return
     }
-    setListening(false)
+    const model = voiceChoice()
+    if (!model) {
+      setVoiceChoiceOpen(!voiceChoiceOpen())
+      return
+    }
+    voice.start(model)
   }
 
-  function toggleVoice() {
-    if (listening()) {
-      stopVoice()
-      return
-    }
-    const Ctor = getSpeechCtor()
-    if (!Ctor) {
-      setVoiceNote("Voice dictation is unavailable in this runtime. Type your command instead.")
-      return
-    }
-    setVoiceNote(null)
-    try {
-      const rec = new Ctor()
-      rec.continuous = true
-      rec.interimResults = true
-      rec.lang = navigator.language || "en-US"
-      const base = prompt().trim()
-      rec.onresult = (event) => {
-        let spoken = ""
-        for (let i = 0; i < event.results.length; i++) {
-          const item = event.results[i]
-          if (item?.[0]?.transcript) spoken += item[0].transcript
-        }
-        const combined = [base, spoken.trim()].filter(Boolean).join(" ")
-        setPrompt(combined)
-      }
-      rec.onerror = (event) => {
-        setVoiceNote(event.error ? `Voice error: ${event.error}` : "Voice capture stopped.")
-        setListening(false)
-        recognition = null
-      }
-      rec.onend = () => {
-        setListening(false)
-        recognition = null
-      }
-      recognition = rec
-      setListening(true)
-      rec.start()
-    } catch {
-      setVoiceNote("Could not start microphone dictation.")
-      setListening(false)
-    }
+  function chooseVoice(model: VoiceModel) {
+    localStorage.setItem(VOICE_CHOICE, model.id)
+    setVoiceChoice(model)
+    setVoiceChoiceOpen(false)
+    voice.start(model)
+  }
+
+  function changeVoice() {
+    voice.cancel()
+    setVoiceChoiceOpen(true)
   }
 
   async function refreshPulse() {
@@ -495,6 +461,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       setActionNotice({ ok: false, text: "Praex local server is still starting. Try again in a moment." })
       return
     }
+    // the last words may still be on their way to the prompt
+    if (!override) await voice.finish()
     const text = (override?.text ?? prompt()).trim()
     const parts = buildPilotPromptParts({
       text,
@@ -505,7 +473,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
     })
     if (parts.length === 0) return
 
-    stopVoice()
+    voice.cancel()
     setWindowPickerOpen(false)
     setActivePanel("none")
     setDrawer("none")
@@ -1042,7 +1010,8 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
 
   function resetHud() {
     closeSse()
-    stopVoice()
+    voice.cancel()
+    setVoiceChoiceOpen(false)
     setRun(createInitialPilotRunState())
     setDrawer("none")
     setActivePanel("none")
@@ -1124,6 +1093,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       hasError: Boolean(run().error || actionNotice()),
       showPostActions: showPostActions(),
       drawerOpen: drawer(),
+      voiceChoiceOpen: voiceChoiceOpen(),
     })
     void window.api.pilot.resize(targetHeight).catch(() => undefined)
   })
@@ -1155,12 +1125,16 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
       focusInput()
     })
     window.addEventListener("keydown", handleGlobalKeyDown)
+    // a hidden Pilot does not listen
+    const onVisibility = () => document.hidden && voice.cancel()
+    document.addEventListener("visibilitychange", onVisibility)
 
     onCleanup(() => {
       unsubSummon()
       window.removeEventListener("keydown", handleGlobalKeyDown)
+      document.removeEventListener("visibilitychange", onVisibility)
       closeSse()
-      stopVoice()
+      voice.cancel()
     })
   })
 
@@ -1419,13 +1393,7 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
           type="button"
           aria-pressed={listening()}
           onClick={toggleVoice}
-          title={
-            speechAvailable()
-              ? listening()
-                ? "Stop voice dictation"
-                : "Push to talk"
-              : "Voice dictation unavailable in this runtime"
-          }
+          title={listening() ? "Stop listening" : "Talk instead of typing. Your voice stays on this computer."}
           class="px-2.5 py-1.5 rounded text-xs font-medium cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1"
           style={{
             background: listening() ? "#9c2250" : "var(--surface-base, rgba(255,255,255,0.05))",
@@ -1541,11 +1509,59 @@ export function PilotHud(props: { sidecar: () => ServerReadyData | undefined }) 
         </button>
 
         <Show when={voiceNote()}>
-          <span class="text-[11px] ml-1" style={{ color: "#e5a3b8" }}>
+          <span
+            class="text-[11px] ml-1"
+            style={{ color: "var(--text-base, #d8d3d0)" }}
+            title={voiceChoice()?.about}
+            aria-live="polite"
+          >
             {voiceNote()}
           </span>
         </Show>
+        <Show when={voiceState().kind === "loading" || listening()}>
+          <button
+            type="button"
+            onClick={changeVoice}
+            class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
+            style={{ color: "var(--text-weak, #9d9599)" }}
+          >
+            Change
+          </button>
+        </Show>
       </div>
+
+      <Show when={voiceChoiceOpen()}>
+        <div class="flex flex-wrap items-center gap-1.5 px-3 pb-2 shrink-0" role="group" aria-label="Voice language">
+          <span class="text-[11px]" style={{ color: "var(--text-base, #d8d3d0)" }}>
+            Your voice stays on this computer. Download once:
+          </span>
+          <For each={VOICE_MODELS}>
+            {(model) => (
+              <button
+                type="button"
+                onClick={() => chooseVoice(model)}
+                title={model.about}
+                class="text-[11px] px-2 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
+                style={{
+                  background: "var(--surface-base, rgba(255,255,255,0.04))",
+                  color: "var(--text-strong, #f4efe9)",
+                  border: "1px solid var(--border-weak-base, #252128)",
+                }}
+              >
+                {`${model.label} (${downloadSize(model)})`}
+              </button>
+            )}
+          </For>
+          <button
+            type="button"
+            onClick={() => setVoiceChoiceOpen(false)}
+            class="text-[11px] px-1.5 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
+            style={{ color: "var(--text-weak, #9d9599)" }}
+          >
+            Cancel
+          </button>
+        </div>
+      </Show>
 
       {/* Explicit thumbnail previews when screen/window/clipboard is attached */}
       <Show when={hasAttachments()}>
