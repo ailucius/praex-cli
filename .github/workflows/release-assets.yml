@@ -1,0 +1,51 @@
+# Puts the archives of a CLI release on its GitHub release without sending them from the release machine:
+# they are already on praex.ai, so this job fetches them there, checks them and attaches them to the draft.
+# praex-web/release.sh creates the draft, starts this job and publishes the release when the job is green
+# (publishing starts npm-publish.yml).
+name: release-assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the draft release, e.g. v0.1.115"
+        required: true
+      sums:
+        description: "sha256 of the SHA256SUMS file the release was built with"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-assets
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach files to the draft release
+    env:
+      TAG: ${{ inputs.tag }}
+      SUMS: ${{ inputs.sums }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch, check and attach
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a CLI release tag: $TAG"; exit 1; }
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "$TAG is not a draft release"; exit 1; }
+          get() { curl -fsSL --retry 3 -o "$1" "https://praex.ai/dl/$1"; }
+          get latest.json
+          [ "v$(jq -r .version latest.json)" = "$TAG" ] || { echo "praex.ai serves another version than $TAG"; exit 1; }
+          get SHA256SUMS
+          echo "$SUMS  SHA256SUMS" | sha256sum -c -
+          mapfile -t files < <(awk '{print $2}' SHA256SUMS)
+          for f in "${files[@]}"; do
+            [[ "$f" =~ ^praex-[a-z0-9-]+\.(tar\.gz|zip)$ ]] || { echo "unexpected file name: $f"; exit 1; }
+            get "$f"
+          done
+          sha256sum -c SHA256SUMS
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
