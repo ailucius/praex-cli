@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
 import fs from "fs/promises"
 import { WriteTool } from "../../src/tool/write"
@@ -83,6 +83,23 @@ describe("tool.write approval request", () => {
       const { asked, next } = asking()
       yield* run({ filePath: filepath, content: "new" }, next)
       expect(asked[0]?.created).toBe(false)
+    }),
+  )
+})
+
+describe("tool.write own name", () => {
+  it.instance("a slip is sent back once and changes nothing, the same call again is saved", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, "tree.py")
+      yield* Effect.promise(() => fs.writeFile(filepath, "class ProfmodExtractor: pass\n"))
+      const args = { filePath: filepath, content: "class PraexmodExtractor: pass\n" }
+      const exit = yield* run(args).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Not saved")
+      expect(yield* Effect.promise(() => fs.readFile(filepath, "utf-8"))).toBe("class ProfmodExtractor: pass\n")
+      yield* run(args)
+      expect(yield* Effect.promise(() => fs.readFile(filepath, "utf-8"))).toContain("PraexmodExtractor")
     }),
   )
 })

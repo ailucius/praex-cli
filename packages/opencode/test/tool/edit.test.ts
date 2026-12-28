@@ -93,6 +93,24 @@ const onceBus = Effect.fn("EditToolTest.onceBus")(function* (def: typeof Watcher
   return deferred
 })
 
+describe("tool.edit own name", () => {
+  const slip = (setup: string | undefined, oldString: string) =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const filepath = path.join(test.directory, setup === undefined ? "new.py" : "old.py")
+      if (setup !== undefined) yield* Effect.promise(() => fs.writeFile(filepath, setup))
+      const args = { filePath: filepath, oldString, newString: "parser = html.Praex()" }
+      const exit = yield* run(args).pipe(Effect.exit)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("Not saved")
+      yield* run(args)
+      expect(yield* Effect.promise(() => fs.readFile(filepath, "utf-8"))).toContain("parser = html.Praex()")
+    })
+
+  it.instance("in an existing file: sent back once, then saved", () => slip("parser = None\n", "parser = None"))
+  it.instance("in a new file: sent back once, then saved", () => slip(undefined, ""))
+})
+
 describe("tool.edit", () => {
   describe("creating new files", () => {
     it.instance("creates new file when oldString is empty", () =>

@@ -89,6 +89,23 @@ const expectFailure = <A, E, R>(effect: Effect.Effect<A, E, R>, message?: string
 
 const expectReadFailure = (filepath: string) => expectFailure(readText(filepath))
 
+describe("tool.apply_patch own name", () => {
+  it.instance("a slip in any file sends the whole patch back once, then it is saved", () =>
+    Effect.gen(function* () {
+      const test = yield* TestInstance
+      const { ctx, calls } = makeCtx()
+      yield* writeText(path.join(test.directory, "a.py"), "x = 1\n")
+      const patchText =
+        "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** Add File: b.py\n+Velox = None\n*** End Patch"
+      yield* expectFailure(execute({ patchText }, ctx), "Not saved")
+      expect(calls.length).toBe(0)
+      expect(yield* readText(path.join(test.directory, "a.py"))).toBe("x = 1\n")
+      yield* execute({ patchText }, ctx)
+      expect(yield* readText(path.join(test.directory, "b.py"))).toContain("Velox = None")
+    }),
+  )
+})
+
 describe("tool.apply_patch freeform", () => {
   it.live("requires patchText", () =>
     Effect.gen(function* () {

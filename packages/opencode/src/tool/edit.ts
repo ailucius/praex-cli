@@ -16,6 +16,7 @@ import { Format } from "../format"
 import { InstanceState } from "@/effect/instance-state"
 import { Snapshot } from "@/snapshot"
 import { assertExternalDirectoryEffect } from "./external-directory"
+import { OwnName } from "./own-name"
 import { PathRepair } from "./path-repair"
 import { containsPath } from "../project/instance-context"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -57,6 +58,11 @@ export const Parameters = Schema.Struct({
     description: "Replace all occurrences of oldString (default false)",
   }),
 })
+
+function refuseSlip(ctx: Tool.Context, file: string, before: string, after: string) {
+  const slip = OwnName.slip({ sessionID: ctx.sessionID, file, before, after, messages: ctx.messages })
+  if (slip) throw new Error(slip)
+}
 
 export const EditTool = Tool.define(
   "edit",
@@ -111,6 +117,7 @@ export const EditTool = Tool.define(
                 const desiredBom = next.bom
                 contentOld = ""
                 contentNew = next.text
+                refuseSlip(ctx, filePath, contentOld, contentNew)
                 diff = trimDiff(createTwoFilesPatch(filePath, filePath, contentOld, contentNew))
                 const guard = Guard.guardAutoExecPaths([filePath])
                 yield* ctx.ask({
@@ -148,6 +155,7 @@ export const EditTool = Tool.define(
               const next = Bom.split(replace(contentOld, old, replacement, params.replaceAll))
               const desiredBom = source.bom || next.bom
               contentNew = next.text
+              refuseSlip(ctx, filePath, contentOld, contentNew)
 
               diff = trimDiff(
                 createTwoFilesPatch(
