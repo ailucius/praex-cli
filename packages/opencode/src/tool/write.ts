@@ -13,6 +13,7 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceState } from "@/effect/instance-state"
 import { trimDiff } from "./edit"
 import { assertExternalDirectoryEffect } from "./external-directory"
+import { OwnName } from "./own-name"
 import { PathRepair } from "./path-repair"
 import { Guard } from "@/permission/guard"
 import * as Bom from "@/util/bom"
@@ -51,6 +52,15 @@ export const WriteTool = Tool.define(
           const desiredBom = source.bom || next.bom
           const contentOld = source.text
           const contentNew = next.text
+
+          const slip = OwnName.slip({
+            sessionID: ctx.sessionID,
+            file: filepath,
+            before: contentOld,
+            after: contentNew,
+            messages: ctx.messages,
+          })
+          if (slip) throw new Error(slip)
 
           const diff = trimDiff(createTwoFilesPatch(filepath, filepath, contentOld, contentNew))
           const guard = Guard.guardAutoExecPaths([filepath])

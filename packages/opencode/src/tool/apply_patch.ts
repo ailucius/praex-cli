@@ -8,6 +8,7 @@ import { Patch } from "../patch"
 import { createTwoFilesPatch, diffLines } from "diff"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { trimDiff } from "./edit"
+import { OwnName } from "./own-name"
 import { LSP } from "@/lsp/lsp"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import DESCRIPTION from "./apply_patch.txt"
@@ -201,6 +202,20 @@ export const ApplyPatchTool = Tool.define(
         deletions: change.deletions,
         movePath: change.movePath,
       }))
+
+      const slips = fileChanges.flatMap((change) => {
+        const file = change.movePath ?? change.filePath
+        return (
+          OwnName.slip({
+            sessionID: ctx.sessionID,
+            file,
+            before: change.oldContent,
+            after: change.newContent,
+            messages: ctx.messages,
+          }) ?? []
+        )
+      })
+      if (slips.length) return yield* Effect.fail(new Error(slips.join("\n\n")))
 
       // Check permissions if needed (include both source and move destination paths)
       const relativePaths = Array.from(
