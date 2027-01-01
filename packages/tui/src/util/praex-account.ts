@@ -56,7 +56,7 @@ export function allowanceLine(account: PraexAccount, now = Date.now()) {
 export const UPGRADE_HINT = "Praex Pro ($20/month) adds Faber III and a bigger daily allowance. Upgrade at praex.ai."
 
 /** Shown to guest users next to the trial meter. */
-export const GUEST_SIGNIN_HINT = "Type /login to sign in with Google for 7.5x the daily allowance."
+export const GUEST_SIGNIN_HINT = "Type /login to sign in with Google for 25x the daily allowance."
 
 export function accountName(account: PraexAccount | undefined) {
   return account?.email ?? "Praex account"

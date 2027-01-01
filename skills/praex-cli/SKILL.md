@@ -40,7 +40,7 @@ praex --version
 praex models
 ```
 
-Optional: try hosted Velox IV immediately without sign-in, or run `praex login` for 7.5x the free daily allowance and Pro/Max access.
+Optional: try hosted Velox IV immediately without sign-in, or run `praex login` for 25x the free daily allowance and Pro/Max access.
 
 ## 2. Headless Automation and CI (`praex run`)
 
