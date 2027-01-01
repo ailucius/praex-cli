@@ -63,7 +63,7 @@ describe("status page", () => {
       signedIn: false,
       account: { signedIn: false, guest: true, plan: "free" },
     })
-    expect(rows).toContain("Account|Guest trial. Type /login for 7.5x the daily allowance.")
+    expect(rows).toContain("Account|Guest trial. Type /login for 25x the daily allowance.")
     expect(rows).toContain("Plan|Guest trial")
   })
 

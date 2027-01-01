@@ -105,7 +105,7 @@ export function DialogUsage(props: { sessionID?: string }) {
         when={praex.signedIn() || praex.guest() || account.account()?.guest}
         fallback={
           <text fg={theme.textMuted}>
-            Guest trial ready for {praex.freeName()} (no sign-in). Type /login for 7.5x the daily allowance.
+            Guest trial ready for {praex.freeName()} (no sign-in). Type /login for 25x the daily allowance.
           </text>
         }
       >

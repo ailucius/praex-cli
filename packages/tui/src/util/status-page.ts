@@ -57,7 +57,7 @@ export function statusRows(input: StatusInput): StatusRow[] {
   const rows: StatusRow[] = [fact("Praex", /^\d/.test(input.version) ? `v${input.version}` : input.version)]
 
   if (!input.signedIn && input.account?.guest) {
-    rows.push(fact("Account", "Guest trial. Type /login for 7.5x the daily allowance.", "muted"))
+    rows.push(fact("Account", "Guest trial. Type /login for 25x the daily allowance.", "muted"))
     rows.push(fact("Plan", allowanceLine(input.account)))
     if (input.account.error) rows.push(fact("", firstLine(input.account.error), "muted"))
   } else if (!input.signedIn) {

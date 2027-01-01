@@ -888,8 +888,8 @@ function App(props: { onSnapshot?: () => Promise<string[]>; remote?: RemoteContr
       {
         // 10-22: the TUI had no /login; the signed-out copy pointed at `praex login`, a shell command.
         name: "praex.login",
-        // 15 Dec: a guest already uses the free model; signing in raises the daily limit (the home hint says 7.5x)
-        title: praex.signedIn() ? "Sign in to Praex again" : `Sign in for 7.5x the free daily limit`,
+        // 15 Dec: a guest already uses the free model; signing in raises the daily limit (the home hint says 25x)
+        title: praex.signedIn() ? "Sign in to Praex again" : `Sign in for 25x the free daily limit`,
         suggested: !praex.signedIn(),
         slashName: "login",
         slashAliases: ["signin"],
