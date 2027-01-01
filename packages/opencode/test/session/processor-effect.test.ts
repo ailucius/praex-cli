@@ -289,6 +289,60 @@ it.live("session.processor effect tests capture llm input cleanly", () =>
   ),
 )
 
+it.live("session.processor effect tests say once when a local server cut the prompt", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const events = yield* EventV2Bridge.Service
+        const notes: string[] = []
+        const stop = yield* events.listen((event) => {
+          if (event.type === "tui.toast.show") notes.push((event.data as { message: string }).message)
+          return Effect.void
+        })
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+
+        // One step of a session that sends about 10,000 tokens, answered with the server's own count of them.
+        const step = Effect.fnUntraced(function* (chat: { id: SessionID }, read: number, small?: boolean) {
+          yield* llm.text("hello", { usage: { input: read, output: 1 } })
+          const parent = yield* user(chat.id, "hi")
+          const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+          const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+          yield* handle.process({
+            user: {
+              id: parent.id,
+              sessionID: chat.id,
+              role: "user",
+              time: parent.time,
+              agent: parent.agent,
+              model: { providerID: ref.providerID, modelID: ref.modelID },
+            } satisfies SessionV1.User,
+            sessionID: chat.id,
+            model: mdl,
+            agent: agent(),
+            system: [],
+            messages: [{ role: "user", content: "word ".repeat(8000) }],
+            small,
+            tools: {},
+          } satisfies LLM.StreamInput)
+        })
+
+        const fits = yield* session.create({})
+        yield* step(fits, 8000)
+        yield* step(fits, 2000, true)
+        expect(notes).toEqual([])
+
+        const cut = yield* session.create({})
+        yield* step(cut, 2000)
+        yield* step(cut, 2000)
+        expect(notes).toHaveLength(1)
+        expect(notes[0]).toContain("read only 2,000 tokens")
+        yield* stop
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
 it.live("session.processor effect tests preserve text start time", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>

@@ -75,6 +75,8 @@ Point Praex at Ollama, LM Studio, llama.cpp, vLLM or any other OpenAI-compatible
 }
 ```
 
+**Ollama: raise the context length first.** On a graphics card with less than 24 GB, Ollama gives a model 4,096 tokens, less than the first prompt of a coding session, and drops the rest without an error. Set the context length to at least 64,000 in the Ollama app's settings, or start the server with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Praex tells you when a local server cut the prompt.
+
 ## Praex Gen 3 models (hosted and open weights)
 
 Praex post-trains its own open-weight coding-agent models and serves them on its own GPUs. Try Velox IV right away with no sign-in, run `praex login` for 25x the daily allowance and Pro/Max access, or run the open weights on your own hardware from [Hugging Face](https://huggingface.co/collections/praex/praex-open-coding-models):

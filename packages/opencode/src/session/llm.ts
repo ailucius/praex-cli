@@ -12,6 +12,7 @@ import { LLMClient, RequestExecutor, WebSocketExecutor } from "@opencode-ai/llm/
 import type { LLMClientService } from "@opencode-ai/llm/route"
 import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
+import { CUT_TITLE, cutNotice, isLocalUrl, looksCut, ollamaRoom, promptEstimate } from "@/provider/local-room"
 import { Config } from "@/config/config"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "./message-v2"
@@ -24,6 +25,7 @@ import { SessionID } from "@/session/schema"
 import { Auth } from "@/auth"
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
+import { TuiEvent } from "@/server/tui-event"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { LLMAISDK } from "./llm/ai-sdk"
@@ -112,6 +114,8 @@ const live: Layer.Layer<
         flags,
         isWorkflow,
       })
+      const url = item.options?.["baseURL"] ?? input.model.api.url
+      const sent = !input.small && isLocalUrl(url) ? promptEstimate(prepared.messages, prepared.tools) : 0
 
       // Wire up toolExecutor for DWS workflow models so that tool calls
       // from the workflow service are executed via opencode's tool system
@@ -249,6 +253,7 @@ const live: Layer.Layer<
           })
           return {
             type: "native" as const,
+            local: { url, sent },
             stream: native.stream,
           }
         }
@@ -278,6 +283,7 @@ const live: Layer.Layer<
       // LLMAISDK.toLLMEvents below normalizes fullStream parts for the processor.
       return {
         type: "ai-sdk" as const,
+        local: { url, sent },
         result: streamText({
           onError(error) {
             bridge.fork(
@@ -370,6 +376,26 @@ const live: Layer.Layer<
       }
     })
 
+    // Once a session: a local server that cuts the prompt does it again on every step.
+    const told = new Set<string>()
+    const tellCut = Effect.fnUntraced(function* (
+      input: StreamInput,
+      local: { url: unknown; sent: number },
+      event: LLMEvent,
+    ) {
+      if (!local.sent || event.type !== "step-finish" || told.has(input.sessionID)) return
+      const read = event.usage?.inputTokens
+      if (!looksCut(local.sent, read)) return
+      const room = yield* Effect.promise(() => ollamaRoom(local.url, input.model.api.id))
+      const message = cutNotice({ model: input.model.name, sent: local.sent, read, room })
+      if (!message) return
+      told.add(input.sessionID)
+      yield* Effect.logWarning("prompt cut by the model server", { ...local, read, room })
+      yield* events
+        .publish(TuiEvent.ToastShow, { title: CUT_TITLE, message, variant: "warning", duration: 20_000 })
+        .pipe(Effect.ignore)
+    })
+
     const stream: Interface["stream"] = (input) =>
       Stream.scoped(
         Stream.unwrap(
@@ -381,16 +407,21 @@ const live: Layer.Layer<
 
             const result = yield* run({ ...input, abort: ctrl.signal })
 
-            if (result.type === "native") return result.stream
+            const watched = <E, R>(stream: Stream.Stream<LLMEvent, E, R>) =>
+              stream.pipe(Stream.tap((event) => tellCut(input, result.local, event)))
+
+            if (result.type === "native") return watched(result.stream)
 
             // Adapter seam: both runtimes expose the same LLMEvent stream. Native
             // already returns one; AI SDK streams are converted here.
             const state = LLMAISDK.adapterState()
-            return Stream.fromAsyncIterable(result.result.fullStream, (e) =>
-              e instanceof Error ? e : new Error(String(e)),
-            ).pipe(
-              Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
-              Stream.flatMap((events) => Stream.fromIterable(events)),
+            return watched(
+              Stream.fromAsyncIterable(result.result.fullStream, (e) =>
+                e instanceof Error ? e : new Error(String(e)),
+              ).pipe(
+                Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
+                Stream.flatMap((events) => Stream.fromIterable(events)),
+              ),
             )
           }),
         ),

@@ -93,6 +93,7 @@ const PRAEX_EMPTY = /\bdidn't answer this time\b/i
 const PRAEX_EMPTY_RETRY = "Praex didn't answer"
 // Machine codes that need the user (start a new chat, fix the payment, sign in), whatever the status.
 const FINAL_CODES = new Set([
+  "allowance_exceeded",
   "context_length_exceeded",
   "payment_past_due",
   "deletion_pending",
