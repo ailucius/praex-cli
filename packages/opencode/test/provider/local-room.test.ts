@@ -1,45 +1,49 @@
 import { describe, expect, test } from "bun:test"
-import { cutNotice, isLocalUrl, ollamaRoom, promptEstimate } from "../../src/provider/local-room"
+import { cutNotice, isLocalUrl, looksCut, mayNotFit, ollamaRoom, promptEstimate } from "../../src/provider/local-room"
 
 const url = "http://localhost:11434/v1"
 
 describe("a local server that drops what does not fit", () => {
-  // Measured on Ollama 0.18.3 with its usual room of 4,096 tokens, 1 Jan 2027: our estimate, its own count.
+  // Measured with Ollama's usual room of 4,096 tokens, 1 Jan 2027: our estimate, its own count.
   test("what fits is never called cut", () => {
     for (const [sent, read] of [
       [1538, 2465],
       [3144, 2792],
       [4429, 3853],
     ])
-      for (const room of [4096, undefined]) expect(cutNotice({ model: "qwen3", sent, read, room })).toBeUndefined()
+      for (const room of [4096, 64_000, undefined])
+        expect(cutNotice({ model: "qwen3", sent, read, room })).toBeUndefined()
   })
 
-  test("a count that fills Ollama's room is a cut prompt, even when only a little is missing", () => {
-    // 6,300: the first prompt of a session. Ollama counted 5,558 tokens and dropped the first 1,462.
-    for (const sent of [6300, 15517, 36112]) {
-      const text = cutNotice({ model: "qwen3", sent, read: 4096, room: 4096 })
-      expect(text).toContain("only 4,096 tokens")
-      expect(text).toContain("OLLAMA_CONTEXT_LENGTH=64000 ")
-    }
-    expect(cutNotice({ model: "qwen3", sent: 50_000, read: 4096, room: 4096 })).toContain(
-      "OLLAMA_CONTEXT_LENGTH=128000 ",
-    )
+  test("a cut prompt is told from the reply's count: the room in old versions, half of it in new ones", () => {
+    for (const read of [4096, 2050])
+      for (const sent of [4700, 5600]) {
+        expect(looksCut(sent, read)).toBe(true)
+        expect(cutNotice({ model: "qwen3", sent, read, room: 4096 })).toContain("only 4,096 tokens")
+      }
   })
 
-  test("a round count by chance is not a cut prompt", () => {
-    expect(cutNotice({ model: "qwen3", sent: 4700, read: 4096, room: 64_000 })).toBeUndefined()
-    expect(cutNotice({ model: "qwen3", sent: 4700, read: 4096 })).toBeUndefined()
+  test("a prompt far too long for the room needs no count", () => {
+    expect(cutNotice({ model: "qwen3", sent: 6300, room: 4096 })).toContain("OLLAMA_CONTEXT_LENGTH=64000 ")
+    expect(cutNotice({ model: "qwen3", sent: 50_000, room: 4096 })).toContain("OLLAMA_CONTEXT_LENGTH=128000 ")
+    // It may still fit, so the count at the end decides.
+    expect(cutNotice({ model: "qwen3", sent: 5600, room: 4096 })).toBeUndefined()
+    expect([mayNotFit(5600), mayNotFit(6300)]).toEqual([false, true])
+  })
+
+  test("a room with plenty of space is never called too small, whatever the count says", () => {
+    for (const read of [undefined, 10, 2000, 4096])
+      expect(cutNotice({ model: "qwen3", sent: 6300, read, room: 64_000 })).toBeUndefined()
+  })
+
+  test("nothing is said without a room and a count", () => {
+    for (const read of [0, undefined]) expect(cutNotice({ model: "m", sent: 15517, read })).toBeUndefined()
   })
 
   test("another server: only a count far too low says so, without Ollama advice", () => {
     const text = cutNotice({ model: "qwen3", sent: 15517, read: 4096 })!
     expect(text).not.toContain("OLLAMA")
     expect(text).toContain("longer context")
-  })
-
-  test("nothing is said when the server reports no usage", () => {
-    expect(cutNotice({ model: "m", sent: 15517, read: 0 })).toBeUndefined()
-    expect(cutNotice({ model: "m", sent: 15517, read: undefined })).toBeUndefined()
   })
 
   test("asks Ollama for the room, and takes no answer for an answer", async () => {
@@ -57,14 +61,14 @@ describe("a local server that drops what does not fit", () => {
     const at = `http://127.0.0.1:${server.port}/v1`
     expect(await ollamaRoom(at, "qwen3")).toBe(4096)
     expect(await ollamaRoom(at, "other:1b")).toBe(1)
-    expect(await ollamaRoom(at, "missing")).toBeUndefined()
+    expect(await ollamaRoom(at, "still-loading")).toBe(0)
     using plain = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       fetch: () => new Response("<html>", { headers: { "content-type": "text/html" } }),
     })
     expect(await ollamaRoom(`http://127.0.0.1:${plain.port}/v1`, "qwen3")).toBeUndefined()
-    expect(await ollamaRoom("http://127.0.0.1:1/v1", "qwen3")).toBeUndefined()
+    expect(await ollamaRoom("http://127.0.0.1:1/v1", "qwen3")).toBe(0)
     expect(await ollamaRoom(undefined, "qwen3")).toBeUndefined()
   })
 

@@ -12,7 +12,15 @@ import { LLMClient, RequestExecutor, WebSocketExecutor } from "@opencode-ai/llm/
 import type { LLMClientService } from "@opencode-ai/llm/route"
 import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
-import { CUT_TITLE, cutNotice, isLocalUrl, looksCut, ollamaRoom, promptEstimate } from "@/provider/local-room"
+import {
+  CUT_TITLE,
+  cutNotice,
+  isLocalUrl,
+  looksCut,
+  mayNotFit,
+  ollamaRoom,
+  promptEstimate,
+} from "@/provider/local-room"
 import { Config } from "@/config/config"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "./message-v2"
@@ -376,24 +384,39 @@ const live: Layer.Layer<
       }
     })
 
-    // Once a session: a local server that cuts the prompt does it again on every step.
+    // Said once a session: a local server that cuts the prompt does it again on every step.
     const told = new Set<string>()
-    const tellCut = Effect.fnUntraced(function* (
-      input: StreamInput,
-      local: { url: unknown; sent: number },
-      event: LLMEvent,
-    ) {
-      if (!local.sent || event.type !== "step-finish" || told.has(input.sessionID)) return
-      const read = event.usage?.inputTokens
-      if (!looksCut(local.sent, read)) return
+    const notOllama = new Set<unknown>()
+    type Local = { url: unknown; sent: number }
+    const askRoom = Effect.fnUntraced(function* (input: StreamInput, local: Local) {
+      if (notOllama.has(local.url)) return undefined
       const room = yield* Effect.promise(() => ollamaRoom(local.url, input.model.api.id))
+      if (room === undefined) notOllama.add(local.url)
+      return room
+    })
+    const tellCut = Effect.fnUntraced(function* (input: StreamInput, local: Local, room?: number, read?: number) {
       const message = cutNotice({ model: input.model.name, sent: local.sent, read, room })
-      if (!message) return
+      if (!message || told.has(input.sessionID)) return
       told.add(input.sessionID)
       yield* Effect.logWarning("prompt cut by the model server", { ...local, read, room })
       yield* events
         .publish(TuiEvent.ToastShow, { title: CUT_TITLE, message, variant: "warning", duration: 20_000 })
         .pipe(Effect.ignore)
+    })
+    // A model without its instructions can write for minutes while nothing of it arrives, so Ollama is asked during the
+    // wait. It knows the room once the model is loaded.
+    const tellWhileWaiting = Effect.fnUntraced(function* (input: StreamInput, local: Local) {
+      while (!told.has(input.sessionID)) {
+        const room = yield* askRoom(input, local)
+        if (room === undefined) return
+        if (room) return yield* tellCut(input, local, room)
+        yield* Effect.sleep("2 seconds")
+      }
+    })
+    const tellAtEnd = Effect.fnUntraced(function* (input: StreamInput, local: Local, event: LLMEvent) {
+      if (!local.sent || event.type !== "step-finish" || told.has(input.sessionID)) return
+      const read = event.usage?.inputTokens
+      if (looksCut(local.sent, read)) yield* tellCut(input, local, yield* askRoom(input, local), read)
     })
 
     const stream: Interface["stream"] = (input) =>
@@ -408,7 +431,8 @@ const live: Layer.Layer<
             const result = yield* run({ ...input, abort: ctrl.signal })
 
             const watched = <E, R>(stream: Stream.Stream<LLMEvent, E, R>) =>
-              stream.pipe(Stream.tap((event) => tellCut(input, result.local, event)))
+              stream.pipe(Stream.tap((event) => tellAtEnd(input, result.local, event)))
+            if (mayNotFit(result.local.sent)) yield* Effect.forkScoped(tellWhileWaiting(input, result.local))
 
             if (result.type === "native") return watched(result.stream)
 

@@ -343,6 +343,80 @@ it.live("session.processor effect tests say once when a local server cut the pro
   ),
 )
 
+it.live("session.processor effect tests say that Ollama cut the prompt while nothing of the reply has arrived", () =>
+  Effect.gen(function* () {
+    const gate = defer<void>()
+    let asked = 0 // the first answer comes while the model is still loading
+    const line = (x: unknown) => new TextEncoder().encode(`data: ${typeof x === "string" ? x : JSON.stringify(x)}\n\n`)
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          hostname: "127.0.0.1",
+          fetch(request) {
+            if (new URL(request.url).pathname === "/api/ps")
+              return Response.json({ models: asked++ ? [{ name: "test-model:latest", context_length: 4096 }] : [] })
+            return new Response(
+              new ReadableStream({
+                async start(c) {
+                  await gate.promise
+                  c.enqueue(line({ id: "x", object: "chat.completion.chunk", choices: [{ delta: { content: "hm" } }] }))
+                  c.enqueue(line({ id: "x", object: "chat.completion.chunk", choices: [{ delta: {}, finish_reason: "stop" }] }))
+                  c.enqueue(line("[DONE]"))
+                  c.close()
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          },
+        }),
+      ),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+    yield* provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const { processors, session, provider } = yield* boot()
+          const events = yield* EventV2Bridge.Service
+          const noted = defer<string>()
+          const stop = yield* events.listen((event) => {
+            if (event.type === "tui.toast.show") noted.resolve((event.data as { message: string }).message)
+            return Effect.void
+          })
+          const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+          const chat = yield* session.create({})
+          const parent = yield* user(chat.id, "hi")
+          const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+          const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+          const run = yield* handle
+            .process({
+              user: {
+                id: parent.id,
+                sessionID: chat.id,
+                role: "user",
+                time: parent.time,
+                agent: parent.agent,
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+              } satisfies SessionV1.User,
+              sessionID: chat.id,
+              model: mdl,
+              agent: agent(),
+              system: [],
+              messages: [{ role: "user", content: "word ".repeat(8000) }],
+              tools: {},
+            } satisfies LLM.StreamInput)
+            .pipe(Effect.forkChild)
+          const early = yield* Effect.promise(() => Promise.race([noted.promise, Bun.sleep(4000).then(() => "nothing")]))
+          gate.resolve()
+          yield* Fiber.join(run)
+          yield* stop
+          expect(early).toContain("only 4,096 tokens")
+        }),
+      { config: providerCfg(`http://127.0.0.1:${server.port}/v1`) },
+    )
+  }),
+)
+
 it.live("session.processor effect tests preserve text start time", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
