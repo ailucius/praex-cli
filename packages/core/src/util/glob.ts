@@ -21,11 +21,12 @@ export namespace Glob {
   }
 
   export async function scan(pattern: string, options: Options = {}): Promise<string[]> {
-    return glob(pattern, toGlobOptions(options)) as Promise<string[]>
+    // The walk itself returns a different order on every run, and callers let the last of two equal names win.
+    return ((await glob(pattern, toGlobOptions(options))) as string[]).sort()
   }
 
   export function scanSync(pattern: string, options: Options = {}): string[] {
-    return globSync(pattern, toGlobOptions(options)) as string[]
+    return (globSync(pattern, toGlobOptions(options)) as string[]).sort()
   }
 
   export function match(pattern: string, filepath: string): boolean {

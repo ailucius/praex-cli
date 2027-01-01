@@ -17,6 +17,21 @@ describe("Glob", () => {
       expect(results.sort()).toEqual(["a.txt", "b.txt"])
     })
 
+    test("returns the same order every time", async () => {
+      await using tmp = await tmpdir()
+      const files = ["command/b.md", "command/deep/er/a.md", "command/x.md", "commands/a.md", "commands/deep/b.md", "commands/x.md"]
+      for (const file of files) {
+        await fs.mkdir(path.dirname(path.join(tmp.path, file)), { recursive: true })
+        await fs.writeFile(path.join(tmp.path, file), "", "utf-8")
+      }
+
+      // Two commands with one name: the later file wins, so the order decides which one a project gets.
+      for (let run = 0; run < 20; run++) {
+        const results = await Glob.scan("{command,commands}/**/*.md", { cwd: tmp.path })
+        expect(results.map((file) => file.replaceAll("\\", "/"))).toEqual(files)
+      }
+    })
+
     test("returns absolute paths when absolute option is true", async () => {
       await using tmp = await tmpdir()
       await fs.writeFile(path.join(tmp.path, "file.txt"), "", "utf-8")
