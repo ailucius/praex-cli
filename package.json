@@ -96,7 +96,7 @@
     "@tsconfig/bun": "catalog:",
     "@types/mime-types": "3.0.1",
     "@typescript/native-preview": "catalog:",
-    "glob": "14.0.9",
+    "glob": "15.0.19",
     "husky": "9.1.7",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",

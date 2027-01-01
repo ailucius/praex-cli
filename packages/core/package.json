@@ -105,7 +105,7 @@
     "effect": "catalog:",
     "fuzzysort": "3.1.0",
     "gitlab-ai-provider": "6.25.1",
-    "glob": "14.0.9",
+    "glob": "15.0.19",
     "google-auth-library": "10.9.1",
     "gray-matter": "4.0.3",
     "htmlparser2": "8.0.2",
