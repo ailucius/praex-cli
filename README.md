@@ -69,11 +69,17 @@ Point Praex at Ollama, LM Studio, llama.cpp, vLLM or any other OpenAI-compatible
       "npm": "@ai-sdk/openai-compatible",
       "name": "Ollama (local)",
       "options": { "baseURL": "http://localhost:11434/v1" },
-      "models": { "qwen3-coder:30b": { "name": "Qwen3 Coder 30B" } }
+      "models": {
+        "qwen3-coder:30b": { "name": "Qwen3 Coder 30B", "limit": { "context": 64000, "output": 8000 } }
+      }
     }
   }
 }
 ```
+
+**Ollama: raise the context length first.** On a graphics card with less than 24 GB, Ollama gives a model 4,096 tokens, less than the first prompt of a coding session, and drops the rest without an error. Set the context length to at least 64,000 in the Ollama app's settings, or start the server with `OLLAMA_CONTEXT_LENGTH=64000 ollama serve`. Praex tells you when a local server cut the prompt.
+
+`limit.context` is the context length your server really gives the model: Praex shortens a long session before it is full. Without it, a local session is never shortened.
 
 ## Praex Gen 3 models (hosted and open weights)
 

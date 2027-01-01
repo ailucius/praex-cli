@@ -28,6 +28,7 @@ import { isSignedOutMessage } from "@/plugin/praex-cloud"
 import { headlessRules, isPermissionDenial, scheduleSource, scheduledSession } from "@/schedule/rules"
 import { sessionFamily } from "./run/family"
 import { joinCommandArguments } from "@/session/command-template"
+import { CUT_TITLE } from "@/provider/local-room"
 
 // What the model is told when a call needs approval in a run nobody is watching.
 const HEADLESS_REFUSAL =
@@ -893,6 +894,13 @@ export const RunCommand = effectCmd({
                 }
                 process.stdout.write(line + EOL)
               }
+            }
+
+            // Everything else shown as a note in the app stays there; this one means the answer cannot be trusted.
+            if (event.type === "tui.toast.show" && event.properties.title === CUT_TITLE) {
+              if (args.format !== "json")
+                UI.println(`${UI.Style.TEXT_WARNING_BOLD}!${UI.Style.TEXT_NORMAL} ${event.properties.message}`)
+              continue
             }
 
             if (event.type === "session.error") {
